@@ -101,17 +101,17 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
 
         bg->AddQuad(ImVec2(p0.x, p0.y), ImVec2(p1.x, p1.y), ImVec2(p2.x, p2.y), ImVec2(p3.x, p3.y), borderCol, thickness);
 
-        // Architectural corner registration ticks
-        const float tick = 9.0f;
-        ImU32 tickCol = ab.clipToArtboard ? IM_COL32(245, 158, 11, 255) : IM_COL32(226, 232, 240, 190);
-        bg->AddLine(ImVec2(p0.x - 1, p0.y - 1), ImVec2(p0.x + tick, p0.y - 1), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p0.x - 1, p0.y - 1), ImVec2(p0.x - 1, p0.y + tick), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p1.x + 1, p1.y - 1), ImVec2(p1.x - tick, p1.y - 1), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p1.x + 1, p1.y - 1), ImVec2(p1.x + 1, p1.y + tick), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p2.x + 1, p2.y + 1), ImVec2(p2.x - tick, p2.y + 1), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p2.x + 1, p2.y + 1), ImVec2(p2.x + 1, p2.y - tick), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x + tick, p3.y + 1), tickCol, 2.0f);
-        bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x - 1, p3.y - tick), tickCol, 2.0f);
+        // Architectural corner registration ticks (identical outward 2.5px brackets on all 4 corners)
+        const float tick = 10.0f;
+        ImU32 tickCol = ab.clipToArtboard ? IM_COL32(245, 158, 11, 255) : IM_COL32(236, 239, 244, 235);
+        bg->AddLine(ImVec2(p0.x - 2, p0.y - 2), ImVec2(p0.x + tick, p0.y - 2), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p0.x - 2, p0.y - 2), ImVec2(p0.x - 2, p0.y + tick), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p1.x + 2, p1.y - 2), ImVec2(p1.x - tick, p1.y - 2), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p1.x + 2, p1.y - 2), ImVec2(p1.x + 2, p1.y + tick), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p2.x + 2, p2.y + 2), ImVec2(p2.x - tick, p2.y + 2), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p2.x + 2, p2.y + 2), ImVec2(p2.x + 2, p2.y - tick), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p3.x - 2, p3.y + 2), ImVec2(p3.x + tick, p3.y + 2), tickCol, 2.5f);
+        bg->AddLine(ImVec2(p3.x - 2, p3.y + 2), ImVec2(p3.x - 2, p3.y - tick), tickCol, 2.5f);
 
         // Label badge above top-left corner (clear of registration tick)
         char badge[128];
@@ -424,10 +424,16 @@ void renderStudioUI(StudioState& state,
         ImGui::SliderFloat("Opacity", &state.brush.opacity, 0.05f, 1.0f, "%.2f");
         ImGui::SliderFloat("Flow", &state.brush.flow, 0.05f, 1.0f, "%.2f");
         ImGui::SliderFloat("Spacing", &state.brush.spacing, 0.05f, 0.8f, "%.2f");
-        ImGui::SliderFloat("Scatter", &state.brush.scatter, 0.0f, 1.5f, "%.2f");
-        ImGui::SliderFloat("Stabilizer", &state.brush.stabilizer, 0.0f, 0.9f, "%.2f");
-        if (state.symmetry.mode == SymmetryMode::Radial) {
-            ImGui::SliderInt("Radial", &state.symmetry.radialSlices, 3, 16);
+        if (ImGui::TreeNode("Dynamics")) {
+            ImGui::SliderFloat("Scatter", &state.brush.scatter, 0.0f, 1.5f, "%.2f");
+            ImGui::SliderFloat("Stabilizer", &state.brush.stabilizer, 0.0f, 0.9f, "%.2f");
+            ImGui::Checkbox("Pressure -> Size", &state.brush.pressureSize);
+            ImGui::Checkbox("Pressure -> Opacity", &state.brush.pressureOpacity);
+            ImGui::Checkbox("Tilt -> Angle", &state.brush.tiltAngle);
+            if (state.symmetry.mode == SymmetryMode::Radial) {
+                ImGui::SliderInt("Radial", &state.symmetry.radialSlices, 3, 16);
+            }
+            ImGui::TreePop();
         }
     }
     ImGui::End();
