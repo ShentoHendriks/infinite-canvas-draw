@@ -1,0 +1,1 @@
+FAIL Undo failed to restore exact empty pixel at (-5,-5)

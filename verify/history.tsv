@@ -1,0 +1,15 @@
+ts	id	event	commit	hash	note	result
+2026-12-08T23:18:44Z	tile-bijection-lru	add	001da1a	035c6644bd80ddd1	Every integer coordinate (x,y) maps bijectively via floor division to (tx,ty,lx,ly) with 0<=lx,ly<256, and LRU residentCount never exceeds maxResidentTiles	unchecked
+2026-12-08T23:18:44Z	compositor-undo-io	add	001da1a	ded86bc765061e91	Undo followed by redo restores exact RGBA16F tile pixels, alpha-lock preserves pixel alpha, blend modes match linear math, and zstd/PNG/JPEG/WebP round-trips succeed	unchecked
+2026-12-08T23:18:45Z	waived-src-main-cpp	waive	001da1a		SDL3 event loop and CLI wiring glue	waived
+2026-12-08T23:18:45Z	waived-src-gpu-gpu-renderer-hpp	waive	001da1a		SDL_GPU render wrapper header	waived
+2026-12-08T23:18:45Z	waived-src-gpu-gpu-renderer-cpp	waive	001da1a		SDL_GPU command buffer and swapchain glue	waived
+2026-12-08T23:18:46Z	waived-src-ui-studio-theme-hpp	waive	001da1a		ImGui visual theme color tokens	waived
+2026-12-08T23:18:46Z	waived-src-ui-studio-ui-hpp	waive	001da1a		ImGui UI state struct	waived
+2026-12-08T23:18:46Z	waived-src-ui-studio-ui-cpp	waive	001da1a		ImGui studio panel layout and overlay drawing	waived
+2026-12-08T23:18:47Z	waived-src-features-brush-presets-hpp	waive	001da1a		Static brush preset definitions and ImGui buttons	waived
+2026-12-08T23:18:47Z	waived-src-features-minimap-hpp	waive	001da1a		ImGui minimap overlay presentation	waived
+2026-12-08T23:18:47Z	tile-bijection-lru	run	001da1a	035c6644bd80ddd1	exit 1, 0.1 s	broken
+2026-12-08T23:18:48Z	compositor-undo-io	run	001da1a	ded86bc765061e91	exit 1, 0.1 s	broken
+2026-12-08T23:18:55Z	tile-bijection-lru	run	001da1a	035c6644bd80ddd1	exit 0, 0.1 s	holds
+2026-12-08T23:18:56Z	compositor-undo-io	run	001da1a	ded86bc765061e91	exit 0, 0.1 s	holds
