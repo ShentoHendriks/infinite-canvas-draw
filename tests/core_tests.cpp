@@ -7,6 +7,7 @@
 #include "core/text_renderer.hpp"
 #include "core/tools_engine.hpp"
 #include "io/project_io.hpp"
+#include <zstd.h>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -211,6 +212,49 @@ int main() {
         CHECK(negDoc.activeLayer().grid.getPixel(-280, -280).a != 0, "Negative-coordinate strokeTo paints cleanly");
         size_t nearFilled = floodFill(negDoc, -280, -280, 0.52f, 0.50f, 0.50f, 1.0f, 0.08f, 64);
         CHECK(nearFilled > 0, "Near-target floodFill succeeds instead of silently exiting");
+
+        // Regression R2 F1: Cold-evicted tiles still composite AND survive Undo/Redo losslessly
+        {
+            Document coldDoc(2, 10);
+            BrushEngine cb;
+            BrushSettings cbs;
+            cbs.size = 16.0f; cbs.opacity = 1.0f; cbs.flow = 1.0f; cbs.colorR = 0.8f; cbs.colorG = 0.3f; cbs.colorB = 0.2f;
+            coldDoc.beginTransaction("ColdStroke");
+            for (int t = 0; t < 4; ++t) {
+                cb.stampDab(coldDoc.activeLayer().grid, cbs, static_cast<float>(t * kTileSize + 32), 32.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{},
+                            [&](const TileKey& tk) { coldDoc.snapshotTileBeforeEdit(tk); });
+            }
+            coldDoc.commitTransaction();
+            CHECK(coldDoc.activeLayer().grid.coldCount() >= 2, "Tiles spilled to cold store");
+            coldDoc.markAllCompositeDirty();
+            const SparseTileGrid& comp = coldDoc.compositeGrid();
+            CHECK(comp.getPixel(32, 32).a != 0, "Cold-backed tile renders in compositeGrid");
+            CHECK(coldDoc.undo(), "Undo with cold-backed tiles succeeds");
+            CHECK(coldDoc.activeLayer().grid.getPixel(32, 32).a == 0, "Undo clears cold-backed tile");
+            CHECK(coldDoc.redo(), "Redo restores cold-backed tile");
+            CHECK(coldDoc.activeLayer().grid.getPixel(32, 32).a != 0, "Redo pixel intact after cold spill");
+        }
+
+        // Regression R2 F4: Malformed JSON manifest field types return false without throwing
+        {
+            std::string badTypePath = (tmpDir / "bad_types.icdraw").string();
+            Document td; Camera tc;
+            std::string badJson = "{\"version\":1,\"camera\":\"wrong\",\"layers\":123}";
+            // Write valid header + zstd-compressed badJson
+            size_t bnd = ZSTD_compressBound(badJson.size());
+            std::vector<uint8_t> cb(bnd);
+            size_t csz = ZSTD_compress(cb.data(), bnd, badJson.data(), badJson.size(), 1);
+            std::FILE* bf = std::fopen(badTypePath.c_str(), "wb");
+            uint32_t ver = 1, rawSz = static_cast<uint32_t>(badJson.size()), cmpSz = static_cast<uint32_t>(csz), tiles = 0;
+            std::fwrite("ICDR", 1, 4, bf);
+            std::fwrite(&ver, 4, 1, bf);
+            std::fwrite(&rawSz, 4, 1, bf);
+            std::fwrite(&cmpSz, 4, 1, bf);
+            std::fwrite(cb.data(), 1, csz, bf);
+            std::fwrite(&tiles, 4, 1, bf);
+            std::fclose(bf);
+            CHECK(!loadProjectICDraw(td, tc, badTypePath), "Malformed JSON field types rejected safely without throw");
+        }
 
         fs::remove_all(tmpDir);
     }

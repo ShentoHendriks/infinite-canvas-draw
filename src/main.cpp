@@ -435,7 +435,15 @@ int main(int argc, char** argv) {
             state.showToast("Applied transform");
         }
         if (actions.wantRasterizeActiveText) {
+            doc.beginTransaction("Edit Text Layer");
+            doc.activeLayer().grid.forEachAllTiles([&](const canvas::TileKey& tk, const std::vector<canvas::RGBA16F>&) {
+                doc.snapshotTileBeforeEdit(tk);
+            });
             canvas::rasterizeTextLayer(doc.activeLayer());
+            doc.activeLayer().grid.forEachAllTiles([&](const canvas::TileKey& tk, const std::vector<canvas::RGBA16F>&) {
+                doc.snapshotTileBeforeEdit(tk);
+            });
+            doc.commitTransaction();
             doc.markAllCompositeDirty();
         }
 

@@ -276,60 +276,70 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path) {
     // Deserialize into staging Document & Camera so corrupt files never wipe the open document
     Document stagedDoc;
     Camera stagedCam = cam;
-
-    if (manifest.contains("camera") && manifest["camera"].is_object()) {
-        const auto& c = manifest["camera"];
-        stagedCam.x = c.value("x", 0.0f);
-        stagedCam.y = c.value("y", 0.0f);
-        stagedCam.zoom = c.value("zoom", 1.0f);
-        stagedCam.rotation = c.value("rotation", 0.0f);
-        stagedCam.flipX = c.value("flipX", false);
-        stagedCam.flipY = c.value("flipY", false);
-    }
-
-    stagedDoc.layers().clear();
     std::unordered_map<uint64_t, Layer*> idMap;
-    if (manifest.contains("layers") && manifest["layers"].is_array()) {
-        for (const auto& lj : manifest["layers"]) {
-            uint64_t id = lj.value("id", 1ULL);
-            std::string name = lj.value("name", "Layer");
-            auto layer = std::make_unique<Layer>(id, name);
-            layer->visible = lj.value("visible", true);
-            layer->opacity = lj.value("opacity", 1.0f);
-            layer->alphaLock = lj.value("alphaLock", false);
-            layer->blendMode = static_cast<BlendMode>(lj.value("blendMode", 0));
-            layer->textData.isTextLayer = lj.value("isTextLayer", false);
-            if (layer->textData.isTextLayer) {
-                layer->textData.text = lj.value("text", "");
-                layer->textData.x = lj.value("textX", 0.0f);
-                layer->textData.y = lj.value("textY", 0.0f);
-                layer->textData.fontSize = lj.value("fontSize", 48.0f);
-                if (lj.contains("textColor") && lj["textColor"].size() == 3) {
-                    layer->textData.colorSRGB[0] = lj["textColor"][0];
-                    layer->textData.colorSRGB[1] = lj["textColor"][1];
-                    layer->textData.colorSRGB[2] = lj["textColor"][2];
-                }
-                layer->textData.fontPath = lj.value("fontPath", "");
-            }
-            idMap[id] = layer.get();
-            stagedDoc.layers().push_back(std::move(layer));
-        }
-    }
-    if (stagedDoc.layers().empty()) stagedDoc.addLayer("Background Ink");
-    stagedDoc.setActiveLayerIndex(std::min<size_t>(manifest.value("activeLayerIndex", 0u), stagedDoc.layers().size() - 1));
 
-    stagedDoc.artboards().clear();
-    if (manifest.contains("artboards") && manifest["artboards"].is_array()) {
-        for (const auto& aj : manifest["artboards"]) {
-            Artboard& ab = stagedDoc.addArtboard(aj.value("name", "Artboard"),
-                                                 aj.value("x", 0), aj.value("y", 0),
-                                                 aj.value("width", 1024), aj.value("height", 640));
-            ab.id = aj.value("id", ab.id);
-            ab.clipToArtboard = aj.value("clipToArtboard", false);
+    try {
+        if (manifest.contains("camera") && !manifest["camera"].is_object()) return false;
+        if (manifest.contains("layers") && !manifest["layers"].is_array()) return false;
+        if (manifest.contains("artboards") && !manifest["artboards"].is_array()) return false;
+
+        if (manifest.contains("camera")) {
+            const auto& c = manifest["camera"];
+            stagedCam.x = c.value("x", 0.0f);
+            stagedCam.y = c.value("y", 0.0f);
+            stagedCam.zoom = c.value("zoom", 1.0f);
+            stagedCam.rotation = c.value("rotation", 0.0f);
+            stagedCam.flipX = c.value("flipX", false);
+            stagedCam.flipY = c.value("flipY", false);
         }
+
+        stagedDoc.layers().clear();
+        if (manifest.contains("layers") && manifest["layers"].is_array()) {
+            for (const auto& lj : manifest["layers"]) {
+                if (!lj.is_object()) return false;
+                uint64_t id = lj.value("id", 1ULL);
+                std::string name = lj.value("name", "Layer");
+                auto layer = std::make_unique<Layer>(id, name);
+                layer->visible = lj.value("visible", true);
+                layer->opacity = lj.value("opacity", 1.0f);
+                layer->alphaLock = lj.value("alphaLock", false);
+                layer->blendMode = static_cast<BlendMode>(lj.value("blendMode", 0));
+                layer->textData.isTextLayer = lj.value("isTextLayer", false);
+                if (layer->textData.isTextLayer) {
+                    layer->textData.text = lj.value("text", "");
+                    layer->textData.x = lj.value("textX", 0.0f);
+                    layer->textData.y = lj.value("textY", 0.0f);
+                    layer->textData.fontSize = lj.value("fontSize", 48.0f);
+                    if (lj.contains("textColor") && lj["textColor"].is_array() && lj["textColor"].size() == 3) {
+                        layer->textData.colorSRGB[0] = lj["textColor"][0].get<float>();
+                        layer->textData.colorSRGB[1] = lj["textColor"][1].get<float>();
+                        layer->textData.colorSRGB[2] = lj["textColor"][2].get<float>();
+                    }
+                    layer->textData.fontPath = lj.value("fontPath", "");
+                }
+                idMap[id] = layer.get();
+                stagedDoc.layers().push_back(std::move(layer));
+            }
+        }
+        if (stagedDoc.layers().empty()) stagedDoc.addLayer("Background Ink");
+        stagedDoc.setActiveLayerIndex(std::min<size_t>(manifest.value("activeLayerIndex", 0u), stagedDoc.layers().size() - 1));
+
+        stagedDoc.artboards().clear();
+        if (manifest.contains("artboards") && manifest["artboards"].is_array()) {
+            for (const auto& aj : manifest["artboards"]) {
+                if (!aj.is_object()) return false;
+                Artboard& ab = stagedDoc.addArtboard(aj.value("name", "Artboard"),
+                                                     aj.value("x", 0), aj.value("y", 0),
+                                                     aj.value("width", 1024), aj.value("height", 640));
+                ab.id = aj.value("id", ab.id);
+                ab.clipToArtboard = aj.value("clipToArtboard", false);
+            }
+        }
+        stagedDoc.setActiveArtboardIndex(manifest.value("activeArtboardIndex", -1));
+        stagedDoc.syncNextIds();
+    } catch (const json::exception&) {
+        return false;
     }
-    stagedDoc.setActiveArtboardIndex(manifest.value("activeArtboardIndex", -1));
-    stagedDoc.syncNextIds();
 
     uint32_t totalTiles = 0;
     if (!readU32(in, totalTiles) || totalTiles > kMaxTotalTiles) return false;

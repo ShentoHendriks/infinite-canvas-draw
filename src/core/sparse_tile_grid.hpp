@@ -60,6 +60,23 @@ public:
         return tiles_.find(key) != tiles_.end() || coldBacking_.find(key) != coldBacking_.end();
     }
 
+    const std::vector<RGBA16F>* getTilePixelsAny(const TileKey& key) const {
+        auto it = tiles_.find(key);
+        if (it != tiles_.end() && it->second) return &it->second->pixels;
+        auto cit = coldBacking_.find(key);
+        if (cit != coldBacking_.end()) return &cit->second;
+        return nullptr;
+    }
+
+    std::unique_ptr<Tile> cloneTileAny(const TileKey& key) const {
+        const auto* px = getTilePixelsAny(key);
+        if (!px) return nullptr;
+        auto t = std::make_unique<Tile>();
+        t->pixels = *px;
+        t->dirtyGPU = true;
+        return t;
+    }
+
     Tile* getTileMutable(const TileKey& key) {
         auto it = tiles_.find(key);
         if (it != tiles_.end()) {

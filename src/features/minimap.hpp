@@ -52,13 +52,12 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
             return ImVec2(offX + (wx - minX) * scale, offY + (wy - minY) * scale);
         };
 
-        // Draw live sampled artwork thumbnail from occupied sparse tiles
+        // Draw live sampled artwork thumbnail from occupied sparse tiles (hot + cold)
         constexpr int kSub = 8;
         constexpr int kStep = kTileSize / kSub;
         for (const auto& l : doc.layers()) {
             if (!l->visible || l->opacity <= 0.01f) continue;
-            for (const auto& [tk, t] : l->grid.tiles()) {
-                if (!t) continue;
+            l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
                 float tx0 = static_cast<float>(tk.tx * kTileSize);
                 float ty0 = static_cast<float>(tk.ty * kTileSize);
                 for (int sy = 0; sy < kSub; ++sy) {
@@ -66,7 +65,7 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
                         int32_t lx = sx * kStep + kStep / 2;
                         int32_t ly = sy * kStep + kStep / 2;
                         float r, g, b, a;
-                        t->pixels[static_cast<size_t>(ly * kTileSize + lx)].toLinear(r, g, b, a);
+                        pixels[static_cast<size_t>(ly * kTileSize + lx)].toLinear(r, g, b, a);
                         a *= l->opacity;
                         if (a <= 0.04f) continue;
                         ImVec2 aPt = toMap(tx0 + static_cast<float>(sx * kStep), ty0 + static_cast<float>(sy * kStep));
@@ -79,7 +78,7 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
                         dl->AddRectFilled(aPt, ImVec2(std::max(bPt.x, aPt.x + 1.5f), std::max(bPt.y, aPt.y + 1.5f)), col);
                     }
                 }
-            }
+            });
         }
 
         // Draw Artboards

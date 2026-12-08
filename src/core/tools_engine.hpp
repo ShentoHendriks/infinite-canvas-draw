@@ -167,23 +167,49 @@ inline void transformSelection(Document& doc,
     int32_t minY = static_cast<int32_t>(std::floor(cy + translateY - halfDiag));
     int32_t maxY = static_cast<int32_t>(std::ceil(cy + translateY + halfDiag));
 
+    auto sampleBilinear = [&](float fx, float fy, float& r, float& g, float& b, float& a) -> bool {
+        float x0f = std::floor(fx - 0.5f);
+        float y0f = std::floor(fy - 0.5f);
+        float tx = (fx - 0.5f) - x0f;
+        float ty = (fy - 0.5f) - y0f;
+        int32_t x0 = static_cast<int32_t>(x0f);
+        int32_t y0 = static_cast<int32_t>(y0f);
+
+        float pmR = 0, pmG = 0, pmB = 0, pmA = 0;
+        const float w[4] = {(1.0f - tx) * (1.0f - ty), tx * (1.0f - ty), (1.0f - tx) * ty, tx * ty};
+        const int32_t ox[4] = {0, 1, 0, 1};
+        const int32_t oy[4] = {0, 0, 1, 1};
+        for (int k = 0; k < 4; ++k) {
+            int32_t ix = x0 + ox[k];
+            int32_t iy = y0 + oy[k];
+            if (ix < 0 || iy < 0 || ix >= sel.w || iy >= sel.h) continue;
+            size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(sel.w) + static_cast<size_t>(ix);
+            if (sel.mask[idx] == 0 || src[idx].a == 0) continue;
+            float pr, pg, pb, pa;
+            src[idx].toLinear(pr, pg, pb, pa);
+            pmR += pr * pa * w[k];
+            pmG += pg * pa * w[k];
+            pmB += pb * pa * w[k];
+            pmA += pa * w[k];
+        }
+        if (pmA <= 0.0005f) return false;
+        r = pmR / pmA; g = pmG / pmA; b = pmB / pmA; a = pmA;
+        return true;
+    };
+
     for (int32_t wy = minY; wy <= maxY; ++wy) {
         for (int32_t wx = minX; wx <= maxX; ++wx) {
             float dx = (static_cast<float>(wx) + 0.5f - (cx + translateX)) / effScale;
             float dy = (static_cast<float>(wy) + 0.5f - (cy + translateY)) / effScale;
             float sx = (dx * cosA - dy * sinA) + static_cast<float>(sel.w) * 0.5f;
             float sy = (dx * sinA + dy * cosA) + static_cast<float>(sel.h) * 0.5f;
-            int32_t ix = static_cast<int32_t>(std::floor(sx));
-            int32_t iy = static_cast<int32_t>(std::floor(sy));
-            if (ix < 0 || iy < 0 || ix >= sel.w || iy >= sel.h) continue;
-            size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(sel.w) + static_cast<size_t>(ix);
-            if (sel.mask[idx] == 0 || src[idx].a == 0) continue;
+            float sr, sg, sb, sa;
+            if (!sampleBilinear(sx, sy, sr, sg, sb, sa)) continue;
 
             TileKey tk; int32_t lx, ly;
             worldToTileLocal(wx, wy, tk, lx, ly);
             doc.snapshotTileBeforeEdit(tk);
-            float sr, sg, sb, sa, dr, dg, db, da;
-            src[idx].toLinear(sr, sg, sb, sa);
+            float dr, dg, db, da;
             layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);
             compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, 1.0f, BlendMode::Normal);
             layer.grid.setPixel(wx, wy, RGBA16F::fromLinear(dr, dg, db, da));

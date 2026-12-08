@@ -172,6 +172,23 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
             Vec2 s3 = cam.canvasToScreen({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y + state.selection.h)}, vp);
             fg->AddQuad(ImVec2(s0.x, s0.y), ImVec2(s1.x, s1.y), ImVec2(s2.x, s2.y), ImVec2(s3.x, s3.y), selCol, 1.8f);
         }
+
+        // Live transformed bounding preview when Transform tool is active
+        if (state.activeTool == ToolKind::Transform) {
+            float cx = static_cast<float>(state.selection.x) + static_cast<float>(state.selection.w) * 0.5f;
+            float cy = static_cast<float>(state.selection.y) + static_cast<float>(state.selection.h) * 0.5f;
+            float hw = static_cast<float>(state.selection.w) * 0.5f * state.transformScale;
+            float hh = static_cast<float>(state.selection.h) * 0.5f * state.transformScale;
+            float rad = state.transformRotDeg * 3.14159265f / 180.0f;
+            float c = std::cos(rad), s = std::sin(rad);
+            auto xformCorner = [&](float lx, float ly) -> ImVec2 {
+                Vec2 sc = cam.canvasToScreen({cx + state.transformDX + lx * c - ly * s,
+                                              cy + state.transformDY + lx * s + ly * c}, vp);
+                return ImVec2(sc.x, sc.y);
+            };
+            fg->AddQuad(xformCorner(-hw, -hh), xformCorner(hw, -hh), xformCorner(hw, hh), xformCorner(-hw, hh),
+                        IM_COL32(56, 189, 248, 235), 2.0f);
+        }
     }
 
     // 5. Interactive Shape / Selection Drag Preview

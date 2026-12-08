@@ -243,12 +243,7 @@ public:
         if (pendingBeforeTiles_.find(key) != pendingBeforeTiles_.end()) return;
         Layer* layer = findLayerById(pendingLayerId_);
         if (!layer) return;
-        const Tile* existing = layer->grid.getTile(key);
-        if (existing) {
-            pendingBeforeTiles_.emplace(key, std::make_unique<Tile>(existing->clone()));
-        } else {
-            pendingBeforeTiles_.emplace(key, nullptr);
-        }
+        pendingBeforeTiles_.emplace(key, layer->grid.cloneTileAny(key));
         dirtyCompositeTiles_.insert(key);
     }
 
@@ -268,8 +263,7 @@ public:
             TileDelta d;
             d.key = tk;
             d.before = std::move(beforeTile);
-            const Tile* cur = layer->grid.getTile(tk);
-            if (cur) d.after = std::make_unique<Tile>(cur->clone());
+            d.after = layer->grid.cloneTileAny(tk);
             tx.deltas.push_back(std::move(d));
             dirtyCompositeTiles_.insert(tk);
         }
@@ -352,9 +346,9 @@ public:
             dirtyCompositeTiles_.clear();
             for (const auto& l : layers_) {
                 if (!l->visible || l->opacity <= 0.0001f) continue;
-                for (const auto& [tk, t] : l->grid.tiles()) {
+                l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>&) {
                     dirtyCompositeTiles_.insert(tk);
-                }
+                });
             }
             allCompositeDirty_ = false;
         }
@@ -362,7 +356,7 @@ public:
         for (const TileKey& tk : dirtyCompositeTiles_) {
             bool anyLayerHasTile = false;
             for (const auto& l : layers_) {
-                if (l->visible && l->opacity > 0.0001f && l->grid.getTile(tk) != nullptr) {
+                if (l->visible && l->opacity > 0.0001f && l->grid.hasAnyTile(tk)) {
                     anyLayerHasTile = true;
                     break;
                 }
@@ -377,13 +371,13 @@ public:
 
             for (const auto& l : layers_) {
                 if (!l->visible || l->opacity <= 0.0001f) continue;
-                const Tile* src = l->grid.getTile(tk);
-                if (!src) continue;
+                const auto* srcPixels = l->grid.getTilePixelsAny(tk);
+                if (!srcPixels) continue;
 
                 for (size_t i = 0; i < static_cast<size_t>(kTilePixelCount); ++i) {
-                    if (src->pixels[i].a == 0) continue;
+                    if ((*srcPixels)[i].a == 0) continue;
                     float sr, sg, sb, sa;
-                    src->pixels[i].toLinear(sr, sg, sb, sa);
+                    (*srcPixels)[i].toLinear(sr, sg, sb, sa);
                     float dr, dg, db, da;
                     dst.pixels[i].toLinear(dr, dg, db, da);
                     compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, l->opacity, l->blendMode);

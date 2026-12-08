@@ -7,10 +7,46 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
 namespace canvas {
+
+namespace {
+
+struct FreeTypeCache {
+    FT_Library lib = nullptr;
+    std::unordered_map<std::string, FT_Face> faces;
+
+    FT_Face getFace(const std::string& path) {
+        if (!lib && FT_Init_FreeType(&lib) != 0) return nullptr;
+        auto it = faces.find(path);
+        if (it != faces.end()) return it->second;
+        FT_Face face = nullptr;
+        if (FT_New_Face(lib, path.c_str(), 0, &face) != 0) return nullptr;
+        faces.emplace(path, face);
+        return face;
+    }
+
+    ~FreeTypeCache() {
+        for (auto& [k, f] : faces) {
+            if (f) FT_Done_Face(f);
+        }
+        faces.clear();
+        if (lib) {
+            FT_Done_FreeType(lib);
+            lib = nullptr;
+        }
+    }
+};
+
+FreeTypeCache& ftCache() {
+    static FreeTypeCache cache;
+    return cache;
+}
+
+} // namespace
 
 std::string findDefaultSystemFont() {
     const char* candidates[] = {
@@ -39,14 +75,8 @@ bool rasterizeTextLayer(Layer& layer, const std::string& fallbackFontPath) {
         return false;
     }
 
-    FT_Library ft = nullptr;
-    if (FT_Init_FreeType(&ft) != 0) return false;
-
-    FT_Face face = nullptr;
-    if (FT_New_Face(ft, fontPath.c_str(), 0, &face) != 0) {
-        FT_Done_FreeType(ft);
-        return false;
-    }
+    FT_Face face = ftCache().getFace(fontPath);
+    if (!face) return false;
 
     int pxSize = std::clamp(static_cast<int>(std::round(layer.textData.fontSize)), 8, 512);
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pxSize));
@@ -108,8 +138,6 @@ bool rasterizeTextLayer(Layer& layer, const std::string& fallbackFontPath) {
         penX += static_cast<float>(g->advance.x >> 6);
     }
 
-    FT_Done_Face(face);
-    FT_Done_FreeType(ft);
     return true;
 }
 

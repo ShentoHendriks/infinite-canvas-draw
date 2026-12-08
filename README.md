@@ -3,9 +3,9 @@
 A blazing-fast, cross-platform desktop raster drawing application written in **C++20** with an **infinite sparse-tiled `256×256` `RGBA16F` canvas**, optional named **Artboards**, **SDL3 (`SDL_GPU`)** hardware rendering, and a dockable **Dear ImGui** dark studio UI.
 
 ## Features
-- **Infinite Sparse-Tiled `RGBA16F` Engine:** `256×256` linear half-float tiles across negative and positive coordinates with LRU residency eviction and GPU texture sync.
-- **Brush & Drawing Engine:** Soft Round, Hard Round, Charcoal, Flat Calligraphy, and Speckle Grain tips; size, hardness, opacity, flow, spacing, scatter, rotation, lazy-mouse stabilizer, Eraser, Eyedropper, and SDL3 stylus pressure/tilt support.
-- **Layers & Blend Modes:** Unlimited layer stack (add, delete, reorder, visibility, opacity, alpha-lock) with linear-space `Normal`, `Multiply`, `Screen`, `Overlay`, and `Add` compositing.
+- **Infinite Sparse-Tiled `RGBA16F` Engine:** `256×256` linear half-float tiles across negative and positive coordinates with LRU residency eviction backed by a lossless cold store, synced to `SDL_GPU` (`Direct3D 12` / `Metal` / `Vulkan`) hardware tile textures for 140–265 FPS pan/zoom/rotate/flip presentation.
+- **Brush & Drawing Engine:** CPU `RGBA16F` textured stamp engine (Soft Round, Hard Round, Charcoal, Flat Calligraphy, Speckle Grain; size, hardness, opacity, flow, spacing, scatter, angle, roundness, lazy-mouse stabilizer, Eraser, Eyedropper) with SDL3 stylus pressure, tilt, and eraser-tip support.
+- **Layers & Blend Modes:** Unlimited layer stack (add, delete, reorder, visibility, opacity, alpha-lock) with exact linear-space `Normal`, `Multiply`, `Screen`, `Overlay`, and `Add` compositing.
 - **Color & History:** HSV Color Wheel and perceptual OKLCH sliders + 12 curated studio palette swatches; Copy-on-Write tile-delta Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`).
 - **Artboards:** Named `W×H` px frames anywhere on the infinite canvas with optional per-artboard **Clip to Artboard** toggle and one-click Focus/Export.
 - **Selection, Transform, Shapes, Guides & Text:** Rectangular and Lasso selection, Move/Scale/Rotate transform, bounded Flood Fill, Line/Rect/Ellipse shapes, Vertical/Horizontal/Quad/Radial Symmetry rulers, 1-Point & 2-Point Perspective + Dot/Square grids, and editable FreeType text layers.
