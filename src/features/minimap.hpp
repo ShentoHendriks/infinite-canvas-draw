@@ -11,10 +11,10 @@ namespace canvas::features {
 inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 displaySize, bool enabled) {
     if (!enabled) return;
 
-    const float mapW = 190.0f;
-    const float mapH = 128.0f;
-    ImGui::SetNextWindowPos(ImVec2(14.0f, displaySize.y - mapH - 54.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(mapW + 16.0f, mapH + 34.0f), ImGuiCond_FirstUseEver);
+    const float mapW = 178.0f;
+    const float mapH = 112.0f;
+    ImGui::SetNextWindowPos(ImVec2(14.0f, displaySize.y - mapH - 86.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(mapW + 18.0f, mapH + 38.0f), ImGuiCond_Always);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
 
     if (ImGui::Begin("Navigator", nullptr, flags)) {

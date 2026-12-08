@@ -285,13 +285,13 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 2. Left Tool Strip ---
-    ImGui::SetNextWindowPos(ImVec2(14.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(150.0f, 520.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(14.0f, 60.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(150.0f, 470.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Tools")) {
         auto toolBtn = [&](const char* label, ToolKind k) {
             bool active = (state.activeTool == k);
             if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
-            if (ImGui::Button(label, ImVec2(-1.0f, 28.0f))) {
+            if (ImGui::Button(label, ImVec2(-1.0f, 24.0f))) {
                 state.activeTool = k;
                 state.brush.eraser = (k == ToolKind::Eraser);
             }
@@ -344,8 +344,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 3. Right Top: Brush & Color Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 476.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 60.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 468.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -353,6 +353,8 @@ void renderStudioUI(StudioState& state,
         if (ImGui::RadioButton("OKLCH", &cm, 1)) state.colorMode = ColorWheelMode::OKLCH;
 
         if (state.colorMode == ColorWheelMode::HSV) {
+            ImGui::SetCursorPosX((ImGui::GetContentRegionAvail().x - 166.0f) * 0.5f + 10.0f);
+            ImGui::SetNextItemWidth(166.0f);
             if (ImGui::ColorPicker3("##ColorWheel", state.colorSRGB,
                                     ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoSidePreview |
                                     ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoInputs)) {
@@ -360,7 +362,7 @@ void renderStudioUI(StudioState& state,
             }
         } else {
             ImVec4 swatchCol(state.colorSRGB[0], state.colorSRGB[1], state.colorSRGB[2], 1.0f);
-            ImGui::ColorButton("##OklchPreview", swatchCol, ImGuiColorEditFlags_NoTooltip, ImVec2(-1.0f, 28.0f));
+            ImGui::ColorButton("##OklchPreview", swatchCol, ImGuiColorEditFlags_NoTooltip, ImVec2(-1.0f, 24.0f));
             bool ch = false;
             ch |= ImGui::SliderFloat("Lightness (L)", &state.oklch.L, 0.0f, 1.0f, "%.3f");
             ch |= ImGui::SliderFloat("Chroma (C)", &state.oklch.C, 0.0f, 0.34f, "%.3f");
@@ -408,8 +410,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 548.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 300.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 540.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 344.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
