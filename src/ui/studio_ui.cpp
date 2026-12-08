@@ -261,17 +261,19 @@ void renderStudioUI(StudioState& state,
         ImGui::SameLine(0, 10);
         ImGui::TextDisabled("RGBA16F | %s", state.gpuDriver.c_str());
         ImGui::SameLine(0, 14);
-        if (ImGui::Button("Save")) actions.wantSaveProject = true;
-        ImGui::SameLine();
-        if (ImGui::Button("Load")) actions.wantLoadProject = true;
-        ImGui::SameLine();
-        if (ImGui::Button("Export")) ImGui::OpenPopup("ExportPopup");
-        if (ImGui::BeginPopup("ExportPopup")) {
+        if (ImGui::Button("File")) ImGui::OpenPopup("FilePopup");
+        if (ImGui::BeginPopup("FilePopup")) {
             ImGui::InputText("Project (.icdraw)", state.projectPath, sizeof(state.projectPath));
-            if (ImGui::Button("Save Project")) { actions.wantSaveProject = true; ImGui::CloseCurrentPopup(); }
+            if (ImGui::Button("Save Project (Ctrl+S)")) { actions.wantSaveProject = true; ImGui::CloseCurrentPopup(); }
             ImGui::SameLine();
             if (ImGui::Button("Load Project")) { actions.wantLoadProject = true; ImGui::CloseCurrentPopup(); }
             ImGui::Separator();
+            if (ImGui::Button("New Canvas...")) { ImGui::CloseCurrentPopup(); ImGui::OpenPopup("ConfirmNewPopup"); }
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Export")) ImGui::OpenPopup("ExportPopup");
+        if (ImGui::BeginPopup("ExportPopup")) {
             ImGui::InputText("Export File", state.exportPath, sizeof(state.exportPath));
             int fmtIdx = static_cast<int>(actions.exportFormat);
             if (ImGui::Combo("Format", &fmtIdx, "PNG 8-bit\0PNG 16-bit\0JPEG\0WebP\0")) {
@@ -314,13 +316,36 @@ void renderStudioUI(StudioState& state,
         ImGui::SameLine();
         if (ImGui::Button("Zen (Tab)")) state.zenMode = true;
         ImGui::SameLine();
-        if (ImGui::Button("New")) actions.wantNewDoc = true;
+        if (ImGui::Button("New...")) ImGui::OpenPopup("ConfirmNewPopup");
+        if (ImGui::BeginPopupModal("ConfirmNewPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Clear all layers and start a fresh infinite canvas?");
+            ImGui::Separator();
+            if (ImGui::Button("Create New", ImVec2(110, 0))) {
+                actions.wantNewDoc = true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(90, 0))) {
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
     }
     ImGui::End();
 
+    // Responsive dock heights so panels never clip or overlap at 1280x720 or 1440x900
+    const float topY = 62.0f;
+    const float bottomMargin = 54.0f;
+    const float usableH = std::max(360.0f, io.DisplaySize.y - topY - bottomMargin);
+    const float navReservedH = state.showMinimap ? 168.0f : 0.0f;
+    const float toolsH = std::min(504.0f, std::max(240.0f, usableH - navReservedH - 12.0f));
+    const float rightTopH = std::min(504.0f, usableH * 0.61f);
+    const float rightBotY = topY + rightTopH + 12.0f;
+    const float rightBotH = std::max(180.0f, usableH - rightTopH - 12.0f);
+
     // --- 2. Left Tool Strip ---
-    ImGui::SetNextWindowPos(ImVec2(14.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(158.0f, 504.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(14.0f, topY), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(158.0f, toolsH), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Tools")) {
         auto toolBtn = [&](const char* name, const char* key, ToolKind k) {
             bool active = (state.activeTool == k);
@@ -389,8 +414,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 3. Right Top: Brush & Color Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 504.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, topY), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, rightTopH), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -467,8 +492,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 578.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 308.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, rightBotY), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, rightBotH), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
