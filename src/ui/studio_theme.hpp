@@ -35,9 +35,9 @@ inline void applyStudioTheme(StudioThemeKind kind) {
     ImVec4 border     = warm ? ImVec4(0.220f, 0.220f, 0.255f, 0.65f) : ImVec4(0.200f, 0.227f, 0.282f, 0.65f);
     ImVec4 ink        = ImVec4(0.925f, 0.937f, 0.957f, 1.00f);
     ImVec4 inkMuted   = ImVec4(0.533f, 0.573f, 0.643f, 1.00f);
-    ImVec4 accent     = warm ? ImVec4(0.231f, 0.510f, 0.965f, 1.00f) : ImVec4(0.851f, 0.467f, 0.024f, 1.00f);
-    ImVec4 accentDim  = warm ? ImVec4(0.176f, 0.392f, 0.765f, 0.85f) : ImVec4(0.680f, 0.370f, 0.020f, 0.90f);
-    ImVec4 accentHi   = warm ? ImVec4(0.365f, 0.620f, 1.000f, 1.00f) : ImVec4(0.961f, 0.620f, 0.043f, 1.00f);
+    ImVec4 accent     = warm ? ImVec4(0.180f, 0.420f, 0.850f, 1.00f) : ImVec4(0.706f, 0.325f, 0.035f, 1.00f);
+    ImVec4 accentDim  = warm ? ImVec4(0.140f, 0.330f, 0.680f, 0.90f) : ImVec4(0.560f, 0.260f, 0.025f, 0.92f);
+    ImVec4 accentHi   = warm ? ImVec4(0.280f, 0.540f, 0.960f, 1.00f) : ImVec4(0.851f, 0.467f, 0.024f, 1.00f);
 
     c[ImGuiCol_Text]                 = ink;
     c[ImGuiCol_TextDisabled]         = inkMuted;

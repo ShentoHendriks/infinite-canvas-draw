@@ -261,6 +261,7 @@ void renderStudioUI(StudioState& state,
         ImGui::SameLine(0, 10);
         ImGui::TextDisabled("RGBA16F | %s", state.gpuDriver.c_str());
         ImGui::SameLine(0, 14);
+        bool openNewConfirm = false;
         if (ImGui::Button("File")) ImGui::OpenPopup("FilePopup");
         if (ImGui::BeginPopup("FilePopup")) {
             ImGui::InputText("Project (.icdraw)", state.projectPath, sizeof(state.projectPath));
@@ -268,7 +269,7 @@ void renderStudioUI(StudioState& state,
             ImGui::SameLine();
             if (ImGui::Button("Load Project")) { actions.wantLoadProject = true; ImGui::CloseCurrentPopup(); }
             ImGui::Separator();
-            if (ImGui::Button("New Canvas...")) { ImGui::CloseCurrentPopup(); ImGui::OpenPopup("ConfirmNewPopup"); }
+            if (ImGui::Button("New Canvas...")) { openNewConfirm = true; ImGui::CloseCurrentPopup(); }
             ImGui::EndPopup();
         }
         ImGui::SameLine();
@@ -316,7 +317,8 @@ void renderStudioUI(StudioState& state,
         ImGui::SameLine();
         if (ImGui::Button("Zen (Tab)")) state.zenMode = true;
         ImGui::SameLine();
-        if (ImGui::Button("New...")) ImGui::OpenPopup("ConfirmNewPopup");
+        if (ImGui::Button("New...")) openNewConfirm = true;
+        if (openNewConfirm) ImGui::OpenPopup("ConfirmNewPopup");
         if (ImGui::BeginPopupModal("ConfirmNewPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::TextUnformatted("Clear all layers and start a fresh infinite canvas?");
             ImGui::Separator();
@@ -333,19 +335,25 @@ void renderStudioUI(StudioState& state,
     }
     ImGui::End();
 
-    // Responsive dock heights so panels never clip or overlap at 1280x720 or 1440x900
+    // Responsive dock layout that reflows cleanly on any window resize (1280x720, 1366x768, 1440x900+)
+    static ImVec2 lastDispSize(0.0f, 0.0f);
+    const bool dispChanged = (std::abs(lastDispSize.x - io.DisplaySize.x) > 1.0f ||
+                              std::abs(lastDispSize.y - io.DisplaySize.y) > 1.0f);
+    lastDispSize = io.DisplaySize;
+    const ImGuiCond dockCond = dispChanged ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+
     const float topY = 62.0f;
     const float bottomMargin = 54.0f;
     const float usableH = std::max(360.0f, io.DisplaySize.y - topY - bottomMargin);
     const float navReservedH = state.showMinimap ? 168.0f : 0.0f;
     const float toolsH = std::min(504.0f, std::max(240.0f, usableH - navReservedH - 12.0f));
-    const float rightTopH = std::min(504.0f, usableH * 0.61f);
+    const float rightTopH = std::min(516.0f, usableH * 0.65f);
     const float rightBotY = topY + rightTopH + 12.0f;
     const float rightBotH = std::max(180.0f, usableH - rightTopH - 12.0f);
 
     // --- 2. Left Tool Strip ---
-    ImGui::SetNextWindowPos(ImVec2(14.0f, topY), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(158.0f, toolsH), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(14.0f, topY), dockCond);
+    ImGui::SetNextWindowSize(ImVec2(158.0f, toolsH), dockCond);
     if (ImGui::Begin("Tools")) {
         auto toolBtn = [&](const char* name, const char* key, ToolKind k) {
             bool active = (state.activeTool == k);
@@ -414,8 +422,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 3. Right Top: Brush & Color Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, topY), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, rightTopH), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, topY), dockCond);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, rightTopH), dockCond);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -492,8 +500,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, rightBotY), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, rightBotH), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, rightBotY), dockCond);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, rightBotH), dockCond);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
