@@ -67,6 +67,7 @@ struct StudioState {
     bool zenMode = false;
     bool shapeFilled = false;
     bool showQuickBrushHUD = false; // Stretch toggle (cut hint: remove quick HUD block)
+    bool showMinimap = true;        // Depth feature (cut hint: delete src/features/minimap.hpp)
 
     float colorSRGB[3] = {0.96f, 0.62f, 0.04f};
     OKLCH oklch{0.76f, 0.17f, 70.0f};

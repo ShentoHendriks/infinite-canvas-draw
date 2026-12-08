@@ -1,5 +1,7 @@
 #include "ui/studio_ui.hpp"
 #include "core/half_float.hpp"
+#include "features/brush_presets.hpp"
+#include "features/minimap.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
@@ -264,8 +266,9 @@ void renderStudioUI(StudioState& state,
         if (ImGui::Button("Flip H")) state.camera.flipX = !state.camera.flipX;
         ImGui::SameLine();
         ImGui::SetNextItemWidth(108.0f);
+        static const char* kGuideItems[] = {"No Guide", "Dot Grid", "Square Grid", "1-Pt Persp", "2-Pt Persp"};
         int gIdx = static_cast<int>(state.guideMode);
-        if (ImGui::Combo("##Guides", &gIdx, "No Guide\0Dot Grid\0Square Grid\01-Pt Persp\02-Pt Persp\0")) {
+        if (ImGui::Combo("##Guides", &gIdx, kGuideItems, IM_ARRAYSIZE(kGuideItems))) {
             state.guideMode = static_cast<GuideOverlayMode>(gIdx);
         }
         ImGui::SameLine();
@@ -336,12 +339,13 @@ void renderStudioUI(StudioState& state,
             applyStudioTheme(state.theme);
         }
         ImGui::Checkbox("Quick HUD", &state.showQuickBrushHUD);
+        ImGui::Checkbox("Navigator", &state.showMinimap);
     }
     ImGui::End();
 
     // --- 3. Right Top: Brush & Color Panel ---
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 430.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 476.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -380,6 +384,12 @@ void renderStudioUI(StudioState& state,
         }
 
         ImGui::Separator();
+        bool presetEraser = (state.activeTool == ToolKind::Eraser);
+        features::renderBrushPresetsShelf(state.brush, presetEraser);
+        if (presetEraser != (state.activeTool == ToolKind::Eraser)) {
+            state.activeTool = presetEraser ? ToolKind::Eraser : ToolKind::Brush;
+        }
+        ImGui::Separator();
         int tipIdx = static_cast<int>(state.brush.tip);
         if (ImGui::Combo("Tip", &tipIdx, "Soft Round\0Hard Round\0Charcoal\0Calligraphy\0Speckle\0")) {
             state.brush.tip = static_cast<BrushTipKind>(tipIdx);
@@ -398,8 +408,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 504.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 344.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 548.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 300.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
@@ -540,6 +550,19 @@ void renderStudioUI(StudioState& state,
             ImGui::SliderFloat("Op", &state.brush.opacity, 0.05f, 1.0f, "%.2f");
         }
         ImGui::End();
+    }
+
+    // --- 5b. Depth Feature: Infinite Canvas Navigator Minimap ---
+    features::renderCanvasMinimap(state.camera, doc, io.DisplaySize, state.showMinimap);
+
+    // --- 5c. Live Zoom-Accurate Brush Cursor Ring ---
+    if (!io.WantCaptureMouse && (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser)) {
+        ImVec2 mp = ImGui::GetMousePos();
+        float rPx = std::max(2.0f, state.brush.size * 0.5f * state.camera.zoom);
+        ImU32 ringCol = (state.activeTool == ToolKind::Eraser)
+            ? IM_COL32(248, 113, 113, 200)
+            : IM_COL32(245, 158, 11, 200);
+        ImGui::GetForegroundDrawList()->AddCircle(mp, rPx, ringCol, 32, 1.3f);
     }
 
     // --- 6. Bottom Telemetry HUD ---
