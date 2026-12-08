@@ -230,17 +230,19 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
 
     writeU32(out, totalTiles);
     for (const auto& l : doc.layers()) {
-        for (const auto& [tk, tilePtr] : l->grid.tiles()) {
-            if (!tilePtr) continue;
-            size_t rawBytes = tilePtr->pixels.size() * sizeof(RGBA16F);
-            auto comp = zstdCompress(tilePtr->pixels.data(), rawBytes, 3);
-            if (comp.empty()) return false;
+        bool writeOk = true;
+        l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
+            if (!writeOk) return;
+            size_t rawBytes = pixels.size() * sizeof(RGBA16F);
+            auto comp = zstdCompress(pixels.data(), rawBytes, 3);
+            if (comp.empty()) { writeOk = false; return; }
             writeU64(out, l->id);
             writeI32(out, tk.tx);
             writeI32(out, tk.ty);
             writeU32(out, static_cast<uint32_t>(comp.size()));
             out.write(reinterpret_cast<const char*>(comp.data()), static_cast<std::streamsize>(comp.size()));
-        }
+        });
+        if (!writeOk) return false;
     }
     return static_cast<bool>(out);
 }
@@ -255,71 +257,89 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path) {
     if (!readU32(in, version) || version != kFormatVersion) return false;
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
 
+    // Header size sanity caps (prevent OOM on malformed files)
+    constexpr uint32_t kMaxManifestBytes = 64u * 1024u * 1024u;
+    constexpr uint32_t kMaxTotalTiles = 100000u;
+    constexpr uint32_t kMaxCompTileBytes = 4u * 1024u * 1024u;
+    if (rawManifestSz == 0 || rawManifestSz > kMaxManifestBytes || compManifestSz == 0 || compManifestSz > kMaxManifestBytes) {
+        return false;
+    }
+
     std::vector<uint8_t> compManifest(compManifestSz);
     if (!in.read(reinterpret_cast<char*>(compManifest.data()), compManifestSz)) return false;
     auto rawManifest = zstdDecompress(compManifest.data(), compManifestSz, rawManifestSz);
     if (rawManifest.empty()) return false;
 
     json manifest = json::parse(rawManifest.begin(), rawManifest.end(), nullptr, false);
-    if (manifest.is_discarded()) return false;
+    if (manifest.is_discarded() || !manifest.is_object()) return false;
 
-    doc.resetAll();
-    if (manifest.contains("camera")) {
+    // Deserialize into staging Document & Camera so corrupt files never wipe the open document
+    Document stagedDoc;
+    Camera stagedCam = cam;
+
+    if (manifest.contains("camera") && manifest["camera"].is_object()) {
         const auto& c = manifest["camera"];
-        cam.x = c.value("x", 0.0f);
-        cam.y = c.value("y", 0.0f);
-        cam.zoom = c.value("zoom", 1.0f);
-        cam.rotation = c.value("rotation", 0.0f);
-        cam.flipX = c.value("flipX", false);
-        cam.flipY = c.value("flipY", false);
+        stagedCam.x = c.value("x", 0.0f);
+        stagedCam.y = c.value("y", 0.0f);
+        stagedCam.zoom = c.value("zoom", 1.0f);
+        stagedCam.rotation = c.value("rotation", 0.0f);
+        stagedCam.flipX = c.value("flipX", false);
+        stagedCam.flipY = c.value("flipY", false);
     }
 
-    doc.layers().clear();
+    stagedDoc.layers().clear();
     std::unordered_map<uint64_t, Layer*> idMap;
-    for (const auto& lj : manifest["layers"]) {
-        uint64_t id = lj.value("id", 1ULL);
-        std::string name = lj.value("name", "Layer");
-        auto layer = std::make_unique<Layer>(id, name);
-        layer->visible = lj.value("visible", true);
-        layer->opacity = lj.value("opacity", 1.0f);
-        layer->alphaLock = lj.value("alphaLock", false);
-        layer->blendMode = static_cast<BlendMode>(lj.value("blendMode", 0));
-        layer->textData.isTextLayer = lj.value("isTextLayer", false);
-        if (layer->textData.isTextLayer) {
-            layer->textData.text = lj.value("text", "");
-            layer->textData.x = lj.value("textX", 0.0f);
-            layer->textData.y = lj.value("textY", 0.0f);
-            layer->textData.fontSize = lj.value("fontSize", 48.0f);
-            if (lj.contains("textColor") && lj["textColor"].size() == 3) {
-                layer->textData.colorSRGB[0] = lj["textColor"][0];
-                layer->textData.colorSRGB[1] = lj["textColor"][1];
-                layer->textData.colorSRGB[2] = lj["textColor"][2];
+    if (manifest.contains("layers") && manifest["layers"].is_array()) {
+        for (const auto& lj : manifest["layers"]) {
+            uint64_t id = lj.value("id", 1ULL);
+            std::string name = lj.value("name", "Layer");
+            auto layer = std::make_unique<Layer>(id, name);
+            layer->visible = lj.value("visible", true);
+            layer->opacity = lj.value("opacity", 1.0f);
+            layer->alphaLock = lj.value("alphaLock", false);
+            layer->blendMode = static_cast<BlendMode>(lj.value("blendMode", 0));
+            layer->textData.isTextLayer = lj.value("isTextLayer", false);
+            if (layer->textData.isTextLayer) {
+                layer->textData.text = lj.value("text", "");
+                layer->textData.x = lj.value("textX", 0.0f);
+                layer->textData.y = lj.value("textY", 0.0f);
+                layer->textData.fontSize = lj.value("fontSize", 48.0f);
+                if (lj.contains("textColor") && lj["textColor"].size() == 3) {
+                    layer->textData.colorSRGB[0] = lj["textColor"][0];
+                    layer->textData.colorSRGB[1] = lj["textColor"][1];
+                    layer->textData.colorSRGB[2] = lj["textColor"][2];
+                }
+                layer->textData.fontPath = lj.value("fontPath", "");
             }
-            layer->textData.fontPath = lj.value("fontPath", "");
+            idMap[id] = layer.get();
+            stagedDoc.layers().push_back(std::move(layer));
         }
-        idMap[id] = layer.get();
-        doc.layers().push_back(std::move(layer));
     }
-    if (doc.layers().empty()) doc.addLayer("Background Ink");
-    doc.setActiveLayerIndex(std::min<size_t>(manifest.value("activeLayerIndex", 0u), doc.layers().size() - 1));
+    if (stagedDoc.layers().empty()) stagedDoc.addLayer("Background Ink");
+    stagedDoc.setActiveLayerIndex(std::min<size_t>(manifest.value("activeLayerIndex", 0u), stagedDoc.layers().size() - 1));
 
-    doc.artboards().clear();
-    for (const auto& aj : manifest["artboards"]) {
-        Artboard& ab = doc.addArtboard(aj.value("name", "Artboard"),
-                                       aj.value("x", 0), aj.value("y", 0),
-                                       aj.value("width", 1024), aj.value("height", 640));
-        ab.clipToArtboard = aj.value("clipToArtboard", false);
+    stagedDoc.artboards().clear();
+    if (manifest.contains("artboards") && manifest["artboards"].is_array()) {
+        for (const auto& aj : manifest["artboards"]) {
+            Artboard& ab = stagedDoc.addArtboard(aj.value("name", "Artboard"),
+                                                 aj.value("x", 0), aj.value("y", 0),
+                                                 aj.value("width", 1024), aj.value("height", 640));
+            ab.id = aj.value("id", ab.id);
+            ab.clipToArtboard = aj.value("clipToArtboard", false);
+        }
     }
-    doc.setActiveArtboardIndex(manifest.value("activeArtboardIndex", -1));
+    stagedDoc.setActiveArtboardIndex(manifest.value("activeArtboardIndex", -1));
+    stagedDoc.syncNextIds();
 
     uint32_t totalTiles = 0;
-    if (!readU32(in, totalTiles)) return false;
+    if (!readU32(in, totalTiles) || totalTiles > kMaxTotalTiles) return false;
     const size_t expectedTileBytes = static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F);
     for (uint32_t i = 0; i < totalTiles; ++i) {
         uint64_t layerId = 0;
         int32_t tx = 0, ty = 0;
         uint32_t compSz = 0;
         if (!readU64(in, layerId) || !readI32(in, tx) || !readI32(in, ty) || !readU32(in, compSz)) return false;
+        if (compSz == 0 || compSz > kMaxCompTileBytes) return false;
         std::vector<uint8_t> comp(compSz);
         if (!in.read(reinterpret_cast<char*>(comp.data()), compSz)) return false;
         auto raw = zstdDecompress(comp.data(), compSz, expectedTileBytes);
@@ -331,8 +351,11 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path) {
             it->second->grid.setTile({tx, ty}, std::move(tile));
         }
     }
-    doc.markAllCompositeDirty();
-    doc.clearHistory();
+
+    stagedDoc.markAllCompositeDirty();
+    stagedDoc.clearHistory();
+    doc = std::move(stagedDoc);
+    cam = stagedCam;
     return true;
 }
 

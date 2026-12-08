@@ -73,6 +73,7 @@ private:
 
     SDL_Window* window_ = nullptr;
     SDL_GPUDevice* device_ = nullptr;
+    bool imguiInitialized_ = false;
     SDL_GPUTextureFormat swapchainFormat_ = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
     std::string driverName_;
     std::string shaderDir_;

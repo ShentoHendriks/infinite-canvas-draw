@@ -169,8 +169,8 @@ inline void transformSelection(Document& doc,
 
     for (int32_t wy = minY; wy <= maxY; ++wy) {
         for (int32_t wx = minX; wx <= maxX; ++wx) {
-            float dx = (static_cast<float>(wx) - (cx + translateX)) / effScale;
-            float dy = (static_cast<float>(wy) - (cy + translateY)) / effScale;
+            float dx = (static_cast<float>(wx) + 0.5f - (cx + translateX)) / effScale;
+            float dy = (static_cast<float>(wy) + 0.5f - (cy + translateY)) / effScale;
             float sx = (dx * cosA - dy * sinA) + static_cast<float>(sel.w) * 0.5f;
             float sy = (dx * sinA + dy * cosA) + static_cast<float>(sel.h) * 0.5f;
             int32_t ix = static_cast<int32_t>(std::floor(sx));
@@ -182,43 +182,54 @@ inline void transformSelection(Document& doc,
             TileKey tk; int32_t lx, ly;
             worldToTileLocal(wx, wy, tk, lx, ly);
             doc.snapshotTileBeforeEdit(tk);
-            layer.grid.setPixel(wx, wy, src[idx]);
+            float sr, sg, sb, sa, dr, dg, db, da;
+            src[idx].toLinear(sr, sg, sb, sa);
+            layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);
+            compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, 1.0f, BlendMode::Normal);
+            layer.grid.setPixel(wx, wy, RGBA16F::fromLinear(dr, dg, db, da));
         }
     }
     doc.commitTransaction();
 }
 
-// --- Bounded Flood Fill (never hangs on infinite empty canvas) ---
+// --- Bounded Flood Fill (never hangs on infinite empty canvas or huge artboards) ---
 inline size_t floodFill(Document& doc,
                         int32_t startX, int32_t startY,
                         float fillR, float fillG, float fillB, float fillA,
                         float tolerance = 0.08f,
                         int32_t maxRadius = 1024) {
     Layer& layer = doc.activeLayer();
+    ClipRect cap{true, startX - maxRadius, startY - maxRadius, maxRadius * 2, maxRadius * 2};
     ClipRect bounds = doc.activeClipRect();
     if (!bounds.enabled) {
-        bounds.enabled = true;
-        bounds.x = startX - maxRadius;
-        bounds.y = startY - maxRadius;
-        bounds.w = maxRadius * 2;
-        bounds.h = maxRadius * 2;
+        bounds = cap;
+    } else {
+        int32_t x0 = std::max(bounds.x, cap.x);
+        int32_t y0 = std::max(bounds.y, cap.y);
+        int32_t x1 = std::min(bounds.x + bounds.w, cap.x + cap.w);
+        int32_t y1 = std::min(bounds.y + bounds.h, cap.y + cap.h);
+        if (x1 <= x0 || y1 <= y0) return 0;
+        bounds = {true, x0, y0, x1 - x0, y1 - y0};
     }
     if (!bounds.contains(startX, startY)) return 0;
 
+    RGBA16F startPx = layer.grid.getPixel(startX, startY);
     float tr, tg, tb, ta;
-    layer.grid.getPixel(startX, startY).toLinear(tr, tg, tb, ta);
-    RGBA16F fillPx = RGBA16F::fromLinear(fillR, fillG, fillB, fillA);
+    startPx.toLinear(tr, tg, tb, ta);
+    if (layer.alphaLock && ta <= 0.0001f) return 0;
+
+    RGBA16F fillPx = RGBA16F::fromLinear(fillR, fillG, fillB, layer.alphaLock ? ta : fillA);
+    if (startPx == fillPx) return 0;
 
     auto colorMatches = [&](const RGBA16F& px) noexcept {
         float r, g, b, a;
         px.toLinear(r, g, b, a);
+        if (layer.alphaLock && a <= 0.0001f) return false;
         return std::abs(r - tr) <= tolerance &&
                std::abs(g - tg) <= tolerance &&
                std::abs(b - tb) <= tolerance &&
                std::abs(a - ta) <= tolerance;
     };
-
-    if (colorMatches(fillPx) && std::abs(ta - fillA) <= 0.005f) return 0;
 
     doc.beginTransaction("Flood Fill");
     std::vector<uint8_t> visited(static_cast<size_t>(bounds.w) * static_cast<size_t>(bounds.h), 0u);
@@ -234,7 +245,13 @@ inline size_t floodFill(Document& doc,
         TileKey tk; int32_t lx, ly;
         worldToTileLocal(cx, cy, tk, lx, ly);
         doc.snapshotTileBeforeEdit(tk);
-        layer.grid.setPixel(cx, cy, fillPx);
+        if (layer.alphaLock) {
+            float dr, dg, db, da;
+            layer.grid.getPixel(cx, cy).toLinear(dr, dg, db, da);
+            layer.grid.setPixel(cx, cy, RGBA16F::fromLinear(fillR, fillG, fillB, da));
+        } else {
+            layer.grid.setPixel(cx, cy, fillPx);
+        }
         filledCount++;
 
         const int32_t dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -285,14 +302,25 @@ inline void rasterizeRect(Document& doc, BrushEngine& be, const BrushSettings& b
         int32_t ix1 = static_cast<int32_t>(std::ceil(maxX));
         int32_t iy0 = static_cast<int32_t>(std::floor(minY));
         int32_t iy1 = static_cast<int32_t>(std::ceil(maxY));
-        RGBA16F px = RGBA16F::fromLinear(bs.colorR, bs.colorG, bs.colorB, bs.opacity);
         for (int32_t py = iy0; py <= iy1; ++py) {
             for (int32_t pxCoord = ix0; pxCoord <= ix1; ++pxCoord) {
                 if (!clip.contains(pxCoord, py)) continue;
+                float dr, dg, db, da;
+                layer.grid.getPixel(pxCoord, py).toLinear(dr, dg, db, da);
+                if (layer.alphaLock && da <= 0.0001f) continue;
                 TileKey tk; int32_t lx, ly;
                 worldToTileLocal(pxCoord, py, tk, lx, ly);
                 doc.snapshotTileBeforeEdit(tk);
-                layer.grid.setPixel(pxCoord, py, px);
+                if (layer.alphaLock) {
+                    float sa = bs.opacity;
+                    layer.grid.setPixel(pxCoord, py, RGBA16F::fromLinear(
+                        bs.colorR * sa + dr * (1.0f - sa),
+                        bs.colorG * sa + dg * (1.0f - sa),
+                        bs.colorB * sa + db * (1.0f - sa), da));
+                } else {
+                    compositePixelLinear(dr, dg, db, da, bs.colorR, bs.colorG, bs.colorB, bs.opacity, 1.0f, BlendMode::Normal);
+                    layer.grid.setPixel(pxCoord, py, RGBA16F::fromLinear(dr, dg, db, da));
+                }
             }
         }
     } else {
@@ -330,17 +358,28 @@ inline void rasterizeEllipse(Document& doc, BrushEngine& be, const BrushSettings
         int32_t ix1 = static_cast<int32_t>(std::ceil(cx + rx));
         int32_t iy0 = static_cast<int32_t>(std::floor(cy - ry));
         int32_t iy1 = static_cast<int32_t>(std::ceil(cy + ry));
-        RGBA16F px = RGBA16F::fromLinear(bs.colorR, bs.colorG, bs.colorB, bs.opacity);
         for (int32_t py = iy0; py <= iy1; ++py) {
             float ny = (static_cast<float>(py) + 0.5f - cy) / ry;
             for (int32_t pxCoord = ix0; pxCoord <= ix1; ++pxCoord) {
                 if (!clip.contains(pxCoord, py)) continue;
                 float nx = (static_cast<float>(pxCoord) + 0.5f - cx) / rx;
                 if (nx * nx + ny * ny <= 1.0f) {
+                    float dr, dg, db, da;
+                    layer.grid.getPixel(pxCoord, py).toLinear(dr, dg, db, da);
+                    if (layer.alphaLock && da <= 0.0001f) continue;
                     TileKey tk; int32_t lx, ly;
                     worldToTileLocal(pxCoord, py, tk, lx, ly);
                     doc.snapshotTileBeforeEdit(tk);
-                    layer.grid.setPixel(pxCoord, py, px);
+                    if (layer.alphaLock) {
+                        float sa = bs.opacity;
+                        layer.grid.setPixel(pxCoord, py, RGBA16F::fromLinear(
+                            bs.colorR * sa + dr * (1.0f - sa),
+                            bs.colorG * sa + dg * (1.0f - sa),
+                            bs.colorB * sa + db * (1.0f - sa), da));
+                    } else {
+                        compositePixelLinear(dr, dg, db, da, bs.colorR, bs.colorG, bs.colorB, bs.opacity, 1.0f, BlendMode::Normal);
+                        layer.grid.setPixel(pxCoord, py, RGBA16F::fromLinear(dr, dg, db, da));
+                    }
                 }
             }
         }

@@ -391,10 +391,19 @@ public:
                 }
             }
             dst.dirtyGPU = true;
-            dst.version++;
+            dst.version = ++nextCompositeVersion_;
         }
         dirtyCompositeTiles_.clear();
         return compositeGrid_;
+    }
+
+    void syncNextIds() noexcept {
+        uint64_t maxL = 0;
+        for (const auto& l : layers_) maxL = std::max(maxL, l->id);
+        nextLayerId_ = std::max(nextLayerId_, maxL + 1);
+        uint64_t maxA = 0;
+        for (const auto& ab : artboards_) maxA = std::max(maxA, ab.id);
+        nextArtboardId_ = std::max(nextArtboardId_, maxA + 1);
     }
 
     // Sample composited linear RGBA at infinite world coordinate (Eyedropper)
@@ -410,24 +419,44 @@ public:
         }
     }
 
-    // Composite arbitrary rectangular region into linear float RGBA buffer (size = w*h*4)
+    // Composite arbitrary rectangular region into linear float RGBA buffer (tile-batched O(W*H))
     std::vector<float> compositeRegionLinear(int32_t x, int32_t y, int32_t w, int32_t h) const {
         std::vector<float> out(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0.0f);
         if (w <= 0 || h <= 0) return out;
 
+        int32_t minTx = floorDivTile(x);
+        int32_t maxTx = floorDivTile(x + w - 1);
+        int32_t minTy = floorDivTile(y);
+        int32_t maxTy = floorDivTile(y + h - 1);
+
         for (const auto& l : layers_) {
             if (!l->visible || l->opacity <= 0.0001f) continue;
-            for (int32_t row = 0; row < h; ++row) {
-                int32_t wy = y + row;
-                for (int32_t col = 0; col < w; ++col) {
-                    int32_t wx = x + col;
-                    RGBA16F px = l->grid.getPixel(wx, wy);
-                    if (px.a == 0) continue;
-                    float sr, sg, sb, sa;
-                    px.toLinear(sr, sg, sb, sa);
-                    size_t idx = (static_cast<size_t>(row) * static_cast<size_t>(w) + static_cast<size_t>(col)) * 4u;
-                    compositePixelLinear(out[idx], out[idx + 1], out[idx + 2], out[idx + 3],
-                                         sr, sg, sb, sa, l->opacity, l->blendMode);
+            for (int32_t ty = minTy; ty <= maxTy; ++ty) {
+                for (int32_t tx = minTx; tx <= maxTx; ++tx) {
+                    TileKey tk{tx, ty};
+                    if (!l->grid.hasAnyTile(tk)) continue;
+                    int32_t tileX0 = tx * kTileSize;
+                    int32_t tileY0 = ty * kTileSize;
+                    int32_t xStart = std::max(x, tileX0);
+                    int32_t xEnd   = std::min(x + w - 1, tileX0 + kTileSize - 1);
+                    int32_t yStart = std::max(y, tileY0);
+                    int32_t yEnd   = std::min(y + h - 1, tileY0 + kTileSize - 1);
+
+                    const Tile* hot = l->grid.getTile(tk);
+                    for (int32_t wy = yStart; wy <= yEnd; ++wy) {
+                        int32_t row = wy - y;
+                        int32_t ly = wy - tileY0;
+                        for (int32_t wx = xStart; wx <= xEnd; ++wx) {
+                            RGBA16F px = hot ? hot->pixels[static_cast<size_t>(ly * kTileSize + (wx - tileX0))]
+                                             : l->grid.getPixel(wx, wy);
+                            if (px.a == 0) continue;
+                            float sr, sg, sb, sa;
+                            px.toLinear(sr, sg, sb, sa);
+                            size_t idx = (static_cast<size_t>(row) * static_cast<size_t>(w) + static_cast<size_t>(wx - x)) * 4u;
+                            compositePixelLinear(out[idx], out[idx + 1], out[idx + 2], out[idx + 3],
+                                                 sr, sg, sb, sa, l->opacity, l->blendMode);
+                        }
+                    }
                 }
             }
         }
@@ -491,6 +520,7 @@ private:
     SparseTileGrid compositeGrid_{4096};
     std::unordered_set<TileKey, TileKeyHash> dirtyCompositeTiles_;
     bool allCompositeDirty_ = true;
+    uint64_t nextCompositeVersion_ = 1;
 };
 
 } // namespace canvas

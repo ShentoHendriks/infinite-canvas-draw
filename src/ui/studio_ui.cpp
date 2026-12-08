@@ -250,7 +250,12 @@ void renderStudioUI(StudioState& state,
         ImGui::SameLine();
         if (ImGui::Button("Export")) ImGui::OpenPopup("ExportPopup");
         if (ImGui::BeginPopup("ExportPopup")) {
-            ImGui::InputText("File", state.exportPath, sizeof(state.exportPath));
+            ImGui::InputText("Project (.icdraw)", state.projectPath, sizeof(state.projectPath));
+            if (ImGui::Button("Save Project")) { actions.wantSaveProject = true; ImGui::CloseCurrentPopup(); }
+            ImGui::SameLine();
+            if (ImGui::Button("Load Project")) { actions.wantLoadProject = true; ImGui::CloseCurrentPopup(); }
+            ImGui::Separator();
+            ImGui::InputText("Export File", state.exportPath, sizeof(state.exportPath));
             int fmtIdx = static_cast<int>(actions.exportFormat);
             if (ImGui::Combo("Format", &fmtIdx, "PNG 8-bit\0PNG 16-bit\0JPEG\0WebP\0")) {
                 actions.exportFormat = static_cast<ExportImageFormat>(fmtIdx);
@@ -298,7 +303,7 @@ void renderStudioUI(StudioState& state,
 
     // --- 2. Left Tool Strip ---
     ImGui::SetNextWindowPos(ImVec2(14.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(158.0f, 476.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(158.0f, 504.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Tools")) {
         auto toolBtn = [&](const char* name, const char* key, ToolKind k) {
             bool active = (state.activeTool == k);
@@ -385,7 +390,8 @@ void renderStudioUI(StudioState& state,
             }
         } else {
             ImVec4 swatchCol(state.colorSRGB[0], state.colorSRGB[1], state.colorSRGB[2], 1.0f);
-            ImGui::ColorButton("##OklchPreview", swatchCol, ImGuiColorEditFlags_NoTooltip, ImVec2(-1.0f, 24.0f));
+            ImGui::ColorButton("##OklchPreview", swatchCol, ImGuiColorEditFlags_NoTooltip,
+                               ImVec2(ImGui::GetContentRegionAvail().x, 24.0f));
             bool ch = false;
             ch |= ImGui::SliderFloat("Lightness (L)", &state.oklch.L, 0.0f, 1.0f, "%.3f");
             ch |= ImGui::SliderFloat("Chroma (C)", &state.oklch.C, 0.0f, 0.34f, "%.3f");
@@ -427,11 +433,16 @@ void renderStudioUI(StudioState& state,
         if (ImGui::TreeNode("Dynamics")) {
             ImGui::SliderFloat("Scatter", &state.brush.scatter, 0.0f, 1.5f, "%.2f");
             ImGui::SliderFloat("Stabilizer", &state.brush.stabilizer, 0.0f, 0.9f, "%.2f");
+            ImGui::SliderFloat("Angle", &state.brush.angleDeg, -180.0f, 180.0f, "%.0f deg");
+            ImGui::SliderFloat("Roundness", &state.brush.roundness, 0.1f, 1.0f, "%.2f");
             ImGui::Checkbox("Pressure -> Size", &state.brush.pressureSize);
             ImGui::Checkbox("Pressure -> Opacity", &state.brush.pressureOpacity);
             ImGui::Checkbox("Tilt -> Angle", &state.brush.tiltAngle);
-            if (state.symmetry.mode == SymmetryMode::Radial) {
-                ImGui::SliderInt("Radial", &state.symmetry.radialSlices, 3, 16);
+            if (state.symmetry.mode != SymmetryMode::None) {
+                ImGui::DragFloat2("Sym Pivot", &state.symmetry.pivotX, 1.0f, -4000.0f, 4000.0f, "%.0f");
+                if (state.symmetry.mode == SymmetryMode::Radial) {
+                    ImGui::SliderInt("Radial", &state.symmetry.radialSlices, 3, 16);
+                }
             }
             ImGui::TreePop();
         }
@@ -498,6 +509,12 @@ void renderStudioUI(StudioState& state,
                     if (ImGui::SliderFloat("Font Px", &cur.textData.fontSize, 12.0f, 140.0f, "%.0f")) {
                         actions.wantRasterizeActiveText = true;
                     }
+                    if (ImGui::DragFloat2("Text Pos", &cur.textData.x, 1.0f, -4000.0f, 4000.0f, "%.0f")) {
+                        actions.wantRasterizeActiveText = true;
+                    }
+                    if (ImGui::ColorEdit3("Text Color", cur.textData.colorSRGB)) {
+                        actions.wantRasterizeActiveText = true;
+                    }
                 }
 
                 ImGui::Separator();
@@ -547,6 +564,15 @@ void renderStudioUI(StudioState& state,
                         doc.setActiveArtboardIndex(static_cast<int>(i));
                     }
                     if (sel) {
+                        char nbuf[64]{};
+                        std::strncpy(nbuf, ab.name.c_str(), sizeof(nbuf) - 1);
+                        if (ImGui::InputText("Name", nbuf, sizeof(nbuf))) ab.name = nbuf;
+                        ImGui::DragInt2("XY", &ab.x, 2.0f, -10000, 10000);
+                        int wh[2] = {ab.width, ab.height};
+                        if (ImGui::DragInt2("WH", wh, 2.0f, 16, 8192)) {
+                            ab.width = std::max(16, wh[0]);
+                            ab.height = std::max(16, wh[1]);
+                        }
                         ImGui::Checkbox("Clip to Artboard", &ab.clipToArtboard);
                         ImGui::SameLine();
                         if (ImGui::SmallButton("Focus")) {

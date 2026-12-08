@@ -152,18 +152,40 @@ int main(int argc, char** argv) {
         fs::create_directories(captureDir);
     }
 
+    bool penEraserTipActive = false;
+    canvas::Vec2 lastSymSample{0.0f, 0.0f};
     auto stampWithSymmetry = [&](const canvas::StrokeSample& s, bool isFirst) {
         canvas::Layer& layer = doc.activeLayer();
         canvas::ClipRect clip = doc.activeClipRect();
-        auto pts = state.symmetry.mirrorPoints(s.x, s.y);
+        canvas::BrushSettings effBrush = state.brush;
+        if (penEraserTipActive) effBrush.eraser = true;
         auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
         if (state.symmetry.mode == canvas::SymmetryMode::None) {
             if (isFirst) brushEngine.beginStroke(s);
-            brushEngine.strokeTo(layer.grid, state.brush, s, layer.alphaLock, clip, onTouch);
+            brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
         } else {
-            for (const auto& p : pts) {
-                brushEngine.stampDab(layer.grid, state.brush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
-                                     layer.alphaLock, clip, onTouch);
+            if (isFirst) {
+                lastSymSample = {s.x, s.y};
+                for (const auto& p : state.symmetry.mirrorPoints(s.x, s.y)) {
+                    brushEngine.stampDab(layer.grid, effBrush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
+                                         layer.alphaLock, clip, onTouch);
+                }
+            } else {
+                float dx = s.x - lastSymSample.x;
+                float dy = s.y - lastSymSample.y;
+                float dist = std::sqrt(dx * dx + dy * dy);
+                float step = std::max(1.0f, effBrush.size * std::clamp(effBrush.spacing, 0.05f, 1.0f));
+                int n = std::max(1, static_cast<int>(std::ceil(dist / step)));
+                for (int i = 1; i <= n; ++i) {
+                    float t = static_cast<float>(i) / static_cast<float>(n);
+                    float ix = lastSymSample.x + dx * t;
+                    float iy = lastSymSample.y + dy * t;
+                    for (const auto& p : state.symmetry.mirrorPoints(ix, iy)) {
+                        brushEngine.stampDab(layer.grid, effBrush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
+                                             layer.alphaLock, clip, onTouch);
+                    }
+                }
+                lastSymSample = {s.x, s.y};
             }
         }
     };
@@ -211,6 +233,12 @@ int main(int argc, char** argv) {
                 SDL_GetMouseState(&mx, &my);
                 state.camera.zoomAtScreenPoint(factor, {mx, my}, {io.DisplaySize.x, io.DisplaySize.y});
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !io.WantCaptureMouse) {
+                if (ev.button.which != SDL_PEN_MOUSEID) {
+                    state.lastPressure = 1.0f;
+                    state.lastTiltX = 0.0f;
+                    state.lastTiltY = 0.0f;
+                    penEraserTipActive = false;
+                }
                 canvas::Vec2 cp = state.camera.screenToCanvas({ev.button.x, ev.button.y}, {io.DisplaySize.x, io.DisplaySize.y});
                 if (ev.button.button == SDL_BUTTON_MIDDLE || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
                     isPanning = true;
@@ -310,6 +338,10 @@ int main(int argc, char** argv) {
                         state.pendingLasso.push_back(state.cursorCanvasPos);
                     }
                 }
+            } else if (ev.type == SDL_EVENT_PEN_DOWN || ev.type == SDL_EVENT_PEN_UP) {
+                penEraserTipActive = (ev.ptouch.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
+            } else if (ev.type == SDL_EVENT_PEN_MOTION) {
+                penEraserTipActive = (ev.pmotion.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
             } else if (ev.type == SDL_EVENT_PEN_AXIS) {
                 if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) state.lastPressure = std::clamp(ev.paxis.value, 0.05f, 1.0f);
                 else if (ev.paxis.axis == SDL_PEN_AXIS_XTILT) state.lastTiltX = ev.paxis.value / 90.0f;
@@ -350,35 +382,48 @@ int main(int argc, char** argv) {
         if (actions.wantSaveProject) {
             if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
                 state.showToast(std::string("Saved ") + state.projectPath);
+            } else {
+                state.showToast(std::string("Error saving ") + state.projectPath);
             }
         }
         if (actions.wantLoadProject) {
             if (canvas::loadProjectICDraw(doc, state.camera, state.projectPath)) {
                 renderer.clearAllTileTextures();
                 state.showToast(std::string("Loaded ") + state.projectPath);
+            } else {
+                state.showToast(std::string("Error loading ") + state.projectPath);
             }
         }
-        if (actions.wantExportArtboard && doc.activeArtboardIndex() >= 0) {
-            if (canvas::exportArtboardImage(doc, static_cast<size_t>(doc.activeArtboardIndex()), state.exportPath, actions.exportFormat)) {
+        if (actions.wantExportArtboard) {
+            if (doc.activeArtboardIndex() >= 0 &&
+                canvas::exportArtboardImage(doc, static_cast<size_t>(doc.activeArtboardIndex()), state.exportPath, actions.exportFormat)) {
                 state.showToast(std::string("Exported ") + state.exportPath);
+            } else {
+                state.showToast("Export artboard failed (select an artboard)");
             }
         }
         if (actions.wantExportAllArtboards) {
+            const char* ext = (actions.exportFormat == canvas::ExportImageFormat::JPEG) ? ".jpg" :
+                              (actions.exportFormat == canvas::ExportImageFormat::WebP) ? ".webp" : ".png";
             size_t count = 0;
             for (size_t i = 0; i < doc.artboards().size(); ++i) {
-                std::string p = "artboard_" + std::to_string(i + 1) + ".png";
+                std::string p = "artboard_" + std::to_string(i + 1) + ext;
                 if (canvas::exportArtboardImage(doc, i, p, actions.exportFormat)) count++;
             }
-            state.showToast("Exported " + std::to_string(count) + " artboards");
+            state.showToast(count > 0 ? ("Exported " + std::to_string(count) + " artboards") : "No artboards to export");
         }
         if (actions.wantExportFullCanvas) {
             if (canvas::exportFullCanvasImage(doc, state.exportPath, actions.exportFormat)) {
                 state.showToast("Exported full canvas");
+            } else {
+                state.showToast("Export full canvas failed (canvas empty)");
             }
         }
         if (actions.wantImportImage) {
             if (canvas::importImageAsLayer(doc, state.importPath, 0, 0)) {
                 state.showToast("Imported image layer");
+            } else {
+                state.showToast(std::string("Import failed: ") + state.importPath);
             }
         }
         if (actions.wantApplyTransform && state.selection.active) {
@@ -386,6 +431,7 @@ int main(int argc, char** argv) {
                                        state.transformScale, state.transformRotDeg * 3.14159265f / 180.0f);
             state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
             state.transformScale = 1.0f;
+            state.selection.clear();
             state.showToast("Applied transform");
         }
         if (actions.wantRasterizeActiveText) {

@@ -67,10 +67,13 @@ public:
         active_ = true;
         smoothX_ = s.x;
         smoothY_ = s.y;
-        lastDabX_ = s.x;
-        lastDabY_ = s.y;
+        lastSampleX_ = s.x;
+        lastSampleY_ = s.y;
         carryDist_ = 0.0f;
-        rngState_ = 0x9E3779B9u ^ static_cast<uint32_t>(s.x * 13.0f) ^ (static_cast<uint32_t>(s.y * 29.0f) << 16);
+        uint32_t hx = static_cast<uint32_t>(static_cast<int32_t>(std::floor(s.x)));
+        uint32_t hy = static_cast<uint32_t>(static_cast<int32_t>(std::floor(s.y)));
+        rngState_ = 0x9E3779B9u ^ (hx * 2654435761u) ^ ((hy * 2246822519u) << 1);
+        if (rngState_ == 0) rngState_ = 1u;
     }
 
     void endStroke() {
@@ -208,13 +211,16 @@ public:
         smoothX_ += (s.x - smoothX_) * alphaSmooth;
         smoothY_ += (s.y - smoothY_) * alphaSmooth;
 
-        float dx = smoothX_ - lastDabX_;
-        float dy = smoothY_ - lastDabY_;
+        float dx = smoothX_ - lastSampleX_;
+        float dy = smoothY_ - lastSampleY_;
         float dist = std::sqrt(dx * dx + dy * dy);
-        float step = std::max(1.0f, b.size * std::clamp(b.spacing, 0.04f, 1.5f));
+        float effSize = b.size * (b.pressureSize ? (0.15f + 0.85f * std::clamp(s.pressure, 0.0f, 1.0f)) : 1.0f);
+        float step = std::max(1.0f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
 
         if (dist + carryDist_ < step) {
             carryDist_ += dist;
+            lastSampleX_ = smoothX_;
+            lastSampleY_ = smoothY_;
             return;
         }
 
@@ -223,15 +229,15 @@ public:
         float dirY = dy * invDist;
         float d = step - carryDist_;
         while (d <= dist) {
-            float px = lastDabX_ + dirX * d;
-            float py = lastDabY_ + dirY * d;
+            float px = lastSampleX_ + dirX * d;
+            float py = lastSampleY_ + dirY * d;
             stampDab(grid, b, px, py, s.pressure, s.tiltX, s.tiltY, alphaLock, clip, onTileTouch);
             d += step;
         }
         float consumed = d - step;
-        lastDabX_ = lastDabX_ + dirX * consumed;
-        lastDabY_ = lastDabY_ + dirY * consumed;
         carryDist_ = dist - consumed;
+        lastSampleX_ = smoothX_;
+        lastSampleY_ = smoothY_;
     }
 
 private:
@@ -278,8 +284,8 @@ private:
     bool active_ = false;
     float smoothX_ = 0.0f;
     float smoothY_ = 0.0f;
-    float lastDabX_ = 0.0f;
-    float lastDabY_ = 0.0f;
+    float lastSampleX_ = 0.0f;
+    float lastSampleY_ = 0.0f;
     float carryDist_ = 0.0f;
     uint32_t rngState_ = 123456789u;
 };

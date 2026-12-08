@@ -13,3 +13,7 @@ ts	id	event	commit	hash	note	result
 2026-12-08T23:18:48Z	compositor-undo-io	run	001da1a	ded86bc765061e91	exit 1, 0.1 s	broken
 2026-12-08T23:18:55Z	tile-bijection-lru	run	001da1a	035c6644bd80ddd1	exit 0, 0.1 s	holds
 2026-12-08T23:18:56Z	compositor-undo-io	run	001da1a	ded86bc765061e91	exit 0, 0.1 s	holds
+2026-12-08T23:28:00Z	tile-bijection-lru	run	8c2de79	67efdc7e565e3912	exit 0, 0.1 s	holds
+2026-12-08T23:28:00Z	compositor-undo-io	run	8c2de79	71fb7feeedf135da	exit 0, 0.1 s	holds
+2026-12-08T23:28:09Z	tile-bijection-lru	sync	8c2de79	67efdc7e565e3912	Added lossless cold backing store in sparse_tile_grid.hpp and verified cold rehydration in core_tests	holds
+2026-12-08T23:28:10Z	compositor-undo-io	sync	8c2de79	71fb7feeedf135da	Fixed F1/F4/F6/F8/F9/F10/F12 and verified all regression assertions in core_tests	holds

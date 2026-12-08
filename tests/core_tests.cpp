@@ -39,13 +39,17 @@ int main() {
         }
     }
 
-    // 3. SparseTileGrid LRU eviction cap
+    // 3. SparseTileGrid LRU eviction cap + lossless cold backing store rehydration (F2)
     SparseTileGrid grid(4);
     for (int i = 0; i < 10; ++i) {
         grid.setPixel(i * kTileSize + 5, -i * kTileSize - 5, RGBA16F::fromLinear(1.0f, 0.5f, 0.0f, 1.0f));
     }
     CHECK(grid.residentCount() <= 4, "LRU residentCount respects cap");
     CHECK(grid.evictedCount() == 6, "LRU evictedCount matches overflow");
+    CHECK(grid.coldCount() == 6, "Evicted non-empty tiles preserved in cold backing store");
+    float er, eg, eb, ea;
+    grid.getPixel(5, -5).toLinear(er, eg, eb, ea);
+    CHECK(ea > 0.99f && er > 0.99f, "Evicted tile pixel reads back losslessly");
 
     // 4. Camera screen <-> canvas round-trip with rotation + flip + zoom
     Camera cam;
@@ -175,6 +179,39 @@ int main() {
 
         CHECK(importImageAsLayer(loaded, p8, 0, 0), "PNG import as layer");
         CHECK(importImageAsLayer(loaded, webp, 0, 0), "WebP import as layer");
+
+        // Regression F1: compositeGrid monotonic version after markAllCompositeDirty()
+        uint64_t v1 = loaded.compositeGrid().getTile({0, 0})->version;
+        loaded.activeLayer().opacity = 0.5f;
+        loaded.markAllCompositeDirty();
+        uint64_t v2 = loaded.compositeGrid().getTile({0, 0})->version;
+        CHECK(v2 > v1, "Composite tile version increases monotonically after full dirty rebuild");
+
+        // Regression F4: Post-load addLayer assigns unique ID and Undo works without collision
+        auto& postLayer = loaded.addLayer("PostLoadLayer");
+        uint64_t postId = postLayer.id;
+        int idMatches = 0;
+        for (const auto& l : loaded.layers()) if (l->id == postId) idMatches++;
+        CHECK(idMatches == 1, "Post-load addLayer produces unique layer ID");
+
+        // Regression F4: Corrupt .icdraw file does not wipe open document
+        std::string corruptPath = (tmpDir / "corrupt.icdraw").string();
+        { std::FILE* cf = std::fopen(corruptPath.c_str(), "wb"); std::fwrite("ICDR\x01\x00\x00\x00\xFF\xFF\xFF\xFF", 1, 12, cf); std::fclose(cf); }
+        size_t beforeCount = loaded.layers().size();
+        CHECK(!loadProjectICDraw(loaded, loadedCam, corruptPath), "Corrupt .icdraw cleanly rejected");
+        CHECK(loaded.layers().size() == beforeCount, "Open document preserved on corrupt load");
+
+        // Regression F6 + F8: Negative-coordinate strokeTo and near-target floodFill
+        Document negDoc;
+        BrushEngine negBe;
+        BrushSettings negBs;
+        negBs.size = 18.0f; negBs.opacity = 1.0f; negBs.flow = 1.0f; negBs.colorR = 0.5f; negBs.colorG = 0.5f; negBs.colorB = 0.5f;
+        negBe.beginStroke({-300.0f, -300.0f, 0.6f, 0.0f, 0.0f});
+        negBe.strokeTo(negDoc.activeLayer().grid, negBs, {-260.0f, -260.0f, 0.8f, 0.0f, 0.0f}, false, ClipRect{});
+        CHECK(negDoc.activeLayer().grid.getPixel(-280, -280).a != 0, "Negative-coordinate strokeTo paints cleanly");
+        size_t nearFilled = floodFill(negDoc, -280, -280, 0.52f, 0.50f, 0.50f, 1.0f, 0.08f, 64);
+        CHECK(nearFilled > 0, "Near-target floodFill succeeds instead of silently exiting");
+
         fs::remove_all(tmpDir);
     }
 

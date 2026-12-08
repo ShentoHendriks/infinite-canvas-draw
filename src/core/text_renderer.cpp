@@ -60,13 +60,26 @@ bool rasterizeTextLayer(Layer& layer, const std::string& fallbackFontPath) {
     float penY = layer.textData.y + static_cast<float>(pxSize);
     float lineHeight = static_cast<float>(pxSize) * 1.25f;
 
-    for (unsigned char ch : layer.textData.text) {
-        if (ch == '\n') {
+    const std::string& str = layer.textData.text;
+    size_t idx = 0;
+    while (idx < str.size()) {
+        uint32_t cp = 0;
+        uint8_t c0 = static_cast<uint8_t>(str[idx]);
+        if ((c0 & 0x80u) == 0) { cp = c0; idx += 1; }
+        else if ((c0 & 0xE0u) == 0xC0u && idx + 1 < str.size()) {
+            cp = ((c0 & 0x1Fu) << 6) | (static_cast<uint8_t>(str[idx + 1]) & 0x3Fu); idx += 2;
+        } else if ((c0 & 0xF0u) == 0xE0u && idx + 2 < str.size()) {
+            cp = ((c0 & 0x0Fu) << 12) | ((static_cast<uint8_t>(str[idx + 1]) & 0x3Fu) << 6) | (static_cast<uint8_t>(str[idx + 2]) & 0x3Fu); idx += 3;
+        } else if ((c0 & 0xF8u) == 0xF0u && idx + 3 < str.size()) {
+            cp = ((c0 & 0x07u) << 18) | ((static_cast<uint8_t>(str[idx + 1]) & 0x3Fu) << 12) | ((static_cast<uint8_t>(str[idx + 2]) & 0x3Fu) << 6) | (static_cast<uint8_t>(str[idx + 3]) & 0x3Fu); idx += 4;
+        } else { cp = '?'; idx += 1; }
+
+        if (cp == '\n') {
             penX = layer.textData.x;
             penY += lineHeight;
             continue;
         }
-        if (FT_Load_Char(face, ch, FT_LOAD_RENDER) != 0) continue;
+        if (FT_Load_Char(face, static_cast<FT_ULong>(cp), FT_LOAD_RENDER) != 0) continue;
 
         FT_GlyphSlot g = face->glyph;
         const FT_Bitmap& bm = g->bitmap;

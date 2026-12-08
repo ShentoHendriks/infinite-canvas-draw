@@ -168,7 +168,7 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     SDL_GPUColorTargetDescription colorTarget{};
     colorTarget.format = swapchainFormat_;
     colorTarget.blend_state.enable_blend = true;
-    colorTarget.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    colorTarget.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
     colorTarget.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
     colorTarget.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
     colorTarget.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
@@ -204,6 +204,7 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     imguiInit.ColorTargetFormat = swapchainFormat_;
     imguiInit.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     ImGui_ImplSDLGPU3_Init(&imguiInit);
+    imguiInitialized_ = true;
 
     return true;
 }
@@ -211,8 +212,11 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
 void GPURenderer::shutdown() {
     if (!device_) return;
     SDL_WaitForGPUIdle(device_);
-    ImGui_ImplSDLGPU3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
+    if (imguiInitialized_) {
+        ImGui_ImplSDLGPU3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        imguiInitialized_ = false;
+    }
     clearAllTileTextures();
     if (tilePipeline_) { SDL_ReleaseGPUGraphicsPipeline(device_, tilePipeline_); tilePipeline_ = nullptr; }
     if (quadVertexBuffer_) { SDL_ReleaseGPUBuffer(device_, quadVertexBuffer_); quadVertexBuffer_ = nullptr; }
@@ -285,7 +289,25 @@ void GPURenderer::clearAllTileTextures() {
 }
 
 void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vector<GPULayerView>& layers) {
-    // Upload each dirty tile into its RGBA16F GPU texture
+    // Prune GPU tile textures that are no longer present in active layers (prevents VRAM leak on undo/clear)
+    for (auto it = tileTextures_.begin(); it != tileTextures_.end(); ) {
+        bool stillUsed = false;
+        for (const auto& lv : layers) {
+            if (lv.layerId == it->first.layerId && lv.grid &&
+                lv.grid->getTile(TileKey{it->first.tx, it->first.ty}) != nullptr) {
+                stillUsed = true;
+                break;
+            }
+        }
+        if (!stillUsed) {
+            if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
+            it = tileTextures_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // Upload each dirty tile into its RGBA16F GPU texture (premultiplied RGB for fringe-free bilinear filtering)
     for (const auto& lv : layers) {
         if (!lv.visible || !lv.grid) continue;
         for (const auto& [tk, tilePtr] : lv.grid->tiles()) {
@@ -304,9 +326,18 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
                 entry.texture = SDL_CreateGPUTexture(device_, &texInfo);
                 entry.uploadedVersion = 0;
             }
-            if (entry.uploadedVersion != tilePtr->version) {
-                void* mapped = SDL_MapGPUTransferBuffer(device_, tileUploadTransfer_, true);
-                std::memcpy(mapped, tilePtr->pixels.data(), static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F));
+            if (entry.uploadedVersion != tilePtr->version || tilePtr->dirtyGPU) {
+                auto* mapped = static_cast<RGBA16F*>(SDL_MapGPUTransferBuffer(device_, tileUploadTransfer_, true));
+                for (size_t i = 0; i < static_cast<size_t>(kTilePixelCount); ++i) {
+                    const RGBA16F& p = tilePtr->pixels[i];
+                    if (p.a == 0) {
+                        mapped[i] = RGBA16F{};
+                    } else {
+                        float r, g, b, a;
+                        p.toLinear(r, g, b, a);
+                        mapped[i] = RGBA16F::fromLinear(r * a, g * a, b * a, a);
+                    }
+                }
                 SDL_UnmapGPUTransferBuffer(device_, tileUploadTransfer_);
 
                 SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(cmdBuf);

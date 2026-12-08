@@ -20,9 +20,10 @@ float3 linearToSRGB(float3 c) {
 }
 
 float4 main(PSInput input) : SV_Target0 {
-    float4 linearColor = uTileTex.Sample(uTileSampler, input.uv);
-    float a = saturate(linearColor.a * uOpacity);
-    // Unpremultiply safely if stored premultiplied or straight; we store straight linear RGBA16F
-    float3 mapped = linearToSRGB(linearColor.rgb * uExposure);
-    return float4(mapped, a);
+    // Tile textures are uploaded premultiplied so bilinear filtering never bleeds dark transparent halos
+    float4 pm = uTileTex.Sample(uTileSampler, input.uv);
+    float a = saturate(pm.a * uOpacity);
+    float3 straight = (pm.a > 0.0001) ? (pm.rgb / pm.a) : float3(0.0, 0.0, 0.0);
+    float3 mapped = linearToSRGB(straight * uExposure);
+    return float4(mapped * a, a);
 }

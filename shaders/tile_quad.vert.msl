@@ -1,0 +1,42 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct TileUniforms {
+    float2 uViewportSize;
+    float2 uCamPos;
+    float  uZoom;
+    float  uCosRot;
+    float  uSinRot;
+    float  uFlipX;
+    float  uFlipY;
+    float  uOpacity;
+    float2 uTileOrigin;
+    float2 uTileSize;
+    float2 _pad;
+};
+
+struct VSInput {
+    float2 pos [[attribute(0)]];
+    float2 uv  [[attribute(1)]];
+};
+
+struct VSOutput {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex VSOutput main0(VSInput in [[stage_in]], constant TileUniforms& u [[buffer(0)]]) {
+    VSOutput out;
+    float2 worldPos = u.uTileOrigin + in.pos * u.uTileSize;
+    float2 rel = worldPos - u.uCamPos;
+    rel.x *= u.uFlipX;
+    rel.y *= u.uFlipY;
+    float2 rot = float2(rel.x * u.uCosRot - rel.y * u.uSinRot,
+                        rel.x * u.uSinRot + rel.y * u.uCosRot);
+    float2 screenPos = rot * u.uZoom + u.uViewportSize * 0.5;
+    float2 ndc = float2((screenPos.x / u.uViewportSize.x) * 2.0 - 1.0,
+                        1.0 - (screenPos.y / u.uViewportSize.y) * 2.0);
+    out.position = float4(ndc, 0.0, 1.0);
+    out.uv = in.uv;
+    return out;
+}
