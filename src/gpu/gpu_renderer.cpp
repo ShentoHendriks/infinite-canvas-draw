@@ -1,0 +1,509 @@
+#include "gpu/gpu_renderer.hpp"
+#include "imgui.h"
+#include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlgpu3.h"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+namespace canvas {
+
+namespace {
+
+struct QuadVertex {
+    float pos[2];
+    float uv[2];
+};
+
+struct alignas(16) TileVertUniforms {
+    float viewportSize[2];
+    float camPos[2];
+    float zoom;
+    float cosRot;
+    float sinRot;
+    float flipX;
+    float flipY;
+    float opacity;
+    float tileOrigin[2];
+    float tileSize[2];
+    float pad[2];
+};
+
+struct alignas(16) TileFragUniforms {
+    float opacity;
+    float exposure;
+    float pad[2];
+};
+
+std::vector<uint8_t> readBinaryFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    auto sz = f.tellg();
+    if (sz <= 0) return {};
+    std::vector<uint8_t> data(static_cast<size_t>(sz));
+    f.seekg(0, std::ios::beg);
+    f.read(reinterpret_cast<char*>(data.data()), sz);
+    return data;
+}
+
+} // namespace
+
+GPURenderer::~GPURenderer() {
+    shutdown();
+}
+
+bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
+    window_ = window;
+    shaderDir_ = shaderDir;
+
+    SDL_GPUShaderFormat availableFormats = 0;
+    if (std::filesystem::exists(shaderDir_ + "/tile_quad.vert.dxil")) {
+        availableFormats |= SDL_GPU_SHADERFORMAT_DXIL;
+    }
+    if (std::filesystem::exists(shaderDir_ + "/tile_quad.vert.spv")) {
+        availableFormats |= SDL_GPU_SHADERFORMAT_SPIRV;
+    }
+    if (std::filesystem::exists(shaderDir_ + "/tile_quad.vert.msl")) {
+        availableFormats |= SDL_GPU_SHADERFORMAT_MSL;
+    }
+    if (availableFormats == 0) {
+        availableFormats = SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL;
+    }
+
+    device_ = SDL_CreateGPUDevice(availableFormats, false, nullptr);
+    if (!device_) {
+        std::fprintf(stderr, "SDL_CreateGPUDevice failed: %s\n", SDL_GetError());
+        return false;
+    }
+    driverName_ = SDL_GetGPUDeviceDriver(device_) ? SDL_GetGPUDeviceDriver(device_) : "unknown";
+
+    if (!SDL_ClaimWindowForGPUDevice(device_, window_)) {
+        std::fprintf(stderr, "SDL_ClaimWindowForGPUDevice failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    swapchainFormat_ = SDL_GetGPUSwapchainTextureFormat(device_, window_);
+
+    // Create quad vertex buffer (2 triangles covering 0..1)
+    static const QuadVertex kQuadVerts[6] = {
+        {{0.0f, 0.0f}, {0.0f, 0.0f}},
+        {{1.0f, 0.0f}, {1.0f, 0.0f}},
+        {{1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{0.0f, 0.0f}, {0.0f, 0.0f}},
+        {{1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{0.0f, 1.0f}, {0.0f, 1.0f}},
+    };
+
+    SDL_GPUBufferCreateInfo vbInfo{};
+    vbInfo.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+    vbInfo.size = sizeof(kQuadVerts);
+    quadVertexBuffer_ = SDL_CreateGPUBuffer(device_, &vbInfo);
+
+    SDL_GPUTransferBufferCreateInfo tbInfo{};
+    tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    tbInfo.size = sizeof(kQuadVerts);
+    SDL_GPUTransferBuffer* vbTransfer = SDL_CreateGPUTransferBuffer(device_, &tbInfo);
+    void* mapped = SDL_MapGPUTransferBuffer(device_, vbTransfer, false);
+    std::memcpy(mapped, kQuadVerts, sizeof(kQuadVerts));
+    SDL_UnmapGPUTransferBuffer(device_, vbTransfer);
+
+    SDL_GPUCommandBuffer* uploadCmd = SDL_AcquireGPUCommandBuffer(device_);
+    SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(uploadCmd);
+    SDL_GPUTransferBufferLocation srcLoc{};
+    srcLoc.transfer_buffer = vbTransfer;
+    srcLoc.offset = 0;
+    SDL_GPUBufferRegion dstReg{};
+    dstReg.buffer = quadVertexBuffer_;
+    dstReg.offset = 0;
+    dstReg.size = sizeof(kQuadVerts);
+    SDL_UploadToGPUBuffer(copyPass, &srcLoc, &dstReg, false);
+    SDL_EndGPUCopyPass(copyPass);
+    SDL_SubmitGPUCommandBuffer(uploadCmd);
+    SDL_ReleaseGPUTransferBuffer(device_, vbTransfer);
+
+    // Reusable 1-tile transfer buffer (256 * 256 * 8 bytes = 512 KB)
+    SDL_GPUTransferBufferCreateInfo tileTbInfo{};
+    tileTbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    tileTbInfo.size = static_cast<Uint32>(kTilePixelCount * sizeof(RGBA16F));
+    tileUploadTransfer_ = SDL_CreateGPUTransferBuffer(device_, &tileTbInfo);
+
+    // Sampler for RGBA16F tiles (linear filtering)
+    SDL_GPUSamplerCreateInfo sampInfo{};
+    sampInfo.min_filter = SDL_GPU_FILTER_LINEAR;
+    sampInfo.mag_filter = SDL_GPU_FILTER_LINEAR;
+    sampInfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    sampInfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sampInfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    sampInfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
+    tileSampler_ = SDL_CreateGPUSampler(device_, &sampInfo);
+
+    // Load shaders and build tile graphics pipeline
+    SDL_GPUShader* vs = loadShader("tile_quad.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+    SDL_GPUShader* fs = loadShader("tile_quad.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 1);
+    if (!vs || !fs) {
+        std::fprintf(stderr, "Failed to load tile shaders from %s\n", shaderDir_.c_str());
+        if (vs) SDL_ReleaseGPUShader(device_, vs);
+        if (fs) SDL_ReleaseGPUShader(device_, fs);
+        return false;
+    }
+
+    SDL_GPUVertexBufferDescription vbDesc{};
+    vbDesc.slot = 0;
+    vbDesc.pitch = sizeof(QuadVertex);
+    vbDesc.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+    SDL_GPUVertexAttribute attrs[2]{};
+    attrs[0].location = 0;
+    attrs[0].buffer_slot = 0;
+    attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attrs[0].offset = 0;
+    attrs[1].location = 1;
+    attrs[1].buffer_slot = 0;
+    attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attrs[1].offset = sizeof(float) * 2;
+
+    SDL_GPUColorTargetDescription colorTarget{};
+    colorTarget.format = swapchainFormat_;
+    colorTarget.blend_state.enable_blend = true;
+    colorTarget.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+    colorTarget.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    colorTarget.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    colorTarget.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    colorTarget.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    colorTarget.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_GPUGraphicsPipelineCreateInfo pipeInfo{};
+    pipeInfo.vertex_shader = vs;
+    pipeInfo.fragment_shader = fs;
+    pipeInfo.vertex_input_state.vertex_buffer_descriptions = &vbDesc;
+    pipeInfo.vertex_input_state.num_vertex_buffers = 1;
+    pipeInfo.vertex_input_state.vertex_attributes = attrs;
+    pipeInfo.vertex_input_state.num_vertex_attributes = 2;
+    pipeInfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pipeInfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pipeInfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pipeInfo.target_info.color_target_descriptions = &colorTarget;
+    pipeInfo.target_info.num_color_targets = 1;
+
+    tilePipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pipeInfo);
+    SDL_ReleaseGPUShader(device_, vs);
+    SDL_ReleaseGPUShader(device_, fs);
+
+    if (!tilePipeline_) {
+        std::fprintf(stderr, "SDL_CreateGPUGraphicsPipeline failed: %s\n", SDL_GetError());
+        return false;
+    }
+
+    // Initialize Dear ImGui SDL3 + SDL_GPU3 backends
+    ImGui_ImplSDL3_InitForSDLGPU(window_);
+    ImGui_ImplSDLGPU3_InitInfo imguiInit{};
+    imguiInit.Device = device_;
+    imguiInit.ColorTargetFormat = swapchainFormat_;
+    imguiInit.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
+    ImGui_ImplSDLGPU3_Init(&imguiInit);
+
+    return true;
+}
+
+void GPURenderer::shutdown() {
+    if (!device_) return;
+    SDL_WaitForGPUIdle(device_);
+    ImGui_ImplSDLGPU3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    clearAllTileTextures();
+    if (tilePipeline_) { SDL_ReleaseGPUGraphicsPipeline(device_, tilePipeline_); tilePipeline_ = nullptr; }
+    if (quadVertexBuffer_) { SDL_ReleaseGPUBuffer(device_, quadVertexBuffer_); quadVertexBuffer_ = nullptr; }
+    if (tileSampler_) { SDL_ReleaseGPUSampler(device_, tileSampler_); tileSampler_ = nullptr; }
+    if (tileUploadTransfer_) { SDL_ReleaseGPUTransferBuffer(device_, tileUploadTransfer_); tileUploadTransfer_ = nullptr; }
+    if (window_) { SDL_ReleaseWindowFromGPUDevice(device_, window_); window_ = nullptr; }
+    SDL_DestroyGPUDevice(device_);
+    device_ = nullptr;
+}
+
+SDL_GPUShader* GPURenderer::loadShader(const std::string& baseName,
+                                       SDL_GPUShaderStage stage,
+                                       uint32_t numSamplers,
+                                       uint32_t numUniformBuffers) {
+    SDL_GPUShaderFormat supported = SDL_GetGPUShaderFormats(device_);
+    SDL_GPUShaderFormat fmt = SDL_GPU_SHADERFORMAT_INVALID;
+    std::string ext;
+    const char* entry = "main";
+
+    if (supported & SDL_GPU_SHADERFORMAT_DXIL) {
+        fmt = SDL_GPU_SHADERFORMAT_DXIL;
+        ext = ".dxil";
+    } else if (supported & SDL_GPU_SHADERFORMAT_SPIRV) {
+        fmt = SDL_GPU_SHADERFORMAT_SPIRV;
+        ext = ".spv";
+    } else if (supported & SDL_GPU_SHADERFORMAT_MSL) {
+        fmt = SDL_GPU_SHADERFORMAT_MSL;
+        ext = ".msl";
+        entry = "main0";
+    } else {
+        return nullptr;
+    }
+
+    std::string fullPath = shaderDir_ + "/" + baseName + ext;
+    auto code = readBinaryFile(fullPath);
+    if (code.empty()) {
+        std::fprintf(stderr, "Missing shader bytecode: %s\n", fullPath.c_str());
+        return nullptr;
+    }
+
+    SDL_GPUShaderCreateInfo info{};
+    info.code = code.data();
+    info.code_size = code.size();
+    info.entrypoint = entry;
+    info.format = fmt;
+    info.stage = stage;
+    info.num_samplers = numSamplers;
+    info.num_uniform_buffers = numUniformBuffers;
+    return SDL_CreateGPUShader(device_, &info);
+}
+
+void GPURenderer::releaseLayerTiles(uint64_t layerId) {
+    if (!device_) return;
+    for (auto it = tileTextures_.begin(); it != tileTextures_.end(); ) {
+        if (it->first.layerId == layerId) {
+            if (it->second.texture) SDL_ReleaseGPUTexture(device_, it->second.texture);
+            it = tileTextures_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void GPURenderer::clearAllTileTextures() {
+    if (!device_) return;
+    for (auto& [k, e] : tileTextures_) {
+        if (e.texture) SDL_ReleaseGPUTexture(device_, e.texture);
+    }
+    tileTextures_.clear();
+}
+
+void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vector<GPULayerView>& layers) {
+    // Upload each dirty tile into its RGBA16F GPU texture
+    for (const auto& lv : layers) {
+        if (!lv.visible || !lv.grid) continue;
+        for (const auto& [tk, tilePtr] : lv.grid->tiles()) {
+            if (!tilePtr) continue;
+            GPUTileKey gk{lv.layerId, tk.tx, tk.ty};
+            auto& entry = tileTextures_[gk];
+            if (!entry.texture) {
+                SDL_GPUTextureCreateInfo texInfo{};
+                texInfo.type = SDL_GPU_TEXTURETYPE_2D;
+                texInfo.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+                texInfo.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                texInfo.width = static_cast<Uint32>(kTileSize);
+                texInfo.height = static_cast<Uint32>(kTileSize);
+                texInfo.layer_count_or_depth = 1;
+                texInfo.num_levels = 1;
+                entry.texture = SDL_CreateGPUTexture(device_, &texInfo);
+                entry.uploadedVersion = 0;
+            }
+            if (entry.uploadedVersion != tilePtr->version) {
+                void* mapped = SDL_MapGPUTransferBuffer(device_, tileUploadTransfer_, true);
+                std::memcpy(mapped, tilePtr->pixels.data(), static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F));
+                SDL_UnmapGPUTransferBuffer(device_, tileUploadTransfer_);
+
+                SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(cmdBuf);
+                SDL_GPUTextureTransferInfo src{};
+                src.transfer_buffer = tileUploadTransfer_;
+                src.offset = 0;
+                src.pixels_per_row = static_cast<Uint32>(kTileSize);
+                src.rows_per_layer = static_cast<Uint32>(kTileSize);
+
+                SDL_GPUTextureRegion dst{};
+                dst.texture = entry.texture;
+                dst.w = static_cast<Uint32>(kTileSize);
+                dst.h = static_cast<Uint32>(kTileSize);
+                dst.d = 1;
+
+                SDL_UploadToGPUTexture(copyPass, &src, &dst, false);
+                SDL_EndGPUCopyPass(copyPass);
+
+                entry.uploadedVersion = tilePtr->version;
+                tilePtr->dirtyGPU = false;
+            }
+        }
+    }
+}
+
+bool GPURenderer::saveTextureToBMP(SDL_GPUTexture* tex, uint32_t w, uint32_t h, const std::string& path) {
+    const uint32_t byteSize = w * h * 4;
+    SDL_GPUTransferBufferCreateInfo tbInfo{};
+    tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+    tbInfo.size = byteSize;
+    SDL_GPUTransferBuffer* dlBuf = SDL_CreateGPUTransferBuffer(device_, &tbInfo);
+    if (!dlBuf) return false;
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion src{};
+    src.texture = tex;
+    src.w = w;
+    src.h = h;
+    src.d = 1;
+    SDL_GPUTextureTransferInfo dst{};
+    dst.transfer_buffer = dlBuf;
+    dst.pixels_per_row = w;
+    dst.rows_per_layer = h;
+    SDL_DownloadFromGPUTexture(cp, &src, &dst);
+    SDL_EndGPUCopyPass(cp);
+    SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    SDL_WaitForGPUFences(device_, true, &fence, 1);
+    SDL_ReleaseGPUFence(device_, fence);
+
+    const uint8_t* pixels = static_cast<const uint8_t*>(SDL_MapGPUTransferBuffer(device_, dlBuf, false));
+    bool ok = false;
+    if (pixels) {
+        bool isBGRA = (swapchainFormat_ == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM ||
+                       swapchainFormat_ == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB);
+        SDL_PixelFormat sdlFmt = isBGRA ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32;
+        SDL_Surface* surf = SDL_CreateSurfaceFrom(static_cast<int>(w), static_cast<int>(h), sdlFmt,
+                                                  const_cast<uint8_t*>(pixels), static_cast<int>(w * 4));
+        if (surf) {
+            ok = SDL_SaveBMP(surf, path.c_str());
+            SDL_DestroySurface(surf);
+        }
+        SDL_UnmapGPUTransferBuffer(device_, dlBuf);
+    }
+    SDL_ReleaseGPUTransferBuffer(device_, dlBuf);
+    return ok;
+}
+
+bool GPURenderer::renderFrame(SDL_Window* window,
+                              const Camera& cam,
+                              const std::vector<GPULayerView>& layers,
+                              const float bgRGBA[4],
+                              const std::string& captureBMPPath) {
+    ImDrawData* drawData = ImGui::GetDrawData();
+    SDL_GPUCommandBuffer* cmdBuf = SDL_AcquireGPUCommandBuffer(device_);
+    if (!cmdBuf) return false;
+
+    SDL_GPUTexture* swapchainTex = nullptr;
+    Uint32 sw = 0, sh = 0;
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmdBuf, window, &swapchainTex, &sw, &sh)) {
+        SDL_CancelGPUCommandBuffer(cmdBuf);
+        return false;
+    }
+    if (!swapchainTex || sw == 0 || sh == 0) {
+        SDL_SubmitGPUCommandBuffer(cmdBuf);
+        return true;
+    }
+
+    // Upload dirty tiles before render pass
+    uploadDirtyTiles(cmdBuf, layers);
+
+    // Prepare ImGui draw data before render pass
+    if (drawData) {
+        ImGui_ImplSDLGPU3_PrepareDrawData(drawData, cmdBuf);
+    }
+
+    SDL_GPUTexture* renderTarget = swapchainTex;
+    SDL_GPUTexture* offscreenTex = nullptr;
+    if (!captureBMPPath.empty()) {
+        SDL_GPUTextureCreateInfo rtInfo{};
+        rtInfo.type = SDL_GPU_TEXTURETYPE_2D;
+        rtInfo.format = swapchainFormat_;
+        rtInfo.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        rtInfo.width = sw;
+        rtInfo.height = sh;
+        rtInfo.layer_count_or_depth = 1;
+        rtInfo.num_levels = 1;
+        offscreenTex = SDL_CreateGPUTexture(device_, &rtInfo);
+        if (offscreenTex) renderTarget = offscreenTex;
+    }
+
+    SDL_GPUColorTargetInfo colorTarget{};
+    colorTarget.texture = renderTarget;
+    colorTarget.clear_color = {bgRGBA[0], bgRGBA[1], bgRGBA[2], bgRGBA[3]};
+    colorTarget.load_op = SDL_GPU_LOADOP_CLEAR;
+    colorTarget.store_op = SDL_GPU_STOREOP_STORE;
+
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmdBuf, &colorTarget, 1, nullptr);
+
+    // Render sparse RGBA16F tiles for all visible layers
+    SDL_BindGPUGraphicsPipeline(pass, tilePipeline_);
+    SDL_GPUBufferBinding vbBind{};
+    vbBind.buffer = quadVertexBuffer_;
+    vbBind.offset = 0;
+    SDL_BindGPUVertexBuffers(pass, 0, &vbBind, 1);
+
+    float cosR = std::cos(cam.rotation);
+    float sinR = std::sin(cam.rotation);
+
+    for (const auto& lv : layers) {
+        if (!lv.visible || !lv.grid || lv.opacity <= 0.001f) continue;
+
+        TileFragUniforms fu{};
+        fu.opacity = lv.opacity;
+        fu.exposure = 1.0f;
+        SDL_PushGPUFragmentUniformData(cmdBuf, 0, &fu, sizeof(fu));
+
+        for (const auto& [tk, tilePtr] : lv.grid->tiles()) {
+            if (!tilePtr) continue;
+            auto it = tileTextures_.find(GPUTileKey{lv.layerId, tk.tx, tk.ty});
+            if (it == tileTextures_.end() || !it->second.texture) continue;
+
+            TileVertUniforms vu{};
+            vu.viewportSize[0] = static_cast<float>(sw);
+            vu.viewportSize[1] = static_cast<float>(sh);
+            vu.camPos[0] = cam.x;
+            vu.camPos[1] = cam.y;
+            vu.zoom = cam.zoom;
+            vu.cosRot = cosR;
+            vu.sinRot = sinR;
+            vu.flipX = cam.flipX ? -1.0f : 1.0f;
+            vu.flipY = cam.flipY ? -1.0f : 1.0f;
+            vu.opacity = lv.opacity;
+            vu.tileOrigin[0] = static_cast<float>(tk.tx * kTileSize);
+            vu.tileOrigin[1] = static_cast<float>(tk.ty * kTileSize);
+            vu.tileSize[0] = static_cast<float>(kTileSize);
+            vu.tileSize[1] = static_cast<float>(kTileSize);
+            SDL_PushGPUVertexUniformData(cmdBuf, 0, &vu, sizeof(vu));
+
+            SDL_GPUTextureSamplerBinding tsBind{};
+            tsBind.texture = it->second.texture;
+            tsBind.sampler = tileSampler_;
+            SDL_BindGPUFragmentSamplers(pass, 0, &tsBind, 1);
+
+            SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        }
+    }
+
+    // Render ImGui Studio UI on top
+    if (drawData) {
+        ImGui_ImplSDLGPU3_RenderDrawData(drawData, cmdBuf, pass);
+    }
+
+    SDL_EndGPURenderPass(pass);
+
+    if (offscreenTex) {
+        // Blit offscreen to swapchain as well
+        SDL_GPUBlitInfo blit{};
+        blit.source.texture = offscreenTex;
+        blit.source.w = sw;
+        blit.source.h = sh;
+        blit.destination.texture = swapchainTex;
+        blit.destination.w = sw;
+        blit.destination.h = sh;
+        blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        blit.filter = SDL_GPU_FILTER_NEAREST;
+        SDL_BlitGPUTexture(cmdBuf, &blit);
+    }
+
+    SDL_SubmitGPUCommandBuffer(cmdBuf);
+
+    if (offscreenTex) {
+        saveTextureToBMP(offscreenTex, sw, sh, captureBMPPath);
+        SDL_ReleaseGPUTexture(device_, offscreenTex);
+    }
+
+    return true;
+}
+
+} // namespace canvas

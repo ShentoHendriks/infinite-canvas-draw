@@ -1,0 +1,287 @@
+#pragma once
+#include "half_float.hpp"
+#include "sparse_tile_grid.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+
+namespace canvas {
+
+enum class BrushTipKind : int {
+    SoftRound = 0,
+    HardRound = 1,
+    Charcoal = 2,
+    FlatCalligraphy = 3,
+    SpeckleGrain = 4
+};
+
+struct BrushSettings {
+    float size = 28.0f;          // Diameter in canvas pixels
+    float hardness = 0.72f;      // 0..1
+    float opacity = 1.0f;        // 0..1
+    float flow = 0.85f;          // 0..1 per dab
+    float spacing = 0.14f;       // Fraction of diameter
+    float scatter = 0.0f;        // 0..2 fraction of radius
+    float angleDeg = 0.0f;       // Tip rotation in degrees
+    float roundness = 1.0f;      // 0.1..1.0 (for flat calligraphy)
+    float stabilizer = 0.25f;    // 0..0.95 lazy mouse smoothing
+    bool pressureSize = true;
+    bool pressureOpacity = true;
+    bool tiltAngle = false;
+    bool eraser = false;
+    BrushTipKind tip = BrushTipKind::SoftRound;
+
+    // Linear RGB color
+    float colorR = 0.94f;
+    float colorG = 0.62f;
+    float colorB = 0.05f;
+};
+
+struct StrokeSample {
+    float x = 0.0f;
+    float y = 0.0f;
+    float pressure = 1.0f; // 0..1
+    float tiltX = 0.0f;    // -1..1
+    float tiltY = 0.0f;    // -1..1
+};
+
+struct ClipRect {
+    bool enabled = false;
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t w = 0;
+    int32_t h = 0;
+
+    bool contains(int32_t px, int32_t py) const noexcept {
+        if (!enabled) return true;
+        return px >= x && py >= y && px < (x + w) && py < (y + h);
+    }
+};
+
+class BrushEngine {
+public:
+    using TileTouchCallback = std::function<void(const TileKey&)>;
+
+    void beginStroke(const StrokeSample& s) {
+        active_ = true;
+        smoothX_ = s.x;
+        smoothY_ = s.y;
+        lastDabX_ = s.x;
+        lastDabY_ = s.y;
+        carryDist_ = 0.0f;
+        rngState_ = 0x9E3779B9u ^ static_cast<uint32_t>(s.x * 13.0f) ^ (static_cast<uint32_t>(s.y * 29.0f) << 16);
+    }
+
+    void endStroke() {
+        active_ = false;
+    }
+
+    // Stamp a single dab at (cx, cy) onto grid
+    void stampDab(SparseTileGrid& grid,
+                  const BrushSettings& b,
+                  float cx, float cy,
+                  float pressure,
+                  float tiltX, float tiltY,
+                  bool alphaLock,
+                  const ClipRect& clip,
+                  const TileTouchCallback& onTileTouch = nullptr) {
+        float effSize = b.size * (b.pressureSize ? (0.15f + 0.85f * std::clamp(pressure, 0.0f, 1.0f)) : 1.0f);
+        float radius = std::max(0.5f, effSize * 0.5f);
+        float effAlpha = b.opacity * b.flow * (b.pressureOpacity ? std::clamp(pressure, 0.05f, 1.0f) : 1.0f);
+        if (effAlpha <= 0.0005f) return;
+
+        // Apply optional scatter
+        if (b.scatter > 0.001f) {
+            float rx = (nextRand01() * 2.0f - 1.0f) * radius * b.scatter;
+            float ry = (nextRand01() * 2.0f - 1.0f) * radius * b.scatter;
+            cx += rx;
+            cy += ry;
+        }
+
+        float angleRad = b.angleDeg * 3.14159265f / 180.0f;
+        if (b.tiltAngle && (std::abs(tiltX) > 0.01f || std::abs(tiltY) > 0.01f)) {
+            angleRad = std::atan2(tiltY, tiltX);
+        }
+        float cosA = std::cos(-angleRad);
+        float sinA = std::sin(-angleRad);
+        float roundness = (b.tip == BrushTipKind::FlatCalligraphy) ? std::min(b.roundness, 0.35f) : std::clamp(b.roundness, 0.1f, 1.0f);
+
+        int32_t minX = static_cast<int32_t>(std::floor(cx - radius - 1.0f));
+        int32_t maxX = static_cast<int32_t>(std::ceil(cx + radius + 1.0f));
+        int32_t minY = static_cast<int32_t>(std::floor(cy - radius - 1.0f));
+        int32_t maxY = static_cast<int32_t>(std::ceil(cy + radius + 1.0f));
+
+        if (clip.enabled) {
+            minX = std::max(minX, clip.x);
+            minY = std::max(minY, clip.y);
+            maxX = std::min(maxX, clip.x + clip.w - 1);
+            maxY = std::min(maxY, clip.y + clip.h - 1);
+            if (minX > maxX || minY > maxY) return;
+        }
+
+        int32_t minTx = floorDivTile(minX);
+        int32_t maxTx = floorDivTile(maxX);
+        int32_t minTy = floorDivTile(minY);
+        int32_t maxTy = floorDivTile(maxY);
+
+        float invR = 1.0f / radius;
+        float hardness = std::clamp(b.hardness, 0.0f, 0.99f);
+
+        for (int32_t ty = minTy; ty <= maxTy; ++ty) {
+            for (int32_t tx = minTx; tx <= maxTx; ++tx) {
+                TileKey tk{tx, ty};
+                if (onTileTouch) onTileTouch(tk);
+                Tile& tile = grid.getOrCreateTile(tk);
+
+                int32_t tileX0 = tx * kTileSize;
+                int32_t tileY0 = ty * kTileSize;
+                int32_t xStart = std::max(minX, tileX0);
+                int32_t xEnd   = std::min(maxX, tileX0 + kTileSize - 1);
+                int32_t yStart = std::max(minY, tileY0);
+                int32_t yEnd   = std::min(maxY, tileY0 + kTileSize - 1);
+
+                bool modified = false;
+                for (int32_t py = yStart; py <= yEnd; ++py) {
+                    int32_t ly = py - tileY0;
+                    RGBA16F* row = &tile.pixels[static_cast<size_t>(ly * kTileSize)];
+                    float dy = (static_cast<float>(py) + 0.5f) - cy;
+                    for (int32_t px = xStart; px <= xEnd; ++px) {
+                        float dx = (static_cast<float>(px) + 0.5f) - cx;
+                        float rx = (dx * cosA - dy * sinA) * invR;
+                        float ry = ((dx * sinA + dy * cosA) / roundness) * invR;
+                        float dist = std::sqrt(rx * rx + ry * ry);
+                        if (dist >= 1.0f) continue;
+
+                        float mask = evalTipMask(b.tip, dist, hardness, px, py);
+                        float sa = mask * effAlpha;
+                        if (sa <= 0.0005f) continue;
+
+                        int32_t lx = px - tileX0;
+                        float dr, dg, db, da;
+                        row[lx].toLinear(dr, dg, db, da);
+
+                        if (b.eraser) {
+                            if (alphaLock) continue; // Alpha lock prevents erasing alpha
+                            float newA = da * (1.0f - sa);
+                            row[lx] = RGBA16F::fromLinear(dr, dg, db, newA);
+                        } else if (alphaLock) {
+                            if (da <= 0.0001f) continue;
+                            float outR = b.colorR * sa + dr * (1.0f - sa);
+                            float outG = b.colorG * sa + dg * (1.0f - sa);
+                            float outB = b.colorB * sa + db * (1.0f - sa);
+                            row[lx] = RGBA16F::fromLinear(outR, outG, outB, da);
+                        } else {
+                            // Porter-Duff SrcOver in linear space
+                            float outA = sa + da * (1.0f - sa);
+                            if (outA > 0.0001f) {
+                                float outR = (b.colorR * sa + dr * da * (1.0f - sa)) / outA;
+                                float outG = (b.colorG * sa + dg * da * (1.0f - sa)) / outA;
+                                float outB = (b.colorB * sa + db * da * (1.0f - sa)) / outA;
+                                row[lx] = RGBA16F::fromLinear(outR, outG, outB, outA);
+                            }
+                        }
+                        modified = true;
+                    }
+                }
+                if (modified) {
+                    tile.dirtyGPU = true;
+                    tile.version++;
+                }
+            }
+        }
+    }
+
+    // Continue stroke with stabilizer and spacing interpolation
+    void strokeTo(SparseTileGrid& grid,
+                  const BrushSettings& b,
+                  const StrokeSample& s,
+                  bool alphaLock,
+                  const ClipRect& clip,
+                  const TileTouchCallback& onTileTouch = nullptr) {
+        if (!active_) {
+            beginStroke(s);
+            stampDab(grid, b, s.x, s.y, s.pressure, s.tiltX, s.tiltY, alphaLock, clip, onTileTouch);
+            return;
+        }
+        float alphaSmooth = 1.0f - std::clamp(b.stabilizer, 0.0f, 0.92f);
+        smoothX_ += (s.x - smoothX_) * alphaSmooth;
+        smoothY_ += (s.y - smoothY_) * alphaSmooth;
+
+        float dx = smoothX_ - lastDabX_;
+        float dy = smoothY_ - lastDabY_;
+        float dist = std::sqrt(dx * dx + dy * dy);
+        float step = std::max(1.0f, b.size * std::clamp(b.spacing, 0.04f, 1.5f));
+
+        if (dist + carryDist_ < step) {
+            carryDist_ += dist;
+            return;
+        }
+
+        float invDist = (dist > 0.0001f) ? (1.0f / dist) : 0.0f;
+        float dirX = dx * invDist;
+        float dirY = dy * invDist;
+        float d = step - carryDist_;
+        while (d <= dist) {
+            float px = lastDabX_ + dirX * d;
+            float py = lastDabY_ + dirY * d;
+            stampDab(grid, b, px, py, s.pressure, s.tiltX, s.tiltY, alphaLock, clip, onTileTouch);
+            d += step;
+        }
+        float consumed = d - step;
+        lastDabX_ = lastDabX_ + dirX * consumed;
+        lastDabY_ = lastDabY_ + dirY * consumed;
+        carryDist_ = dist - consumed;
+    }
+
+private:
+    static float hashNoise(int32_t x, int32_t y) noexcept {
+        uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u;
+        h = (h ^ (h >> 13)) * 1274126177u;
+        h ^= (h >> 16);
+        return static_cast<float>(h & 0xFFFFu) / 65535.0f;
+    }
+
+    static float evalTipMask(BrushTipKind tip, float dist, float hardness, int32_t px, int32_t py) noexcept {
+        float base = 1.0f;
+        if (dist > hardness) {
+            float t = (dist - hardness) / (1.0f - hardness);
+            // Smoothstep falloff
+            base = 1.0f - (t * t * (3.0f - 2.0f * t));
+        }
+        switch (tip) {
+            case BrushTipKind::HardRound:
+                return (dist < 0.92f) ? 1.0f : (1.0f - (dist - 0.92f) / 0.08f);
+            case BrushTipKind::Charcoal: {
+                float grain = 0.55f + 0.45f * hashNoise(px / 2, py / 2);
+                float fine = 0.7f + 0.3f * hashNoise(px, py);
+                return std::clamp(base * grain * fine * 1.15f, 0.0f, 1.0f);
+            }
+            case BrushTipKind::SpeckleGrain: {
+                float n = hashNoise(px, py);
+                return (n > (0.35f + dist * 0.55f)) ? base : 0.0f;
+            }
+            case BrushTipKind::FlatCalligraphy:
+            case BrushTipKind::SoftRound:
+            default:
+                return base;
+        }
+    }
+
+    float nextRand01() noexcept {
+        rngState_ ^= rngState_ << 13;
+        rngState_ ^= rngState_ >> 17;
+        rngState_ ^= rngState_ << 5;
+        return static_cast<float>(rngState_ & 0xFFFFu) / 65535.0f;
+    }
+
+    bool active_ = false;
+    float smoothX_ = 0.0f;
+    float smoothY_ = 0.0f;
+    float lastDabX_ = 0.0f;
+    float lastDabY_ = 0.0f;
+    float carryDist_ = 0.0f;
+    uint32_t rngState_ = 123456789u;
+};
+
+} // namespace canvas

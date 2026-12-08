@@ -1,0 +1,5 @@
+build/
+.100x/
+imgui.ini
+*.user
+*.pdb
