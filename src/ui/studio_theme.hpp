@@ -18,10 +18,10 @@ inline void applyStudioTheme(StudioThemeKind kind) {
     s.GrabRounding = 4.0f;
     s.TabRounding = 5.0f;
     s.WindowBorderSize = 1.0f;
-    s.FrameBorderSize = 0.0f;
+    s.FrameBorderSize = 1.0f;
     s.WindowPadding = ImVec2(10.0f, 10.0f);
-    s.FramePadding = ImVec2(8.0f, 5.0f);
-    s.ItemSpacing = ImVec2(8.0f, 6.0f);
+    s.FramePadding = ImVec2(8.0f, 4.0f);
+    s.ItemSpacing = ImVec2(7.0f, 5.0f);
     s.ScrollbarSize = 10.0f;
     s.GrabMinSize = 10.0f;
 

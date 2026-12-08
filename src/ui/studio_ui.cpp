@@ -101,6 +101,18 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
 
         bg->AddQuad(ImVec2(p0.x, p0.y), ImVec2(p1.x, p1.y), ImVec2(p2.x, p2.y), ImVec2(p3.x, p3.y), borderCol, thickness);
 
+        // Architectural corner registration ticks
+        const float tick = 9.0f;
+        ImU32 tickCol = ab.clipToArtboard ? IM_COL32(245, 158, 11, 255) : IM_COL32(226, 232, 240, 190);
+        bg->AddLine(ImVec2(p0.x - 1, p0.y - 1), ImVec2(p0.x + tick, p0.y - 1), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p0.x - 1, p0.y - 1), ImVec2(p0.x - 1, p0.y + tick), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p1.x + 1, p1.y - 1), ImVec2(p1.x - tick, p1.y - 1), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p1.x + 1, p1.y - 1), ImVec2(p1.x + 1, p1.y + tick), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p2.x + 1, p2.y + 1), ImVec2(p2.x - tick, p2.y + 1), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p2.x + 1, p2.y + 1), ImVec2(p2.x + 1, p2.y - tick), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x + tick, p3.y + 1), tickCol, 2.0f);
+        bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x - 1, p3.y - tick), tickCol, 2.0f);
+
         // Label badge above top-left corner
         char badge[128];
         std::snprintf(badge, sizeof(badge), "%s  %dx%d%s",
@@ -285,35 +297,46 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 2. Left Tool Strip ---
-    ImGui::SetNextWindowPos(ImVec2(14.0f, 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(150.0f, 470.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(14.0f, 62.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(158.0f, 476.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Tools")) {
-        auto toolBtn = [&](const char* label, ToolKind k) {
+        auto toolBtn = [&](const char* name, const char* key, ToolKind k) {
             bool active = (state.activeTool == k);
             if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
-            if (ImGui::Button(label, ImVec2(-1.0f, 24.0f))) {
+            std::string id = std::string("##tool_") + name;
+            bool clicked = ImGui::Button(id.c_str(), ImVec2(-1.0f, 24.0f));
+            ImVec2 rMin = ImGui::GetItemRectMin();
+            ImVec2 rMax = ImGui::GetItemRectMax();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImU32 labelCol = active ? IM_COL32(15, 18, 24, 255) : IM_COL32(236, 239, 244, 245);
+            ImU32 keyCol   = active ? IM_COL32(30, 34, 42, 220) : IM_COL32(136, 146, 164, 220);
+            float textY = rMin.y + (rMax.y - rMin.y - ImGui::GetFontSize()) * 0.5f;
+            dl->AddText(ImVec2(rMin.x + 10.0f, textY), labelCol, name);
+            ImVec2 keySz = ImGui::CalcTextSize(key);
+            dl->AddText(ImVec2(rMax.x - keySz.x - 9.0f, textY), keyCol, key);
+            if (clicked) {
                 state.activeTool = k;
                 state.brush.eraser = (k == ToolKind::Eraser);
             }
             if (active) ImGui::PopStyleColor();
         };
-        toolBtn("Brush       [B]", ToolKind::Brush);
-        toolBtn("Eraser      [E]", ToolKind::Eraser);
-        toolBtn("Eyedropper  [I]", ToolKind::Eyedropper);
-        toolBtn("Flood Fill  [G]", ToolKind::Fill);
+        toolBtn("Brush",       "B",   ToolKind::Brush);
+        toolBtn("Eraser",      "E",   ToolKind::Eraser);
+        toolBtn("Eyedropper",  "I",   ToolKind::Eyedropper);
+        toolBtn("Flood Fill",  "G",   ToolKind::Fill);
         ImGui::Separator();
-        toolBtn("Line        [L]", ToolKind::Line);
-        toolBtn("Rectangle   [U]", ToolKind::Rect);
-        toolBtn("Ellipse     [O]", ToolKind::Ellipse);
+        toolBtn("Line",        "L",   ToolKind::Line);
+        toolBtn("Rectangle",   "U",   ToolKind::Rect);
+        toolBtn("Ellipse",     "O",   ToolKind::Ellipse);
         if (state.activeTool == ToolKind::Rect || state.activeTool == ToolKind::Ellipse) {
             ImGui::Checkbox("Filled Shape", &state.shapeFilled);
         }
         ImGui::Separator();
-        toolBtn("Select Rect [M]", ToolKind::SelectRect);
-        toolBtn("Lasso       [W]", ToolKind::SelectLasso);
-        toolBtn("Transform   [T]", ToolKind::Transform);
-        toolBtn("Text Layer  [X]", ToolKind::Text);
-        toolBtn("Pan         [Spc]", ToolKind::Pan);
+        toolBtn("Select Rect", "M",   ToolKind::SelectRect);
+        toolBtn("Lasso",       "W",   ToolKind::SelectLasso);
+        toolBtn("Transform",   "T",   ToolKind::Transform);
+        toolBtn("Text Layer",  "X",   ToolKind::Text);
+        toolBtn("Pan",         "Spc", ToolKind::Pan);
 
         if (state.activeTool == ToolKind::Transform && state.selection.active) {
             ImGui::Separator();
@@ -344,8 +367,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 3. Right Top: Brush & Color Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 60.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 468.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 62.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 476.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -353,8 +376,8 @@ void renderStudioUI(StudioState& state,
         if (ImGui::RadioButton("OKLCH", &cm, 1)) state.colorMode = ColorWheelMode::OKLCH;
 
         if (state.colorMode == ColorWheelMode::HSV) {
-            ImGui::SetCursorPosX((ImGui::GetContentRegionAvail().x - 166.0f) * 0.5f + 10.0f);
-            ImGui::SetNextItemWidth(166.0f);
+            ImGui::SetCursorPosX((ImGui::GetContentRegionAvail().x - 140.0f) * 0.5f + 10.0f);
+            ImGui::SetNextItemWidth(140.0f);
             if (ImGui::ColorPicker3("##ColorWheel", state.colorSRGB,
                                     ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoSidePreview |
                                     ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoInputs)) {
@@ -410,8 +433,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 540.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 344.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 550.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 336.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
