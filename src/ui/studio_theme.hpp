@@ -24,6 +24,7 @@ inline void applyStudioTheme(StudioThemeKind kind) {
     s.ItemSpacing = ImVec2(7.0f, 5.0f);
     s.ScrollbarSize = 10.0f;
     s.GrabMinSize = 10.0f;
+    s.TabBarOverlineSize = 2.0f;
 
     ImVec4* c = s.Colors;
     const bool warm = (kind == StudioThemeKind::WarmGraphiteCobalt);
@@ -71,9 +72,9 @@ inline void applyStudioTheme(StudioThemeKind kind) {
     c[ImGuiCol_ResizeGrip]           = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_ResizeGripHovered]    = accentDim;
     c[ImGuiCol_ResizeGripActive]     = accent;
-    c[ImGuiCol_Tab]                  = bgPanel;
+    c[ImGuiCol_Tab]                  = ImVec4(bgPanel.x, bgPanel.y, bgPanel.z, 0.90f);
     c[ImGuiCol_TabHovered]           = bgHover;
-    c[ImGuiCol_TabSelected]          = bgElev;
+    c[ImGuiCol_TabSelected]          = ImVec4(bgHover.x, bgHover.y, bgHover.z, 1.00f);
     c[ImGuiCol_TabSelectedOverline]  = accent;
     c[ImGuiCol_DockingPreview]       = ImVec4(accent.x, accent.y, accent.z, 0.45f);
     c[ImGuiCol_DockingEmptyBg]       = ImVec4(0.067f, 0.075f, 0.090f, 1.00f);

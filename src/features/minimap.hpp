@@ -52,13 +52,33 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
             return ImVec2(offX + (wx - minX) * scale, offY + (wy - minY) * scale);
         };
 
-        // Draw occupied sparse tiles
+        // Draw live sampled artwork thumbnail from occupied sparse tiles
+        constexpr int kSub = 8;
+        constexpr int kStep = kTileSize / kSub;
         for (const auto& l : doc.layers()) {
-            if (!l->visible) continue;
+            if (!l->visible || l->opacity <= 0.01f) continue;
             for (const auto& [tk, t] : l->grid.tiles()) {
-                ImVec2 a = toMap(static_cast<float>(tk.tx * kTileSize), static_cast<float>(tk.ty * kTileSize));
-                ImVec2 b = toMap(static_cast<float>((tk.tx + 1) * kTileSize), static_cast<float>((tk.ty + 1) * kTileSize));
-                dl->AddRectFilled(a, b, IM_COL32(72, 130, 230, 52));
+                if (!t) continue;
+                float tx0 = static_cast<float>(tk.tx * kTileSize);
+                float ty0 = static_cast<float>(tk.ty * kTileSize);
+                for (int sy = 0; sy < kSub; ++sy) {
+                    for (int sx = 0; sx < kSub; ++sx) {
+                        int32_t lx = sx * kStep + kStep / 2;
+                        int32_t ly = sy * kStep + kStep / 2;
+                        float r, g, b, a;
+                        t->pixels[static_cast<size_t>(ly * kTileSize + lx)].toLinear(r, g, b, a);
+                        a *= l->opacity;
+                        if (a <= 0.04f) continue;
+                        ImVec2 aPt = toMap(tx0 + static_cast<float>(sx * kStep), ty0 + static_cast<float>(sy * kStep));
+                        ImVec2 bPt = toMap(tx0 + static_cast<float>((sx + 1) * kStep), ty0 + static_cast<float>((sy + 1) * kStep));
+                        ImU32 col = IM_COL32(
+                            static_cast<int>(linearToSrgb(r) * 255.0f),
+                            static_cast<int>(linearToSrgb(g) * 255.0f),
+                            static_cast<int>(linearToSrgb(b) * 255.0f),
+                            static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 230.0f));
+                        dl->AddRectFilled(aPt, ImVec2(std::max(bPt.x, aPt.x + 1.5f), std::max(bPt.y, aPt.y + 1.5f)), col);
+                    }
+                }
             }
         }
 

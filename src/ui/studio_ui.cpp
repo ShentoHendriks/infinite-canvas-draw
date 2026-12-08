@@ -113,12 +113,12 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
         bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x + tick, p3.y + 1), tickCol, 2.0f);
         bg->AddLine(ImVec2(p3.x - 1, p3.y + 1), ImVec2(p3.x - 1, p3.y - tick), tickCol, 2.0f);
 
-        // Label badge above top-left corner
+        // Label badge above top-left corner (clear of registration tick)
         char badge[128];
         std::snprintf(badge, sizeof(badge), "%s  %dx%d%s",
                       ab.name.c_str(), ab.width, ab.height, ab.clipToArtboard ? "  [CLIP]" : "");
         ImVec2 textSz = ImGui::CalcTextSize(badge);
-        ImVec2 badgePos(p0.x, p0.y - textSz.y - 8.0f);
+        ImVec2 badgePos(p0.x + 12.0f, p0.y - textSz.y - 10.0f);
         bg->AddRectFilled(ImVec2(badgePos.x - 5.0f, badgePos.y - 2.0f),
                           ImVec2(badgePos.x + textSz.x + 6.0f, badgePos.y + textSz.y + 3.0f),
                           IM_COL32(20, 23, 30, 215), 4.0f);
@@ -368,7 +368,7 @@ void renderStudioUI(StudioState& state,
 
     // --- 3. Right Top: Brush & Color Panel ---
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 62.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 476.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 504.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Color & Brush")) {
         int cm = static_cast<int>(state.colorMode);
         if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
@@ -433,8 +433,8 @@ void renderStudioUI(StudioState& state,
     ImGui::End();
 
     // --- 4. Right Bottom: Layers & Artboards Panel ---
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 550.0f), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(280.0f, 336.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 294.0f, 578.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(280.0f, 308.0f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Layers & Artboards")) {
         if (ImGui::BeginTabBar("StudioRightTabs")) {
             if (ImGui::BeginTabItem("Layers")) {
