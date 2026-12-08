@@ -1,10 +1,17 @@
 #include "core/brush_engine.hpp"
 #include "core/camera.hpp"
+#include "core/color_space.hpp"
+#include "core/document.hpp"
 #include "core/half_float.hpp"
 #include "core/sparse_tile_grid.hpp"
-#include <cassert>
+#include "core/text_renderer.hpp"
+#include "core/tools_engine.hpp"
+#include "io/project_io.hpp"
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+
+namespace fs = std::filesystem;
 
 static int gFailures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); gFailures++; } } while (0)
@@ -42,33 +49,137 @@ int main() {
 
     // 4. Camera screen <-> canvas round-trip with rotation + flip + zoom
     Camera cam;
-    cam.x = -120.5f;
-    cam.y = 340.25f;
-    cam.zoom = 2.35f;
-    cam.rotation = 0.72f;
-    cam.flipX = true;
+    cam.x = -120.5f; cam.y = 340.25f; cam.zoom = 2.35f; cam.rotation = 0.72f; cam.flipX = true;
     Vec2 vp{1440.0f, 900.0f};
     Vec2 sp{512.0f, 333.0f};
-    Vec2 cp = cam.screenToCanvas(sp, vp);
-    Vec2 sp2 = cam.canvasToScreen(cp, vp);
+    Vec2 sp2 = cam.canvasToScreen(cam.screenToCanvas(sp, vp), vp);
     CHECK(std::abs(sp2.x - sp.x) < 0.01f && std::abs(sp2.y - sp.y) < 0.01f, "Camera round-trip");
 
-    // 5. Brush stamping across negative tile boundary
-    SparseTileGrid paintGrid(64);
-    BrushEngine be;
-    BrushSettings bs;
-    bs.size = 20.0f;
-    bs.opacity = 1.0f;
-    bs.flow = 1.0f;
-    bs.colorR = 1.0f; bs.colorG = 0.2f; bs.colorB = 0.1f;
-    be.stampDab(paintGrid, bs, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
-    CHECK(paintGrid.tileCount() == 4, "Brush at origin spans 4 tiles (-1..0, -1..0)");
-    float r, g, b, a;
-    paintGrid.getPixel(-1, -1).toLinear(r, g, b, a);
-    CHECK(a > 0.5f && r > 0.8f, "Negative pixel (-1, -1) painted");
+    // 5. HSV & OKLCH color space conversions
+    HSV hsv{210.0f, 0.75f, 0.85f};
+    HSV hsvRT = srgbToHsv(hsvToSrgb(hsv));
+    CHECK(std::abs(hsvRT.h - hsv.h) < 0.5f && std::abs(hsvRT.s - hsv.s) < 0.01f, "HSV round-trip");
+    RGB linIn{0.4f, 0.6f, 0.2f};
+    RGB linOut = oklchToLinearRgb(linearRgbToOklch(linIn));
+    CHECK(std::abs(linOut.r - linIn.r) < 0.01f && std::abs(linOut.g - linIn.g) < 0.01f, "OKLCH round-trip");
+
+    // 6. Multi-layer Blend Modes & Alpha-Lock
+    {
+        Document doc;
+        doc.activeLayer().grid.setPixel(10, 10, RGBA16F::fromLinear(0.8f, 0.4f, 0.2f, 1.0f));
+        auto& l2 = doc.addLayer("MultiplyLayer");
+        l2.blendMode = BlendMode::Multiply;
+        l2.grid.setPixel(10, 10, RGBA16F::fromLinear(0.5f, 0.5f, 0.5f, 1.0f));
+        float r, g, b, a;
+        doc.sampleCompositedLinear(10, 10, r, g, b, a);
+        CHECK(std::abs(r - 0.4f) < 0.02f && std::abs(g - 0.2f) < 0.02f, "Multiply blend exact linear math");
+
+        l2.blendMode = BlendMode::Screen;
+        doc.sampleCompositedLinear(10, 10, r, g, b, a);
+        CHECK(std::abs(r - 0.9f) < 0.02f, "Screen blend exact linear math");
+
+        l2.blendMode = BlendMode::Add;
+        doc.sampleCompositedLinear(10, 10, r, g, b, a);
+        CHECK(r > 1.2f, "Add blend preserves HDR > 1.0 in RGBA16F");
+
+        // Alpha-lock test: painting on empty pixel must leave alpha 0
+        l2.alphaLock = true;
+        BrushEngine be;
+        BrushSettings bs;
+        bs.size = 10.0f; bs.opacity = 1.0f; bs.flow = 1.0f; bs.colorR = 1.0f;
+        be.stampDab(l2.grid, bs, 50.0f, 50.0f, 1.0f, 0.0f, 0.0f, true, ClipRect{});
+        float ar, ag, ab, aa;
+        l2.grid.getPixel(50, 50).toLinear(ar, ag, ab, aa);
+        CHECK(aa == 0.0f, "Alpha-lock prevents painting transparent pixels");
+    }
+
+    // 7. Copy-on-Write Tile-Delta Undo/Redo exact identity
+    {
+        Document doc;
+        BrushEngine be;
+        BrushSettings bs;
+        bs.size = 24.0f; bs.opacity = 1.0f; bs.flow = 1.0f; bs.colorR = 0.9f; bs.colorG = 0.5f; bs.colorB = 0.1f;
+
+        doc.beginTransaction("Stroke 1");
+        be.stampDab(doc.activeLayer().grid, bs, -5.0f, -5.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{},
+                    [&](const TileKey& tk) { doc.snapshotTileBeforeEdit(tk); });
+        doc.commitTransaction();
+        RGBA16F paintedPx = doc.activeLayer().grid.getPixel(-5, -5);
+        CHECK(paintedPx.a != 0, "Painted pixel non-empty before undo");
+
+        CHECK(doc.undo(), "Undo succeeds");
+        CHECK(doc.activeLayer().grid.getPixel(-5, -5).a == 0, "Undo restores exact empty pixel");
+        CHECK(doc.redo(), "Redo succeeds");
+        CHECK(doc.activeLayer().grid.getPixel(-5, -5) == paintedPx, "Redo restores exact RGBA16F pixel");
+    }
+
+    // 8. Artboard Clip-to-Artboard + Flood Fill + Selection/Transform + Shapes + Symmetry
+    {
+        Document doc;
+        auto& ab = doc.addArtboard("TestBoard", 0, 0, 128, 128);
+        ab.clipToArtboard = true;
+        BrushEngine be;
+        BrushSettings bs;
+        bs.size = 16.0f; bs.opacity = 1.0f; bs.flow = 1.0f; bs.colorR = 0.2f; bs.colorG = 0.8f; bs.colorB = 0.4f;
+        rasterizeRect(doc, be, bs, -20.0f, -20.0f, 40.0f, 40.0f, true);
+        CHECK(doc.activeLayer().grid.getPixel(-5, -5).a == 0, "Clip to Artboard blocks outside pixels");
+        CHECK(doc.activeLayer().grid.getPixel(10, 10).a != 0, "Clip to Artboard allows inside pixels");
+
+        size_t filled = floodFill(doc, 80, 80, 0.9f, 0.1f, 0.1f, 1.0f, 0.05f, 64);
+        CHECK(filled > 1000 && filled <= 128 * 128, "Flood fill bounded cleanly to artboard");
+
+        SelectionMask sel;
+        sel.setRect(0, 0, 32, 32);
+        transformSelection(doc, sel, 40.0f, 40.0f, 1.0f, 0.0f);
+        CHECK(doc.activeLayer().grid.getPixel(50, 50).a != 0, "Transform selection moves pixels");
+
+        SymmetryGuide sym;
+        sym.mode = SymmetryMode::Radial;
+        sym.radialSlices = 6;
+        CHECK(sym.mirrorPoints(100.0f, 0.0f).size() == 6, "Radial 6-fold symmetry produces 6 points");
+    }
+
+    // 9. FreeType Text Layer + zstd .icdraw Save/Load + PNG8/PNG16/JPEG/WebP Export & Import
+    {
+        Document doc;
+        doc.addArtboard("ExportBoard", 0, 0, 160, 96);
+        auto& tl = doc.addLayer("Title");
+        tl.textData.isTextLayer = true;
+        tl.textData.text = "100x";
+        tl.textData.x = 12.0f;
+        tl.textData.y = 12.0f;
+        tl.textData.fontSize = 40.0f;
+        bool textOk = rasterizeTextLayer(tl);
+        CHECK(textOk && tl.grid.tileCount() > 0, "FreeType text layer rasterizes glyphs into tiles");
+
+        fs::path tmpDir = fs::temp_directory_path() / "infinite_canvas_tests";
+        fs::create_directories(tmpDir);
+        std::string projPath = (tmpDir / "test.icdraw").string();
+        Camera saveCam; saveCam.x = 42.0f; saveCam.zoom = 1.5f;
+        CHECK(atomicAutosaveICDraw(doc, saveCam, projPath), "Atomic zstd .icdraw save succeeds");
+
+        Document loaded;
+        Camera loadedCam;
+        CHECK(loadProjectICDraw(loaded, loadedCam, projPath), "zstd .icdraw load succeeds");
+        CHECK(loaded.layers().size() == doc.layers().size(), "Loaded layer count matches");
+        CHECK(loaded.artboards().size() == 1 && std::abs(loadedCam.x - 42.0f) < 0.01f, "Loaded artboards & camera match");
+
+        std::string p8 = (tmpDir / "out8.png").string();
+        std::string p16 = (tmpDir / "out16.png").string();
+        std::string jpg = (tmpDir / "out.jpg").string();
+        std::string webp = (tmpDir / "out.webp").string();
+        CHECK(exportArtboardImage(loaded, 0, p8, ExportImageFormat::PNG8) && fs::file_size(p8) > 100, "PNG 8-bit export");
+        CHECK(exportArtboardImage(loaded, 0, p16, ExportImageFormat::PNG16) && fs::file_size(p16) > 100, "PNG 16-bit export");
+        CHECK(exportArtboardImage(loaded, 0, jpg, ExportImageFormat::JPEG) && fs::file_size(jpg) > 100, "JPEG export");
+        CHECK(exportArtboardImage(loaded, 0, webp, ExportImageFormat::WebP) && fs::file_size(webp) > 50, "WebP export");
+
+        CHECK(importImageAsLayer(loaded, p8, 0, 0), "PNG import as layer");
+        CHECK(importImageAsLayer(loaded, webp, 0, 0), "WebP import as layer");
+        fs::remove_all(tmpDir);
+    }
 
     if (gFailures == 0) {
-        std::printf("PASS: all core_tests passed\n");
+        std::printf("PASS: all 9 suites of core_tests passed\n");
         return 0;
     }
     std::fprintf(stderr, "FAILED: %d checks failed\n", gFailures);

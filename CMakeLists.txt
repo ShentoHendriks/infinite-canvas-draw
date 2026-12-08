@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(infinite_canvas_draw VERSION 0.1.0 LANGUAGES C CXX)
+project(infinite_canvas_draw VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,68 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-FetchContent_MakeAvailable(SDL3 imgui)
+# --- nlohmann/json ---
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW TRUE
+)
+
+# --- zstd ---
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    zstd
+    GIT_REPOSITORY https://github.com/facebook/zstd.git
+    GIT_TAG v1.5.7
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR build/cmake
+)
+
+# --- FreeType ---
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    freetype
+    GIT_REPOSITORY https://github.com/freetype/freetype.git
+    GIT_TAG VER-2-13-3
+    GIT_SHALLOW TRUE
+)
+
+# --- stb (header-only PNG/JPEG read/write) ---
+FetchContent_Declare(
+    stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG master
+    GIT_SHALLOW TRUE
+)
+
+# --- libwebp ---
+set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_DWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_GIF2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_IMG2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    libwebp
+    GIT_REPOSITORY https://github.com/webmproject/libwebp.git
+    GIT_TAG v1.5.0
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_MakeAvailable(SDL3 imgui nlohmann_json zstd freetype stb libwebp)
 
 # --- Dear ImGui static library (with SDL3 + SDL_GPU3 backends) ---
 add_library(imgui_lib STATIC
@@ -47,11 +108,28 @@ target_include_directories(imgui_lib PUBLIC
 )
 target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static)
 
-# --- Pure Core Engine Library (zero GPU/UI dependencies) ---
-add_library(canvas_core INTERFACE)
-target_include_directories(canvas_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# --- Pure Core + I/O Engine Library (zero GPU/UI dependencies) ---
+add_library(canvas_engine STATIC
+    src/core/text_renderer.cpp
+    src/io/project_io.cpp
+)
+target_include_directories(canvas_engine PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${stb_SOURCE_DIR}
+    ${libwebp_SOURCE_DIR}/src
+)
+target_link_libraries(canvas_engine PUBLIC
+    nlohmann_json::nlohmann_json
+    libzstd_static
+    freetype
+    webp
+)
+if(MSVC)
+    target_compile_options(canvas_engine PRIVATE /W3 /permissive- /utf-8)
+    target_compile_definitions(canvas_engine PUBLIC _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
 
-# --- Shader Compilation (HLSL -> DXIL & SPIR-V via DXC) ---
+# --- Shader Compilation (HLSL -> DXIL / SPIR-V via DXC) ---
 find_program(DXC_EXECUTABLE
     NAMES dxc dxc.exe
     HINTS
@@ -68,17 +146,16 @@ set(COMPILED_SHADERS "")
 function(compile_hlsl_shader SRC_FILE STAGE_PROFILE OUT_NAME)
     set(SRC_PATH "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${SRC_FILE}")
     if(DXC_EXECUTABLE)
-        set(DXIL_OUT "${SHADER_OUT_DIR}/${OUT_NAME}.dxil")
-        add_custom_command(
-            OUTPUT "${DXIL_OUT}"
-            COMMAND "${DXC_EXECUTABLE}" -T "${STAGE_PROFILE}" -E main -Fo "${DXIL_OUT}" "${SRC_PATH}"
-            DEPENDS "${SRC_PATH}"
-            COMMENT "Compiling HLSL -> DXIL: ${SRC_FILE}"
-        )
-        list(APPEND COMPILED_SHADERS "${DXIL_OUT}")
-
-        # Also attempt SPIR-V compilation when supported by dxc (Vulkan)
-        if(NOT WIN32)
+        if(WIN32)
+            set(DXIL_OUT "${SHADER_OUT_DIR}/${OUT_NAME}.dxil")
+            add_custom_command(
+                OUTPUT "${DXIL_OUT}"
+                COMMAND "${DXC_EXECUTABLE}" -T "${STAGE_PROFILE}" -E main -Fo "${DXIL_OUT}" "${SRC_PATH}"
+                DEPENDS "${SRC_PATH}"
+                COMMENT "Compiling HLSL -> DXIL: ${SRC_FILE}"
+            )
+            list(APPEND COMPILED_SHADERS "${DXIL_OUT}")
+        else()
             set(SPV_OUT "${SHADER_OUT_DIR}/${OUT_NAME}.spv")
             add_custom_command(
                 OUTPUT "${SPV_OUT}"
@@ -108,7 +185,7 @@ add_executable(infinite_canvas
 add_dependencies(infinite_canvas compile_shaders)
 
 target_link_libraries(infinite_canvas PRIVATE
-    canvas_core
+    canvas_engine
     imgui_lib
     SDL3::SDL3-static
 )
@@ -120,10 +197,10 @@ else()
     target_compile_options(infinite_canvas PRIVATE -Wall -Wextra)
 endif()
 
-# --- Headless Core Tests ---
+# --- Headless Core & I/O Tests ---
 if(BUILD_TESTING)
     add_executable(core_tests tests/core_tests.cpp)
-    target_link_libraries(core_tests PRIVATE canvas_core)
+    target_link_libraries(core_tests PRIVATE canvas_engine)
     if(MSVC)
         target_compile_options(core_tests PRIVATE /W3 /permissive- /utf-8)
     endif()

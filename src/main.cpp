@@ -1,8 +1,12 @@
 #include "core/brush_engine.hpp"
 #include "core/camera.hpp"
+#include "core/color_space.hpp"
+#include "core/document.hpp"
 #include "core/half_float.hpp"
-#include "core/sparse_tile_grid.hpp"
+#include "core/text_renderer.hpp"
+#include "core/tools_engine.hpp"
 #include "gpu/gpu_renderer.hpp"
+#include "io/project_io.hpp"
 #include "ui/studio_theme.hpp"
 #include "ui/studio_ui.hpp"
 
@@ -19,16 +23,20 @@
 
 namespace fs = std::filesystem;
 
-static void paintDemoComposition(canvas::SparseTileGrid& grid, canvas::BrushEngine& engine) {
+static void buildRichStudioDemo(canvas::Document& doc, canvas::BrushEngine& engine) {
+    doc.resetAll();
+    // Named Artboard framing the focal piece
+    auto& ab = doc.addArtboard("Hero Poster", -420, -260, 840, 520);
+    ab.clipToArtboard = false;
+
     canvas::ClipRect noClip{};
-    // Sweep expressive strokes across negative and positive infinite coordinates
-    auto drawArc = [&](float cx, float cy, float rx, float ry, float a0, float a1,
+    auto drawArc = [&](canvas::Layer& layer, float cx, float cy, float rx, float ry, float a0, float a1,
                        float r, float g, float b, float size, canvas::BrushTipKind tip) {
         canvas::BrushSettings bs;
         bs.size = size;
         bs.hardness = 0.55f;
         bs.opacity = 0.92f;
-        bs.flow = 0.78f;
+        bs.flow = 0.80f;
         bs.spacing = 0.12f;
         bs.tip = tip;
         bs.colorR = canvas::srgbToLinear(r);
@@ -42,16 +50,40 @@ static void paintDemoComposition(canvas::SparseTileGrid& grid, canvas::BrushEngi
             float p = 0.25f + 0.75f * std::sin(t * 3.14159265f);
             canvas::StrokeSample s{cx + std::cos(a) * rx, cy + std::sin(a) * ry, p, 0.0f, 0.0f};
             if (i == 0) engine.beginStroke(s);
-            engine.strokeTo(grid, bs, s, false, noClip);
+            engine.strokeTo(layer.grid, bs, s, layer.alphaLock, noClip);
         }
         engine.endStroke();
     };
 
-    // Luminous nebula / drafting ribbon spanning (-360..+360, -240..+240)
-    drawArc(0.0f, 0.0f, 310.0f, 160.0f, -2.6f, 0.9f, 0.14f, 0.42f, 0.88f, 64.0f, canvas::BrushTipKind::SoftRound);
-    drawArc(-30.0f, 15.0f, 260.0f, 125.0f, -2.2f, 1.3f, 0.96f, 0.62f, 0.05f, 38.0f, canvas::BrushTipKind::Charcoal);
-    drawArc(20.0f, -25.0f, 180.0f, 110.0f, -0.5f, 3.4f, 0.98f, 0.85f, 0.45f, 22.0f, canvas::BrushTipKind::FlatCalligraphy);
-    drawArc(-140.0f, -80.0f, 95.0f, 95.0f, 0.0f, 6.28f, 0.95f, 0.32f, 0.22f, 18.0f, canvas::BrushTipKind::SpeckleGrain);
+    // Layer 1: Atmospheric Cobalt Wash
+    drawArc(doc.activeLayer(), 0.0f, 0.0f, 320.0f, 165.0f, -2.7f, 1.0f, 0.13f, 0.44f, 0.92f, 68.0f, canvas::BrushTipKind::SoftRound);
+
+    // Layer 2: Amber Charcoal Ribbon (Screen blend)
+    auto& ribbonLayer = doc.addLayer("Amber Ribbon");
+    ribbonLayer.blendMode = canvas::BlendMode::Screen;
+    drawArc(ribbonLayer, -24.0f, 16.0f, 260.0f, 130.0f, -2.2f, 1.35f, 0.96f, 0.62f, 0.05f, 40.0f, canvas::BrushTipKind::Charcoal);
+    drawArc(ribbonLayer, 18.0f, -24.0f, 185.0f, 110.0f, -0.5f, 3.4f, 0.98f, 0.86f, 0.48f, 22.0f, canvas::BrushTipKind::FlatCalligraphy);
+
+    // Layer 3: Vermilion Speckle & Geometric Accent (Add blend)
+    auto& glowLayer = doc.addLayer("Radial Glow");
+    glowLayer.blendMode = canvas::BlendMode::Add;
+    glowLayer.opacity = 0.85f;
+    drawArc(glowLayer, -150.0f, -75.0f, 92.0f, 92.0f, 0.0f, 6.28f, 0.95f, 0.34f, 0.22f, 18.0f, canvas::BrushTipKind::SpeckleGrain);
+
+    // Layer 4: Editable FreeType Studio Typography
+    auto& textLayer = doc.addLayer("Title Typography");
+    textLayer.textData.isTextLayer = true;
+    textLayer.textData.text = "INFINITE 16-BIT";
+    textLayer.textData.x = -385.0f;
+    textLayer.textData.y = 178.0f;
+    textLayer.textData.fontSize = 36.0f;
+    textLayer.textData.colorSRGB[0] = 0.93f;
+    textLayer.textData.colorSRGB[1] = 0.94f;
+    textLayer.textData.colorSRGB[2] = 0.96f;
+    canvas::rasterizeTextLayer(textLayer);
+
+    doc.setActiveLayerIndex(1);
+    doc.markAllCompositeDirty();
 }
 
 int main(int argc, char** argv) {
@@ -75,25 +107,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Locate compiled shaders next to executable
     fs::path exeDir = fs::path(argv[0]).parent_path();
     std::string shaderDir = (exeDir / "shaders").string();
-    if (!fs::exists(shaderDir)) {
-        shaderDir = "build/shaders";
-    }
+    if (!fs::exists(shaderDir)) shaderDir = "build/shaders";
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    io.IniFilename = nullptr; // Keep workspace clean of imgui.ini
+    io.IniFilename = nullptr;
 
-    // Load crisp system font on Windows if available
-    if (fs::exists("C:/Windows/Fonts/segoeui.ttf")) {
-        io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/segoeui.ttf", 16.0f);
+    std::string sysFont = canvas::findDefaultSystemFont();
+    if (!sysFont.empty()) {
+        io.Fonts->AddFontFromFileTTF(sysFont.c_str(), 15.5f);
     }
 
     canvas::StudioState state;
+    state.syncColorFromSRGB();
     canvas::applyStudioTheme(state.theme);
 
     canvas::GPURenderer renderer;
@@ -106,23 +136,37 @@ int main(int argc, char** argv) {
     }
     state.gpuDriver = renderer.driverName();
 
-    canvas::SparseTileGrid grid(2048);
+    canvas::Document doc(2048, 100);
     canvas::BrushEngine brushEngine;
-    canvas::ClipRect noClip{};
-
-    // Seed initial demo stroke so first frame is immediately alive
-    paintDemoComposition(grid, brushEngine);
+    buildRichStudioDemo(doc, brushEngine);
 
     bool running = true;
     bool isPainting = false;
     bool isPanning = false;
     bool spaceHeld = false;
     int captureFrame = 0;
+    double autosaveAccum = 0.0;
     Uint64 lastTick = SDL_GetTicksNS();
 
     if (!captureDir.empty()) {
         fs::create_directories(captureDir);
     }
+
+    auto stampWithSymmetry = [&](const canvas::StrokeSample& s, bool isFirst) {
+        canvas::Layer& layer = doc.activeLayer();
+        canvas::ClipRect clip = doc.activeClipRect();
+        auto pts = state.symmetry.mirrorPoints(s.x, s.y);
+        auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
+        if (state.symmetry.mode == canvas::SymmetryMode::None) {
+            if (isFirst) brushEngine.beginStroke(s);
+            brushEngine.strokeTo(layer.grid, state.brush, s, layer.alphaLock, clip, onTouch);
+        } else {
+            for (const auto& p : pts) {
+                brushEngine.stampDab(layer.grid, state.brush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
+                                     layer.alphaLock, clip, onTouch);
+            }
+        }
+    };
 
     while (running) {
         SDL_Event ev;
@@ -131,9 +175,27 @@ int main(int argc, char** argv) {
             if (ev.type == SDL_EVENT_QUIT) {
                 running = false;
             } else if (ev.type == SDL_EVENT_KEY_DOWN && !io.WantTextInput) {
-                if (ev.key.key == SDLK_TAB) state.zenMode = !state.zenMode;
+                bool ctrl = (ev.key.mod & SDL_KMOD_CTRL) != 0;
+                if (ctrl && ev.key.key == SDLK_Z) {
+                    if (doc.undo()) state.showToast("Undo");
+                } else if (ctrl && ev.key.key == SDLK_Y) {
+                    if (doc.redo()) state.showToast("Redo");
+                } else if (ctrl && ev.key.key == SDLK_S) {
+                    if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
+                        state.showToast(std::string("Saved ") + state.projectPath);
+                    }
+                } else if (ev.key.key == SDLK_TAB) state.zenMode = !state.zenMode;
                 else if (ev.key.key == SDLK_B) { state.activeTool = canvas::ToolKind::Brush; state.brush.eraser = false; }
                 else if (ev.key.key == SDLK_E) { state.activeTool = canvas::ToolKind::Eraser; state.brush.eraser = true; }
+                else if (ev.key.key == SDLK_I) state.activeTool = canvas::ToolKind::Eyedropper;
+                else if (ev.key.key == SDLK_G) state.activeTool = canvas::ToolKind::Fill;
+                else if (ev.key.key == SDLK_L) state.activeTool = canvas::ToolKind::Line;
+                else if (ev.key.key == SDLK_U) state.activeTool = canvas::ToolKind::Rect;
+                else if (ev.key.key == SDLK_O) state.activeTool = canvas::ToolKind::Ellipse;
+                else if (ev.key.key == SDLK_M) state.activeTool = canvas::ToolKind::SelectRect;
+                else if (ev.key.key == SDLK_W) state.activeTool = canvas::ToolKind::SelectLasso;
+                else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
+                else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
                 else if (ev.key.key == SDLK_0) state.camera.reset();
                 else if (ev.key.key == SDLK_H) state.camera.flipX = !state.camera.flipX;
                 else if (ev.key.key == SDLK_Q) state.camera.rotation -= 0.261799f;
@@ -149,19 +211,87 @@ int main(int argc, char** argv) {
                 SDL_GetMouseState(&mx, &my);
                 state.camera.zoomAtScreenPoint(factor, {mx, my}, {io.DisplaySize.x, io.DisplaySize.y});
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !io.WantCaptureMouse) {
+                canvas::Vec2 cp = state.camera.screenToCanvas({ev.button.x, ev.button.y}, {io.DisplaySize.x, io.DisplaySize.y});
                 if (ev.button.button == SDL_BUTTON_MIDDLE || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
                     isPanning = true;
                 } else if (ev.button.button == SDL_BUTTON_LEFT) {
-                    isPainting = true;
-                    canvas::Vec2 cp = state.camera.screenToCanvas({ev.button.x, ev.button.y}, {io.DisplaySize.x, io.DisplaySize.y});
-                    canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, 0.0f, 0.0f};
-                    brushEngine.beginStroke(s);
-                    brushEngine.strokeTo(grid, state.brush, s, false, noClip);
+                    if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
+                        isPainting = true;
+                        doc.beginTransaction(state.brush.eraser ? "Erase" : "Brush Stroke");
+                        canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, state.lastTiltX, state.lastTiltY};
+                        stampWithSymmetry(s, true);
+                    } else if (state.activeTool == canvas::ToolKind::Eyedropper) {
+                        float r, g, b, a;
+                        doc.sampleCompositedLinear(static_cast<int32_t>(std::floor(cp.x)),
+                                                   static_cast<int32_t>(std::floor(cp.y)), r, g, b, a);
+                        if (a > 0.01f) {
+                            state.colorSRGB[0] = canvas::linearToSrgb(r);
+                            state.colorSRGB[1] = canvas::linearToSrgb(g);
+                            state.colorSRGB[2] = canvas::linearToSrgb(b);
+                            state.syncColorFromSRGB();
+                            state.showToast("Sampled color");
+                        }
+                    } else if (state.activeTool == canvas::ToolKind::Fill) {
+                        size_t n = canvas::floodFill(doc, static_cast<int32_t>(std::floor(cp.x)),
+                                                     static_cast<int32_t>(std::floor(cp.y)),
+                                                     state.brush.colorR, state.brush.colorG, state.brush.colorB,
+                                                     state.brush.opacity, state.fillTolerance);
+                        state.showToast("Filled " + std::to_string(n) + " px");
+                    } else if (state.activeTool == canvas::ToolKind::Text) {
+                        auto& tl = doc.addLayer("Text Layer");
+                        tl.textData.isTextLayer = true;
+                        tl.textData.text = "Studio Note";
+                        tl.textData.x = cp.x;
+                        tl.textData.y = cp.y;
+                        tl.textData.fontSize = 42.0f;
+                        tl.textData.colorSRGB[0] = state.colorSRGB[0];
+                        tl.textData.colorSRGB[1] = state.colorSRGB[1];
+                        tl.textData.colorSRGB[2] = state.colorSRGB[2];
+                        canvas::rasterizeTextLayer(tl);
+                        doc.markAllCompositeDirty();
+                        state.showToast("Created editable text layer");
+                    } else if (state.activeTool == canvas::ToolKind::Line ||
+                               state.activeTool == canvas::ToolKind::Rect ||
+                               state.activeTool == canvas::ToolKind::Ellipse ||
+                               state.activeTool == canvas::ToolKind::SelectRect ||
+                               state.activeTool == canvas::ToolKind::SelectLasso) {
+                        state.isDraggingPreview = true;
+                        state.dragStartCanvas = cp;
+                        state.dragEndCanvas = cp;
+                        state.pendingLasso.clear();
+                        state.pendingLasso.push_back(cp);
+                    }
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 if (ev.button.button == SDL_BUTTON_LEFT) {
-                    isPainting = false;
-                    brushEngine.endStroke();
+                    if (isPainting) {
+                        isPainting = false;
+                        brushEngine.endStroke();
+                        doc.commitTransaction();
+                    }
+                    if (state.isDraggingPreview) {
+                        state.isDraggingPreview = false;
+                        if (state.activeTool == canvas::ToolKind::Line) {
+                            canvas::rasterizeLine(doc, brushEngine, state.brush,
+                                                  state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                                  state.dragEndCanvas.x, state.dragEndCanvas.y);
+                        } else if (state.activeTool == canvas::ToolKind::Rect) {
+                            canvas::rasterizeRect(doc, brushEngine, state.brush,
+                                                  state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                                  state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
+                        } else if (state.activeTool == canvas::ToolKind::Ellipse) {
+                            canvas::rasterizeEllipse(doc, brushEngine, state.brush,
+                                                     state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                                     state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
+                        } else if (state.activeTool == canvas::ToolKind::SelectRect) {
+                            state.selection.setRect(static_cast<int32_t>(std::floor(state.dragStartCanvas.x)),
+                                                    static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
+                                                    static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
+                                                    static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
+                        } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
+                            state.selection.setLasso(state.pendingLasso);
+                        }
+                    }
                 }
                 if (ev.button.button == SDL_BUTTON_MIDDLE || isPanning) {
                     isPanning = false;
@@ -171,13 +301,19 @@ int main(int argc, char** argv) {
                 if (isPanning) {
                     state.camera.panByScreenDelta({ev.motion.xrel, ev.motion.yrel});
                 } else if (isPainting && !io.WantCaptureMouse) {
-                    canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y, state.lastPressure, 0.0f, 0.0f};
-                    brushEngine.strokeTo(grid, state.brush, s, false, noClip);
+                    canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
+                                           state.lastPressure, state.lastTiltX, state.lastTiltY};
+                    stampWithSymmetry(s, false);
+                } else if (state.isDraggingPreview) {
+                    state.dragEndCanvas = state.cursorCanvasPos;
+                    if (state.activeTool == canvas::ToolKind::SelectLasso) {
+                        state.pendingLasso.push_back(state.cursorCanvasPos);
+                    }
                 }
             } else if (ev.type == SDL_EVENT_PEN_AXIS) {
-                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) {
-                    state.lastPressure = std::clamp(ev.paxis.value, 0.05f, 1.0f);
-                }
+                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) state.lastPressure = std::clamp(ev.paxis.value, 0.05f, 1.0f);
+                else if (ev.paxis.axis == SDL_PEN_AXIS_XTILT) state.lastTiltX = ev.paxis.value / 90.0f;
+                else if (ev.paxis.axis == SDL_PEN_AXIS_YTILT) state.lastTiltY = ev.paxis.value / 90.0f;
             }
         }
 
@@ -185,16 +321,76 @@ int main(int argc, char** argv) {
         double dt = static_cast<double>(now - lastTick) / 1e9;
         lastTick = now;
         if (dt > 0.0001) state.fps = static_cast<float>(0.9 * state.fps + 0.1 * (1.0 / dt));
+        if (state.statusToastTimer > 0.0f) state.statusToastTimer -= static_cast<float>(dt);
+
+        // Crash-safe periodic autosave every 60s when running interactively
+        if (captureDir.empty()) {
+            autosaveAccum += dt;
+            if (autosaveAccum >= 60.0) {
+                autosaveAccum = 0.0;
+                canvas::atomicAutosaveICDraw(doc, state.camera, ".autosave.icdraw");
+            }
+        }
 
         ImGui_ImplSDLGPU3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
-        bool wantClear = false;
-        canvas::renderStudioUI(state, grid, renderer.uploadedTileCount(), wantClear);
-        if (wantClear) {
-            grid.clear();
+        canvas::StudioActions actions;
+        canvas::renderStudioUI(state, doc, renderer.uploadedTileCount(), actions);
+
+        if (actions.wantNewDoc) {
+            doc.resetAll();
             renderer.clearAllTileTextures();
+            state.selection.clear();
+            state.showToast("New infinite canvas");
+        }
+        if (actions.wantUndo && doc.undo()) state.showToast("Undo");
+        if (actions.wantRedo && doc.redo()) state.showToast("Redo");
+        if (actions.wantSaveProject) {
+            if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
+                state.showToast(std::string("Saved ") + state.projectPath);
+            }
+        }
+        if (actions.wantLoadProject) {
+            if (canvas::loadProjectICDraw(doc, state.camera, state.projectPath)) {
+                renderer.clearAllTileTextures();
+                state.showToast(std::string("Loaded ") + state.projectPath);
+            }
+        }
+        if (actions.wantExportArtboard && doc.activeArtboardIndex() >= 0) {
+            if (canvas::exportArtboardImage(doc, static_cast<size_t>(doc.activeArtboardIndex()), state.exportPath, actions.exportFormat)) {
+                state.showToast(std::string("Exported ") + state.exportPath);
+            }
+        }
+        if (actions.wantExportAllArtboards) {
+            size_t count = 0;
+            for (size_t i = 0; i < doc.artboards().size(); ++i) {
+                std::string p = "artboard_" + std::to_string(i + 1) + ".png";
+                if (canvas::exportArtboardImage(doc, i, p, actions.exportFormat)) count++;
+            }
+            state.showToast("Exported " + std::to_string(count) + " artboards");
+        }
+        if (actions.wantExportFullCanvas) {
+            if (canvas::exportFullCanvasImage(doc, state.exportPath, actions.exportFormat)) {
+                state.showToast("Exported full canvas");
+            }
+        }
+        if (actions.wantImportImage) {
+            if (canvas::importImageAsLayer(doc, state.importPath, 0, 0)) {
+                state.showToast("Imported image layer");
+            }
+        }
+        if (actions.wantApplyTransform && state.selection.active) {
+            canvas::transformSelection(doc, state.selection, state.transformDX, state.transformDY,
+                                       state.transformScale, state.transformRotDeg * 3.14159265f / 180.0f);
+            state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+            state.transformScale = 1.0f;
+            state.showToast("Applied transform");
+        }
+        if (actions.wantRasterizeActiveText) {
+            canvas::rasterizeTextLayer(doc.activeLayer());
+            doc.markAllCompositeDirty();
         }
 
         ImGui::Render();
@@ -202,19 +398,28 @@ int main(int argc, char** argv) {
         std::string capturePath;
         if (!captureDir.empty()) {
             if (captureFrame == 2) {
-                capturePath = (fs::path(captureDir) / "core_studio.bmp").string();
+                capturePath = (fs::path(captureDir) / "build_studio.bmp").string();
             } else if (captureFrame == 4) {
-                state.zenMode = true;
+                state.guideMode = canvas::GuideOverlayMode::Perspective2Pt;
+                state.symmetry.mode = canvas::SymmetryMode::Radial;
+                state.colorMode = canvas::ColorWheelMode::OKLCH;
             } else if (captureFrame == 6) {
-                capturePath = (fs::path(captureDir) / "core_zen.bmp").string();
-            } else if (captureFrame >= 7) {
+                capturePath = (fs::path(captureDir) / "build_guides_oklch.bmp").string();
+            } else if (captureFrame == 8) {
+                state.zenMode = true;
+                state.guideMode = canvas::GuideOverlayMode::DotGrid;
+                state.symmetry.mode = canvas::SymmetryMode::None;
+            } else if (captureFrame == 10) {
+                capturePath = (fs::path(captureDir) / "build_zen.bmp").string();
+            } else if (captureFrame >= 11) {
                 running = false;
             }
             captureFrame++;
         }
 
+        const canvas::SparseTileGrid& composited = doc.compositeGrid();
         const float bgRGBA[4] = {0.067f, 0.075f, 0.090f, 1.0f};
-        std::vector<canvas::GPULayerView> layers = {{1, &grid, 1.0f, true}};
+        std::vector<canvas::GPULayerView> layers = {{999999ULL, &composited, 1.0f, true}};
         renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath);
     }
 
