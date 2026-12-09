@@ -161,8 +161,13 @@ int main(int argc, char** argv) {
         if (penEraserTipActive) effBrush.eraser = true;
         auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
         if (state.symmetry.mode == canvas::SymmetryMode::None) {
-            if (isFirst) brushEngine.beginStroke(s);
-            brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
+            if (isFirst) {
+                brushEngine.beginStroke(s);
+                brushEngine.stampDab(layer.grid, effBrush, s.x, s.y, s.pressure, s.tiltX, s.tiltY,
+                                     layer.alphaLock, clip, onTouch);
+            } else {
+                brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
+            }
         } else {
             if (isFirst) {
                 lastSymSample = {s.x, s.y};
@@ -328,7 +333,7 @@ int main(int argc, char** argv) {
                 state.cursorCanvasPos = state.camera.screenToCanvas({ev.motion.x, ev.motion.y}, {io.DisplaySize.x, io.DisplaySize.y});
                 if (isPanning) {
                     state.camera.panByScreenDelta({ev.motion.xrel, ev.motion.yrel});
-                } else if (isPainting && !io.WantCaptureMouse) {
+                } else if (isPainting) {
                     canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
                                            state.lastPressure, state.lastTiltX, state.lastTiltY};
                     stampWithSymmetry(s, false);
