@@ -8,9 +8,11 @@
 #include "core/tools_engine.hpp"
 #include "io/project_io.hpp"
 #include <zstd.h>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -480,6 +482,46 @@ int main() {
             CHECK(std::abs(canvasBefore.x - canvasAfterOut.x) < 0.05f &&
                   std::abs(canvasBefore.y - canvasAfterOut.y) < 0.05f,
                   "Scrubby zoom out preserves canvas point under anchor");
+        }
+
+        // Regression: a 2048x2048 image layer must save and reopen quickly (no lossless-WebP stall)
+        {
+            const int32_t w = 2048, h = 2048;
+            std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4u);
+            for (int32_t y = 0; y < h; ++y) {
+                for (int32_t x = 0; x < w; ++x) {
+                    size_t i = (static_cast<size_t>(y) * w + x) * 4u;
+                    pixels[i + 0] = static_cast<uint8_t>(x & 0xFF);
+                    pixels[i + 1] = static_cast<uint8_t>(y & 0xFF);
+                    pixels[i + 2] = static_cast<uint8_t>((x + y) & 0xFF);
+                    pixels[i + 3] = 255;
+                }
+            }
+            auto t0 = std::chrono::steady_clock::now();
+            Document bigDoc;
+            Camera bigCam;
+            CHECK(importImageFromMemoryAsLayer(bigDoc, pixels.data(), w, h, -w / 2, -h / 2, "Big Image"),
+                  "Large image imports as a layer");
+            auto t1 = std::chrono::steady_clock::now();
+            std::string bigPath = (tmpDir / "big_image.icdraw").string();
+            CHECK(saveProjectICDraw(bigDoc, bigCam, bigPath), "Large image project saves");
+            auto t2 = std::chrono::steady_clock::now();
+            Document bigLoaded;
+            Camera bigLoadedCam;
+            CHECK(loadProjectICDraw(bigLoaded, bigLoadedCam, bigPath), "Large image project reopens");
+            auto t3 = std::chrono::steady_clock::now();
+            CHECK(!bigLoaded.layers().empty() && bigLoaded.layers().back()->imageData.isImageLayer &&
+                  bigLoaded.layers().back()->grid.tileCount() > 0,
+                  "Large image layer survives reopen with pixels");
+            auto ms = [](auto a, auto b) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
+            };
+            std::printf("PERF 2048 image: import %lldms save %lldms load %lldms\n",
+                        static_cast<long long>(ms(t0, t1)),
+                        static_cast<long long>(ms(t1, t2)),
+                        static_cast<long long>(ms(t2, t3)));
+            CHECK(ms(t1, t2) < 500, "Large image save stays under 500ms");
+            CHECK(ms(t2, t3) < 1000, "Large image reopen stays under 1s");
         }
 
         fs::remove_all(tmpDir);

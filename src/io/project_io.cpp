@@ -34,7 +34,8 @@ constexpr uint32_t kFormatVersionV2 = 2;
 constexpr uint32_t kFormatVersionV3 = 3;
 constexpr uint32_t kFormatVersionV4 = 4;
 constexpr uint32_t kFormatVersionV5 = 5;
-constexpr uint32_t kFormatVersion = 6; // v6 adds persistent image-layer source data
+constexpr uint32_t kFormatVersionV6 = 6; // v6: WebP image-layer sources + raster blobs
+constexpr uint32_t kFormatVersion = 7;   // v7: fast zstd image sources, no duplicated raster blobs
 
 void writeU32(std::ofstream& out, uint32_t v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -494,6 +495,13 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     };
     std::vector<LayerWebP> layerImages;
     for (const auto& l : doc.layers()) {
+        // Image layers are stored once as their original source below; the raster tiles are
+        // just a resampled cache and are rebuilt on load (keeps saving instant).
+        const auto& img = l->imageData;
+        if (img.isImageLayer && img.srcW > 0 && img.srcH > 0 &&
+            img.srcRGBA.size() == static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
+            continue;
+        }
         int32_t minX = INT32_MAX, minY = INT32_MAX;
         int32_t maxX = INT32_MIN, maxY = INT32_MIN;
         l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
@@ -554,35 +562,28 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
         layerImages.push_back(std::move(lw));
     }
 
-    // v6: keep the original RGBA source of image layers so they stay movable/resizable after reload.
-    struct ImageSourceWebP {
+    // v7: keep the original RGBA source of image layers with fast zstd compression so
+    // save/autosave/close stays instant even for large photos (lossless WebP was far too slow).
+    struct ImageSourceBlob {
         uint64_t layerId = 0;
         uint32_t w = 0;
         uint32_t h = 0;
-        std::vector<uint8_t> webp;
+        std::vector<uint8_t> data;
     };
-    std::vector<ImageSourceWebP> imageSources;
+    std::vector<ImageSourceBlob> imageSources;
     for (const auto& l : doc.layers()) {
         const auto& img = l->imageData;
         if (!img.isImageLayer || img.srcW <= 0 || img.srcH <= 0 ||
             img.srcRGBA.size() != static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
             continue;
         }
-        // WebP caps each side at 16383; larger sources stay raster-only instead of failing the save.
-        if (img.srcW > 16383 || img.srcH > 16383) continue;
-        uint8_t* webpOut = nullptr;
-        size_t webpSz = WebPEncodeLosslessRGBA(img.srcRGBA.data(), img.srcW, img.srcH,
-                                               img.srcW * 4, &webpOut);
-        if (webpSz == 0 || !webpOut) {
-            if (webpOut) WebPFree(webpOut);
-            continue;
-        }
-        ImageSourceWebP is;
+        auto comp = zstdCompress(img.srcRGBA.data(), img.srcRGBA.size(), 1);
+        if (comp.empty()) continue;
+        ImageSourceBlob is;
         is.layerId = l->id;
         is.w = static_cast<uint32_t>(img.srcW);
         is.h = static_cast<uint32_t>(img.srcH);
-        is.webp.assign(webpOut, webpOut + webpSz);
-        WebPFree(webpOut);
+        is.data = std::move(comp);
         imageSources.push_back(std::move(is));
     }
 
@@ -613,9 +614,9 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
         writeU64(out, is.layerId);
         writeU32(out, is.w);
         writeU32(out, is.h);
-        writeU32(out, static_cast<uint32_t>(is.webp.size()));
-        out.write(reinterpret_cast<const char*>(is.webp.data()),
-                  static_cast<std::streamsize>(is.webp.size()));
+        writeU32(out, static_cast<uint32_t>(is.data.size()));
+        out.write(reinterpret_cast<const char*>(is.data.data()),
+                  static_cast<std::streamsize>(is.data.size()));
     }
     return static_cast<bool>(out);
 }
@@ -630,8 +631,9 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
     uint32_t version = 0, rawManifestSz = 0, compManifestSz = 0;
     if (!readU32(in, version) ||
         (version != kFormatVersionV1 && version != kFormatVersionV2 &&
-         version != kFormatVersionV3 && version != kFormatVersion &&
-         version != kFormatVersionV4 && version != kFormatVersionV5)) {
+         version != kFormatVersionV3 && version != kFormatVersionV4 &&
+         version != kFormatVersionV5 && version != kFormatVersionV6 &&
+         version != kFormatVersion)) {
         return false;
     }
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
@@ -849,7 +851,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                 WebPFree(decoded);
             }
         }
-    } else if (version == kFormatVersion || version == kFormatVersionV3) {
+    } else if (version == kFormatVersion || version == kFormatVersionV6 ||
+               version == kFormatVersionV3) {
         uint32_t layerImgCount = 0;
         if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
         for (uint32_t i = 0; i < layerImgCount; ++i) {
@@ -890,8 +893,52 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
             WebPFree(decoded);
         }
 
-        // v6: restore original image-layer RGBA sources so the layer stays movable/resizable.
+        // v7: fast zstd image sources; raster tiles are rebuilt from them on open.
         if (version == kFormatVersion) {
+            uint32_t imageSourceCount = 0;
+            if (!readU32(in, imageSourceCount) || imageSourceCount > 4096u) return false;
+            for (uint32_t i = 0; i < imageSourceCount; ++i) {
+                uint64_t layerId = 0;
+                uint32_t w = 0, h = 0, compSz = 0;
+                if (!readU64(in, layerId) || !readU32(in, w) || !readU32(in, h) || !readU32(in, compSz)) {
+                    return false;
+                }
+                if (w == 0 || h == 0 || w > 32768u || h > 32768u || compSz == 0 || compSz > 512u * 1024u * 1024u) {
+                    return false;
+                }
+                std::vector<uint8_t> comp(compSz);
+                if (!in.read(reinterpret_cast<char*>(comp.data()), compSz)) return false;
+                auto it = idMap.find(layerId);
+                if (it == idMap.end()) continue;
+                Layer* layer = it->second;
+                if (!layer->imageData.isImageLayer) continue;
+
+                const size_t expected = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+                auto raw = zstdDecompress(comp.data(), compSz, expected);
+                if (raw.size() != expected) {
+                    layer->imageData = ImageLayerData{};
+                    continue;
+                }
+                layer->imageData.srcW = static_cast<int32_t>(w);
+                layer->imageData.srcH = static_cast<int32_t>(h);
+                layer->imageData.srcRGBA = std::move(raw);
+                if (layer->imageData.width <= 0.0f || layer->imageData.height <= 0.0f) {
+                    layer->imageData.width = static_cast<float>(w);
+                    layer->imageData.height = static_cast<float>(h);
+                }
+            }
+
+            for (auto& l : stagedDoc.layers()) {
+                if (!l->imageData.isImageLayer) continue;
+                if (l->imageData.srcW <= 0 || l->imageData.srcH <= 0 ||
+                    l->imageData.srcRGBA.size() != static_cast<size_t>(l->imageData.srcW) * static_cast<size_t>(l->imageData.srcH) * 4u) {
+                    l->imageData = ImageLayerData{};
+                    continue;
+                }
+                rasterizeImageLayer(*l, false);
+            }
+        } else if (version == kFormatVersionV6) {
+            // v6: original sources were stored as lossless WebP alongside the raster blob.
             uint32_t imageSourceCount = 0;
             if (!readU32(in, imageSourceCount) || imageSourceCount > 4096u) return false;
             for (uint32_t i = 0; i < imageSourceCount; ++i) {
@@ -1353,65 +1400,135 @@ void rasterizeImageLayer(Layer& layer, bool fastPreview) {
     const float sxScale = static_cast<float>(img.srcW) / static_cast<float>(dstW);
     const float syScale = static_cast<float>(img.srcH) / static_cast<float>(dstH);
     const bool useNearest = fastPreview && (static_cast<int64_t>(dstW) * dstH > 600000);
+    const bool exactCopy = (dstW == img.srcW && dstH == img.srcH);
 
-    if (useNearest) {
-        for (int32_t py = 0; py < dstH; ++py) {
-            const int32_t sy = std::clamp(static_cast<int32_t>((static_cast<float>(py) + 0.5f) * syScale), 0, img.srcH - 1);
-            const size_t rowBase = static_cast<size_t>(sy) * static_cast<size_t>(img.srcW);
-            for (int32_t px = 0; px < dstW; ++px) {
-                const int32_t sx = std::clamp(static_cast<int32_t>((static_cast<float>(px) + 0.5f) * sxScale), 0, img.srcW - 1);
-                const size_t i = (rowBase + static_cast<size_t>(sx)) * 4u;
-                const uint8_t a8 = img.srcRGBA[i + 3];
-                if (a8 == 0) continue;
-                layer.grid.setPixel(dstX + px, dstY + py,
-                                    RGBA16F::fromSRGB(img.srcRGBA[i + 0] / 255.0f,
-                                                      img.srcRGBA[i + 1] / 255.0f,
-                                                      img.srcRGBA[i + 2] / 255.0f,
-                                                      a8 / 255.0f));
-            }
-        }
-        return;
+    // Precompute horizontal sampling so the inner loop is a straight memory walk per tile.
+    std::vector<int32_t> nearestX(static_cast<size_t>(dstW));
+    std::vector<int32_t> sampleX0(static_cast<size_t>(dstW));
+    std::vector<int32_t> sampleX1(static_cast<size_t>(dstW));
+    std::vector<float> sampleTX(static_cast<size_t>(dstW));
+    for (int32_t px = 0; px < dstW; ++px) {
+        const size_t i = static_cast<size_t>(px);
+        const float fx = std::clamp((static_cast<float>(px) + 0.5f) * sxScale - 0.5f,
+                                    0.0f, static_cast<float>(img.srcW - 1));
+        const int32_t x0 = static_cast<int32_t>(std::floor(fx));
+        sampleX0[i] = x0;
+        sampleX1[i] = std::min(img.srcW - 1, x0 + 1);
+        sampleTX[i] = fx - static_cast<float>(x0);
+        nearestX[i] = std::clamp(static_cast<int32_t>((static_cast<float>(px) + 0.5f) * sxScale),
+                                 0, img.srcW - 1);
     }
 
-    for (int32_t py = 0; py < dstH; ++py) {
-        const float fy = std::clamp((static_cast<float>(py) + 0.5f) * syScale - 0.5f,
-                                    0.0f, static_cast<float>(img.srcH - 1));
-        const int32_t y0 = static_cast<int32_t>(std::floor(fy));
-        const int32_t y1 = std::min(img.srcH - 1, y0 + 1);
-        const float ty = fy - static_cast<float>(y0);
+    const int32_t firstTx = static_cast<int32_t>(std::floor(static_cast<double>(dstX) / kTileSize));
+    const int32_t firstTy = static_cast<int32_t>(std::floor(static_cast<double>(dstY) / kTileSize));
+    const int32_t lastTx = static_cast<int32_t>(std::floor(static_cast<double>(dstX + dstW - 1) / kTileSize));
+    const int32_t lastTy = static_cast<int32_t>(std::floor(static_cast<double>(dstY + dstH - 1) / kTileSize));
 
-        for (int32_t px = 0; px < dstW; ++px) {
-            const float fx = std::clamp((static_cast<float>(px) + 0.5f) * sxScale - 0.5f,
-                                        0.0f, static_cast<float>(img.srcW - 1));
-            const int32_t x0 = static_cast<int32_t>(std::floor(fx));
-            const int32_t x1 = std::min(img.srcW - 1, x0 + 1);
-            const float tx = fx - static_cast<float>(x0);
+    for (int32_t ty = firstTy; ty <= lastTy; ++ty) {
+        for (int32_t tx = firstTx; tx <= lastTx; ++tx) {
+            auto tile = std::make_unique<Tile>();
+            const int32_t baseX = tx * kTileSize;
+            const int32_t baseY = ty * kTileSize;
 
-            auto samplePx = [&](int32_t sx, int32_t sy, float& r, float& g, float& b, float& a) {
-                const size_t i = (static_cast<size_t>(sy) * static_cast<size_t>(img.srcW) + static_cast<size_t>(sx)) * 4u;
-                a = static_cast<float>(img.srcRGBA[i + 3]) / 255.0f;
-                r = (static_cast<float>(img.srcRGBA[i + 0]) / 255.0f) * a;
-                g = (static_cast<float>(img.srcRGBA[i + 1]) / 255.0f) * a;
-                b = (static_cast<float>(img.srcRGBA[i + 2]) / 255.0f) * a;
-            };
+            for (int32_t ly = 0; ly < kTileSize; ++ly) {
+                const int32_t gy = baseY + ly;
+                const int32_t py = gy - dstY;
+                if (py < 0 || py >= dstH) continue;
+                const size_t rowBase = static_cast<size_t>(ly) * kTileSize;
 
-            float r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11, a11;
-            samplePx(x0, y0, r00, g00, b00, a00);
-            samplePx(x1, y0, r10, g10, b10, a10);
-            samplePx(x0, y1, r01, g01, b01, a01);
-            samplePx(x1, y1, r11, g11, b11, a11);
+                if (exactCopy) {
+                    const size_t srcRow = static_cast<size_t>(py) * static_cast<size_t>(img.srcW);
+                    for (int32_t lx = 0; lx < kTileSize; ++lx) {
+                        const int32_t px = baseX + lx - dstX;
+                        if (px < 0 || px >= dstW) continue;
+                        const size_t i = (srcRow + static_cast<size_t>(px)) * 4u;
+                        const uint8_t a8 = img.srcRGBA[i + 3];
+                        if (a8 == 0) continue;
+                        tile->pixels[rowBase + static_cast<size_t>(lx)] =
+                            RGBA16F::fromSRGB(img.srcRGBA[i + 0] / 255.0f,
+                                              img.srcRGBA[i + 1] / 255.0f,
+                                              img.srcRGBA[i + 2] / 255.0f,
+                                              a8 / 255.0f);
+                    }
+                    continue;
+                }
 
-            const float w00 = (1.0f - tx) * (1.0f - ty);
-            const float w10 = tx * (1.0f - ty);
-            const float w01 = (1.0f - tx) * ty;
-            const float w11 = tx * ty;
+                if (useNearest) {
+                    const int32_t sy = std::clamp(static_cast<int32_t>((static_cast<float>(py) + 0.5f) * syScale),
+                                                  0, img.srcH - 1);
+                    const size_t srcRow = static_cast<size_t>(sy) * static_cast<size_t>(img.srcW);
+                    for (int32_t lx = 0; lx < kTileSize; ++lx) {
+                        const int32_t px = baseX + lx - dstX;
+                        if (px < 0 || px >= dstW) continue;
+                        const size_t i = (srcRow + static_cast<size_t>(nearestX[static_cast<size_t>(px)])) * 4u;
+                        const uint8_t a8 = img.srcRGBA[i + 3];
+                        if (a8 == 0) continue;
+                        tile->pixels[rowBase + static_cast<size_t>(lx)] =
+                            RGBA16F::fromSRGB(img.srcRGBA[i + 0] / 255.0f,
+                                              img.srcRGBA[i + 1] / 255.0f,
+                                              img.srcRGBA[i + 2] / 255.0f,
+                                              a8 / 255.0f);
+                    }
+                    continue;
+                }
 
-            const float a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-            if (a <= 0.002f) continue;
-            const float r = std::clamp((r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) / a, 0.0f, 1.0f);
-            const float g = std::clamp((g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) / a, 0.0f, 1.0f);
-            const float b = std::clamp((b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) / a, 0.0f, 1.0f);
-            layer.grid.setPixel(dstX + px, dstY + py, RGBA16F::fromSRGB(r, g, b, a));
+                const float fy = std::clamp((static_cast<float>(py) + 0.5f) * syScale - 0.5f,
+                                            0.0f, static_cast<float>(img.srcH - 1));
+                const int32_t y0 = static_cast<int32_t>(std::floor(fy));
+                const int32_t y1 = std::min(img.srcH - 1, y0 + 1);
+                const float tyW = fy - static_cast<float>(y0);
+                const size_t row0 = static_cast<size_t>(y0) * static_cast<size_t>(img.srcW);
+                const size_t row1 = static_cast<size_t>(y1) * static_cast<size_t>(img.srcW);
+                const float w0y = 1.0f - tyW;
+                const float w1y = tyW;
+
+                for (int32_t lx = 0; lx < kTileSize; ++lx) {
+                    const int32_t px = baseX + lx - dstX;
+                    if (px < 0 || px >= dstW) continue;
+                    const size_t xi = static_cast<size_t>(px);
+                    const int32_t x0 = sampleX0[xi];
+                    const int32_t x1 = sampleX1[xi];
+                    const float txW = sampleTX[xi];
+
+                    const size_t i00 = (row0 + static_cast<size_t>(x0)) * 4u;
+                    const size_t i10 = (row0 + static_cast<size_t>(x1)) * 4u;
+                    const size_t i01 = (row1 + static_cast<size_t>(x0)) * 4u;
+                    const size_t i11 = (row1 + static_cast<size_t>(x1)) * 4u;
+
+                    const float a00 = static_cast<float>(img.srcRGBA[i00 + 3]) / 255.0f;
+                    const float a10 = static_cast<float>(img.srcRGBA[i10 + 3]) / 255.0f;
+                    const float a01 = static_cast<float>(img.srcRGBA[i01 + 3]) / 255.0f;
+                    const float a11 = static_cast<float>(img.srcRGBA[i11 + 3]) / 255.0f;
+
+                    const float w00 = (1.0f - txW) * w0y;
+                    const float w10 = txW * w0y;
+                    const float w01 = (1.0f - txW) * w1y;
+                    const float w11 = txW * w1y;
+
+                    const float a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                    if (a <= 0.002f) continue;
+
+                    const float r = (static_cast<float>(img.srcRGBA[i00 + 0]) / 255.0f * a00 * w00 +
+                                     static_cast<float>(img.srcRGBA[i10 + 0]) / 255.0f * a10 * w10 +
+                                     static_cast<float>(img.srcRGBA[i01 + 0]) / 255.0f * a01 * w01 +
+                                     static_cast<float>(img.srcRGBA[i11 + 0]) / 255.0f * a11 * w11) / a;
+                    const float g = (static_cast<float>(img.srcRGBA[i00 + 1]) / 255.0f * a00 * w00 +
+                                     static_cast<float>(img.srcRGBA[i10 + 1]) / 255.0f * a10 * w10 +
+                                     static_cast<float>(img.srcRGBA[i01 + 1]) / 255.0f * a01 * w01 +
+                                     static_cast<float>(img.srcRGBA[i11 + 1]) / 255.0f * a11 * w11) / a;
+                    const float b = (static_cast<float>(img.srcRGBA[i00 + 2]) / 255.0f * a00 * w00 +
+                                     static_cast<float>(img.srcRGBA[i10 + 2]) / 255.0f * a10 * w10 +
+                                     static_cast<float>(img.srcRGBA[i01 + 2]) / 255.0f * a01 * w01 +
+                                     static_cast<float>(img.srcRGBA[i11 + 2]) / 255.0f * a11 * w11) / a;
+
+                    tile->pixels[rowBase + static_cast<size_t>(lx)] =
+                        RGBA16F::fromSRGB(std::clamp(r, 0.0f, 1.0f),
+                                          std::clamp(g, 0.0f, 1.0f),
+                                          std::clamp(b, 0.0f, 1.0f), a);
+                }
+            }
+
+            layer.grid.setTile({tx, ty}, std::move(tile));
         }
     }
 }
