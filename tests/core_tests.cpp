@@ -317,6 +317,27 @@ int main() {
               sutBrushes[0].settings.customTip->height == th,
               "CSP SUT embedded brush tip imports with correct size");
 
+        // Real .sut files store the tip inside a TAR blob; verify the TAR PNG extractor.
+        {
+            std::vector<uint8_t> tar(512, 0);
+            const char* memberName = "thumbnail/thumbnail.png";
+            std::memcpy(tar.data(), memberName, std::strlen(memberName));
+            const char* sizeOctal = "00000000000";
+            std::memcpy(tar.data() + 124, sizeOctal, 11);
+            const int sz = static_cast<int>(pngBytes.size());
+            char octal[12];
+            std::snprintf(octal, sizeof(octal), "%011o", sz);
+            std::memcpy(tar.data() + 124, octal, 11);
+            tar[156] = '0';
+            tar.insert(tar.end(), pngBytes.begin(), pngBytes.end());
+            while (tar.size() % 512 != 0) tar.push_back(0);
+            tar.insert(tar.end(), 1024, 0);
+            std::vector<uint8_t> extracted;
+            CHECK(canvas::features::brush_import_detail::tarLargestPng(tar, extracted) &&
+                  extracted == pngBytes,
+                  "SUT TAR thumbnail extraction returns the embedded PNG");
+        }
+
         // Imported tip actually paints through the brush engine.
         Document brushDoc;
         BrushEngine brushEngine;

@@ -9,6 +9,12 @@
 #include <string>
 #include <vector>
 #include <stb_image.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace canvas::features {
 
@@ -319,8 +325,175 @@ inline bool isPngAt(const std::vector<uint8_t>& data, size_t i) {
     return i + 8 <= data.size() && std::memcmp(data.data() + i, sig, 8) == 0;
 }
 
+inline size_t pngEnd(const std::vector<uint8_t>& data, size_t start) {
+    size_t pos = start + 8;
+    while (pos + 12 <= data.size()) {
+        const uint32_t len = (static_cast<uint32_t>(data[pos]) << 24) |
+                             (static_cast<uint32_t>(data[pos + 1]) << 16) |
+                             (static_cast<uint32_t>(data[pos + 2]) << 8) |
+                             static_cast<uint32_t>(data[pos + 3]);
+        const size_t chunkEnd = pos + 12 + static_cast<size_t>(len);
+        if (chunkEnd > data.size() || chunkEnd <= pos) return 0;
+        if (data[pos + 4] == 'I' && data[pos + 5] == 'E' &&
+            data[pos + 6] == 'N' && data[pos + 7] == 'D') {
+            return chunkEnd;
+        }
+        pos = chunkEnd;
+    }
+    return 0;
+}
+
+inline bool tarLargestPng(const std::vector<uint8_t>& blob, std::vector<uint8_t>& outPng) {
+    size_t bestSize = 0;
+    size_t pos = 0;
+    while (pos + 512 <= blob.size()) {
+        if (blob[pos] == 0) break;
+        std::string name;
+        for (size_t i = pos; i < pos + 100 && blob[i] != 0; ++i) name.push_back(static_cast<char>(blob[i]));
+        if (name.empty()) break;
+        size_t fileSize = 0;
+        bool sizeOk = false;
+        for (size_t i = pos + 124; i < pos + 136 && i < blob.size(); ++i) {
+            const uint8_t c = blob[i];
+            if (c == 0 || c == ' ') continue;
+            if (c < '0' || c > '7') break;
+            fileSize = fileSize * 8 + static_cast<size_t>(c - '0');
+            sizeOk = true;
+        }
+        if (!sizeOk) break;
+        const size_t dataStart = pos + 512;
+        if (dataStart + fileSize > blob.size()) break;
+        std::string lowerName = name;
+        std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(), ::tolower);
+        if (lowerName.size() >= 4 && lowerName.substr(lowerName.size() - 4) == ".png" &&
+            isPngAt(blob, dataStart)) {
+            const size_t end = pngEnd(blob, dataStart);
+            if (end > dataStart && end - dataStart > bestSize) {
+                bestSize = end - dataStart;
+                outPng.assign(blob.begin() + static_cast<ptrdiff_t>(dataStart),
+                              blob.begin() + static_cast<ptrdiff_t>(end));
+            }
+        }
+        pos = dataStart + ((fileSize + 511) / 512) * 512;
+    }
+    return bestSize > 0;
+}
+
+#ifdef _WIN32
+inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
+    std::vector<ImportedBrush> result;
+    HMODULE lib = LoadLibraryA("winsqlite3.dll");
+    if (!lib) lib = LoadLibraryA("sqlite3.dll");
+    if (!lib) return result;
+
+    using OpenFn = int(*)(const char*, void**, int, const char*);
+    using PrepareFn = int(*)(void*, const char*, int, void**, const char**);
+    using StepFn = int(*)(void*);
+    using ColumnBlobFn = const void*(*)(void*, int);
+    using ColumnBytesFn = int(*)(void*, int);
+    using ColumnDoubleFn = double(*)(void*, int);
+    using ColumnTextFn = const unsigned char*(*)(void*, int);
+    using FinalizeFn = int(*)(void*);
+    using CloseFn = int(*)(void*);
+
+    auto openFn = reinterpret_cast<OpenFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_open_v2")));
+    auto prepareFn = reinterpret_cast<PrepareFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_prepare_v2")));
+    auto stepFn = reinterpret_cast<StepFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_step")));
+    auto blobFn = reinterpret_cast<ColumnBlobFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_column_blob")));
+    auto bytesFn = reinterpret_cast<ColumnBytesFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_column_bytes")));
+    auto doubleFn = reinterpret_cast<ColumnDoubleFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_column_double")));
+    auto textFn = reinterpret_cast<ColumnTextFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_column_text")));
+    auto finalizeFn = reinterpret_cast<FinalizeFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_finalize")));
+    auto closeFn = reinterpret_cast<CloseFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_close")));
+    if (!openFn || !prepareFn || !stepFn || !blobFn || !bytesFn || !doubleFn || !textFn ||
+        !finalizeFn || !closeFn) {
+        FreeLibrary(lib);
+        return result;
+    }
+
+    void* db = nullptr;
+    if (openFn(path.c_str(), &db, 0x00000001, nullptr) != 0 || !db) {
+        FreeLibrary(lib);
+        return result;
+    }
+
+    std::string brushName;
+    void* nodeStmt = nullptr;
+    if (prepareFn(db, "SELECT NodeName FROM Node LIMIT 1;", -1, &nodeStmt, nullptr) == 0 && nodeStmt) {
+        if (stepFn(nodeStmt) == 100) {
+            const unsigned char* txt = textFn(nodeStmt, 0);
+            if (txt) brushName = reinterpret_cast<const char*>(txt);
+        }
+        finalizeFn(nodeStmt);
+    }
+    if (brushName.empty()) {
+        brushName = path;
+        const size_t slash = brushName.find_last_of("/\\");
+        if (slash != std::string::npos) brushName = brushName.substr(slash + 1);
+        const size_t dot = brushName.find_last_of('.');
+        if (dot != std::string::npos) brushName = brushName.substr(0, dot);
+    }
+    if (brushName.empty()) brushName = "Clip Studio Brush";
+
+    double brushSize = 0.0, interval = 0.0, opacity = 1.0, flow = 1.0, hardness = 1.0;
+    void* varStmt = nullptr;
+    if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness "
+                       "FROM Variant WHERE BrushSize IS NOT NULL LIMIT 1;",
+                  -1, &varStmt, nullptr) == 0 && varStmt) {
+        if (stepFn(varStmt) == 100) {
+            brushSize = doubleFn(varStmt, 0);
+            interval = doubleFn(varStmt, 1);
+            opacity = doubleFn(varStmt, 2) / 100.0;
+            flow = doubleFn(varStmt, 3) / 100.0;
+            hardness = doubleFn(varStmt, 4) / 100.0;
+        }
+        finalizeFn(varStmt);
+    }
+
+    void* fileStmt = nullptr;
+    if (prepareFn(db, "SELECT FileData FROM MaterialFile;", -1, &fileStmt, nullptr) == 0 && fileStmt) {
+        int brushIndex = 0;
+        while (stepFn(fileStmt) == 100) {
+            const void* blob = blobFn(fileStmt, 0);
+            const int blobBytes = bytesFn(fileStmt, 0);
+            if (!blob || blobBytes <= 0) continue;
+            std::vector<uint8_t> tarBytes(static_cast<size_t>(blobBytes));
+            std::memcpy(tarBytes.data(), blob, static_cast<size_t>(blobBytes));
+            std::vector<uint8_t> pngBytes;
+            if (!tarLargestPng(tarBytes, pngBytes)) {
+                continue;
+            }
+            auto tip = decodePngTip(pngBytes.data(), pngBytes.size());
+            if (!tip) {
+                continue;
+            }
+            ImportedBrush brush;
+            brush.name = brushName;
+            if (brushIndex > 0) brush.name += " " + std::to_string(brushIndex + 1);
+            brush.settings = importedTipSettings(tip);
+            if (brushSize > 0.0) brush.settings.size = std::clamp(static_cast<float>(brushSize), 4.0f, 400.0f);
+            if (interval > 0.0) brush.settings.spacing = std::clamp(static_cast<float>(interval / 100.0), 0.02f, 1.0f);
+            brush.settings.opacity = std::clamp(static_cast<float>(opacity), 0.05f, 1.0f);
+            brush.settings.flow = std::clamp(static_cast<float>(flow), 0.05f, 1.0f);
+            brush.settings.hardness = std::clamp(static_cast<float>(hardness), 0.0f, 1.0f);
+            result.push_back(std::move(brush));
+            ++brushIndex;
+        }
+        finalizeFn(fileStmt);
+    }
+
+    closeFn(db);
+    FreeLibrary(lib);
+    return result;
+}
+#endif
+
 inline std::vector<ImportedBrush> importSut(const std::string& path,
                                             const std::vector<uint8_t>& data) {
+#ifdef _WIN32
+    auto native = importSutWindows(path);
+    if (!native.empty()) return native;
+#endif
     std::vector<ImportedBrush> result;
     std::string baseName = path;
     const size_t slash = baseName.find_last_of("/\\");
@@ -331,17 +504,10 @@ inline std::vector<ImportedBrush> importSut(const std::string& path,
 
     std::shared_ptr<BrushTipBitmap> bestTip;
     size_t bestPixels = 0;
-    int tipIndex = 0;
     for (size_t i = 0; i + 8 < data.size(); ++i) {
         if (!isPngAt(data, i)) continue;
-        size_t end = i + 8;
-        while (end + 8 <= data.size() &&
-               !(data[end] == 'I' && data[end + 1] == 'E' && data[end + 2] == 'N' &&
-                 data[end + 3] == 'D')) {
-            ++end;
-        }
-        if (end + 8 > data.size()) break;
-        end += 8;
+        const size_t end = pngEnd(data, i);
+        if (end == 0) continue;
         auto tip = decodePngTip(data.data() + i, end - i);
         if (tip) {
             const size_t pixels = static_cast<size_t>(tip->width) * static_cast<size_t>(tip->height);
@@ -349,9 +515,7 @@ inline std::vector<ImportedBrush> importSut(const std::string& path,
                 bestPixels = pixels;
                 bestTip = tip;
             }
-            if (pixels > 4096) ++tipIndex;
         }
-        i = end;
     }
 
     if (bestTip) {

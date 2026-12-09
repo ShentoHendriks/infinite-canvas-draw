@@ -776,6 +776,9 @@ void renderStudioUI(StudioState& state,
                     actions.wantSaveAsDialog = true;
                 }
                 ImGui::Separator();
+                if (ImGui::MenuItem("Import Brushes...")) {
+                    actions.wantImportBrushes = true;
+                }
                 if (ImGui::MenuItem("Export...", "Ctrl+Shift+E")) {
                     state.showExportModal = true;
                 }
