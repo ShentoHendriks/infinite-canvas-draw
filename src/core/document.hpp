@@ -161,6 +161,11 @@ struct TileDelta {
     std::unique_ptr<Tile> after;  // nullptr if tile did not exist after
 };
 
+struct LayerTileDeltas {
+    uint64_t layerId = 0;
+    std::vector<TileDelta> deltas;
+};
+
 // Undo operations that are not simple tile edits (selection transforms, layer/frame lifetime).
 struct ImageTransformOp {
     uint64_t layerId = 0;
@@ -205,6 +210,7 @@ struct UndoTransaction {
     uint64_t layerId = 0;
     std::string label;
     std::vector<TileDelta> deltas;
+    std::vector<LayerTileDeltas> layerGroups; // multi-layer pixel edits (selection transforms)
     UndoOp op;
 };
 
@@ -572,6 +578,61 @@ public:
         }
     }
 
+    // Multi-layer pixel edits (e.g. transforming a selection across every visible layer) are
+    // recorded as one undo step with one tile-delta group per layer.
+    void beginMultiLayerTransaction(const std::string& label) {
+        if (inTransaction_) commitTransaction();
+        if (inMultiTransaction_) commitMultiLayerTransaction();
+        inMultiTransaction_ = true;
+        pendingMultiLabel_ = label;
+        pendingMultiTiles_.clear();
+    }
+
+    void snapshotTileBeforeEditOnLayer(uint64_t layerId, const TileKey& key) {
+        dirtyCompositeTiles_.insert(key);
+        if (inTransaction_) {
+            // Single-layer transaction keeps using its bound layer.
+            if (layerId != pendingLayerId_) return;
+            if (pendingBeforeTiles_.find(key) != pendingBeforeTiles_.end()) return;
+            Layer* layer = findLayerById(pendingLayerId_);
+            if (!layer) return;
+            pendingBeforeTiles_.emplace(key, layer->grid.cloneTileAny(key));
+            return;
+        }
+        if (!inMultiTransaction_) return;
+        auto& tiles = pendingMultiTiles_[layerId];
+        if (tiles.find(key) != tiles.end()) return;
+        Layer* layer = findLayerById(layerId);
+        if (!layer) return;
+        tiles.emplace(key, layer->grid.cloneTileAny(key));
+    }
+
+    void commitMultiLayerTransaction() {
+        if (!inMultiTransaction_) return;
+        inMultiTransaction_ = false;
+        UndoTransaction tx;
+        tx.label = pendingMultiLabel_;
+        for (auto& [layerId, tiles] : pendingMultiTiles_) {
+            Layer* layer = findLayerById(layerId);
+            if (!layer) continue;
+            LayerTileDeltas group;
+            group.layerId = layerId;
+            for (auto& [tk, beforeTile] : tiles) {
+                TileDelta d;
+                d.key = tk;
+                d.before = std::move(beforeTile);
+                d.after = layer->grid.cloneTileAny(tk);
+                group.deltas.push_back(std::move(d));
+                dirtyCompositeTiles_.insert(tk);
+            }
+            if (!group.deltas.empty()) tx.layerGroups.push_back(std::move(group));
+        }
+        pendingMultiTiles_.clear();
+        if (!tx.layerGroups.empty()) {
+            pushUndo(std::move(tx));
+        }
+    }
+
     bool canUndo() const noexcept { return !undoStack_.empty(); }
     bool canRedo() const noexcept { return !redoStack_.empty(); }
     size_t undoDepth() const noexcept { return undoStack_.size(); }
@@ -583,6 +644,7 @@ public:
 
     bool undo() {
         if (inTransaction_) commitTransaction();
+        if (inMultiTransaction_) commitMultiLayerTransaction();
         if (undoStack_.empty()) return false;
         UndoTransaction tx = std::move(undoStack_.back());
         undoStack_.pop_back();
@@ -595,6 +657,7 @@ public:
 
     bool redo() {
         if (inTransaction_) commitTransaction();
+        if (inMultiTransaction_) commitMultiLayerTransaction();
         if (redoStack_.empty()) return false;
         UndoTransaction tx = std::move(redoStack_.back());
         redoStack_.pop_back();
@@ -609,7 +672,9 @@ public:
         undoStack_.clear();
         redoStack_.clear();
         pendingBeforeTiles_.clear();
+        pendingMultiTiles_.clear();
         inTransaction_ = false;
+        inMultiTransaction_ = false;
     }
 
     // --- Compositor (Linear RGBA16F across all visible layers with blend modes) ---
@@ -808,6 +873,22 @@ private:
 
     void applyUndoRedo(UndoTransaction& tx, bool isUndo) {
         if (std::holds_alternative<std::monostate>(tx.op)) {
+            if (!tx.layerGroups.empty()) {
+                for (const auto& group : tx.layerGroups) {
+                    Layer* groupLayer = findLayerById(group.layerId);
+                    if (!groupLayer) continue;
+                    for (const auto& d : group.deltas) {
+                        const std::unique_ptr<Tile>& snap = isUndo ? d.before : d.after;
+                        if (snap) {
+                            groupLayer->grid.setTile(d.key, std::make_unique<Tile>(snap->clone()));
+                        } else {
+                            groupLayer->grid.removeTile(d.key);
+                        }
+                        dirtyCompositeTiles_.insert(d.key);
+                    }
+                }
+                return;
+            }
             Layer* layer = findLayerById(tx.layerId);
             if (!layer) return;
             for (const auto& d : tx.deltas) {
@@ -962,6 +1043,10 @@ private:
     uint64_t pendingLayerId_ = 0;
     std::string pendingLabel_;
     std::unordered_map<TileKey, std::unique_ptr<Tile>, TileKeyHash> pendingBeforeTiles_;
+    bool inMultiTransaction_ = false;
+    std::string pendingMultiLabel_;
+    std::unordered_map<uint64_t,
+        std::unordered_map<TileKey, std::unique_ptr<Tile>, TileKeyHash>> pendingMultiTiles_;
     std::deque<UndoTransaction> undoStack_;
     std::deque<UndoTransaction> redoStack_;
 

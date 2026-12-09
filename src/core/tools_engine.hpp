@@ -74,8 +74,8 @@ struct SelectionMask {
         y = std::min(y0, y1);
         w = std::max(1, std::abs(x1 - x0));
         h = std::max(1, std::abs(y1 - y0));
-        w = std::min(w, 4096);
-        h = std::min(h, 4096);
+        w = std::min(w, 8192);
+        h = std::min(h, 8192);
         mask.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 255u);
         lassoPoints.clear();
         active = true;
@@ -92,8 +92,8 @@ struct SelectionMask {
         }
         x = static_cast<int32_t>(std::floor(minX));
         y = static_cast<int32_t>(std::floor(minY));
-        w = std::clamp(static_cast<int32_t>(std::ceil(maxX - minX)) + 1, 1, 4096);
-        h = std::clamp(static_cast<int32_t>(std::ceil(maxY - minY)) + 1, 1, 4096);
+        w = std::clamp(static_cast<int32_t>(std::ceil(maxX - minX)) + 1, 1, 8192);
+        h = std::clamp(static_cast<int32_t>(std::ceil(maxY - minY)) + 1, 1, 8192);
         mask.assign(static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
 
         // Scanline even-odd polygon fill
@@ -130,30 +130,35 @@ struct SelectionMask {
     }
 };
 
-// Move / Scale / Rotate selected pixels on the active layer (inside an undo transaction)
-inline void transformSelection(Document& doc,
-                               const SelectionMask& sel,
-                               float translateX, float translateY,
-                               float scale, float angleRad) {
-    if (!sel.active || sel.w <= 0 || sel.h <= 0) return;
-    Layer& layer = doc.activeLayer();
-    doc.beginTransaction("Transform Selection");
+// Move / Scale / Rotate selected pixels on one layer. Callers own the undo transaction.
+// Returns true when the layer actually contained selected pixels.
+inline bool transformSelectionOnLayer(Document& doc,
+                                      Layer& layer,
+                                      const SelectionMask& sel,
+                                      float translateX, float translateY,
+                                      float scale, float angleRad) {
+    if (!sel.active || sel.w <= 0 || sel.h <= 0) return false;
 
     // Extract source pixels and clear original selection
     std::vector<RGBA16F> src(static_cast<size_t>(sel.w) * static_cast<size_t>(sel.h), RGBA16F{});
+    bool anySelected = false;
     for (int32_t row = 0; row < sel.h; ++row) {
         for (int32_t col = 0; col < sel.w; ++col) {
             size_t idx = static_cast<size_t>(row) * static_cast<size_t>(sel.w) + static_cast<size_t>(col);
             if (sel.mask[idx] == 0) continue;
             int32_t wx = sel.x + col;
             int32_t wy = sel.y + row;
-            src[idx] = layer.grid.getPixel(wx, wy);
+            const RGBA16F px = layer.grid.getPixel(wx, wy);
+            if (px.a == 0) continue;
+            src[idx] = px;
+            anySelected = true;
             TileKey tk; int32_t lx, ly;
             worldToTileLocal(wx, wy, tk, lx, ly);
-            doc.snapshotTileBeforeEdit(tk);
+            doc.snapshotTileBeforeEditOnLayer(layer.id, tk);
             layer.grid.setPixel(wx, wy, RGBA16F{});
         }
     }
+    if (!anySelected) return false;
 
     float cx = static_cast<float>(sel.x) + static_cast<float>(sel.w) * 0.5f;
     float cy = static_cast<float>(sel.y) + static_cast<float>(sel.h) * 0.5f;
@@ -208,14 +213,64 @@ inline void transformSelection(Document& doc,
 
             TileKey tk; int32_t lx, ly;
             worldToTileLocal(wx, wy, tk, lx, ly);
-            doc.snapshotTileBeforeEdit(tk);
+            doc.snapshotTileBeforeEditOnLayer(layer.id, tk);
             float dr, dg, db, da;
             layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);
             compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, 1.0f, BlendMode::Normal);
             layer.grid.setPixel(wx, wy, RGBA16F::fromLinear(dr, dg, db, da));
         }
     }
+    return true;
+}
+
+// Move / Scale / Rotate selected pixels on the active layer (inside an undo transaction)
+inline void transformSelection(Document& doc,
+                               const SelectionMask& sel,
+                               float translateX, float translateY,
+                               float scale, float angleRad) {
+    if (!sel.active || sel.w <= 0 || sel.h <= 0) return;
+    doc.beginTransaction("Transform Selection");
+    transformSelectionOnLayer(doc, doc.activeLayer(), sel, translateX, translateY, scale, angleRad);
     doc.commitTransaction();
+}
+
+// Transform the selection across every visible content layer as one undoable step.
+// Text/image layers touched by the selection are baked into plain raster pixels.
+inline size_t transformVisibleSelection(Document& doc,
+                                        const SelectionMask& sel,
+                                        float translateX, float translateY,
+                                        float scale, float angleRad) {
+    if (!sel.active || sel.w <= 0 || sel.h <= 0) return 0;
+    const int32_t selX1 = sel.x + sel.w;
+    const int32_t selY1 = sel.y + sel.h;
+
+    doc.beginMultiLayerTransaction("Transform Visible Selection");
+    size_t layerCount = 0;
+    for (auto& l : doc.layers()) {
+        if (!l || !l->visible) continue;
+        if (l->grid.tileCount() == 0) continue;
+
+        int32_t bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
+        bool overlaps = false;
+        if (l->grid.computeBounds(bx0, by0, bx1, by1)) {
+            overlaps = !(bx1 <= sel.x || bx0 >= selX1 || by1 <= sel.y || by0 >= selY1);
+        }
+        if (!overlaps && l->imageData.isImageLayer) {
+            const auto& img = l->imageData;
+            overlaps = !(static_cast<int32_t>(img.x + img.width) <= sel.x ||
+                         static_cast<int32_t>(img.x) >= selX1 ||
+                         static_cast<int32_t>(img.y + img.height) <= sel.y ||
+                         static_cast<int32_t>(img.y) >= selY1);
+        }
+        if (!overlaps) continue;
+
+        if (!transformSelectionOnLayer(doc, *l, sel, translateX, translateY, scale, angleRad)) continue;
+        if (l->imageData.isImageLayer) l->imageData = ImageLayerData{};
+        if (l->textData.isTextLayer) l->textData = TextLayerData{};
+        layerCount++;
+    }
+    doc.commitMultiLayerTransaction();
+    return layerCount;
 }
 
 // --- Bounded Flood Fill (never hangs on infinite empty canvas or huge artboards) ---

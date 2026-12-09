@@ -2025,6 +2025,42 @@ void renderStudioUI(StudioState& state,
     }
     ImGui::PopStyleVar(2);
 
+    // Floating selection transform bar (move is also available by dragging inside the selection)
+    if (state.selection.active) {
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - 42.0f),
+                                ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+        ImGui::SetNextWindowBgAlpha(0.94f);
+        const ImGuiWindowFlags selFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                          ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar;
+        if (ImGui::Begin("##SelectionTransformBar", nullptr, selFlags)) {
+            ImGui::TextDisabled("SELECTION");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(58.0f);
+            ImGui::DragFloat("X##SelTX", &state.transformDX, 0.5f, -20000.0f, 20000.0f, "%.0f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(58.0f);
+            ImGui::DragFloat("Y##SelTY", &state.transformDY, 0.5f, -20000.0f, 20000.0f, "%.0f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(58.0f);
+            ImGui::DragFloat("Scale##SelTS", &state.transformScale, 0.005f, 0.05f, 8.0f, "%.2f");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(58.0f);
+            ImGui::DragFloat("Rot##SelTR", &state.transformRotDeg, 0.5f, -180.0f, 180.0f, "%.0f");
+            ImGui::SameLine();
+            if (ImGui::Button("Apply")) {
+                actions.wantApplyTransform = true;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Deselect")) {
+                state.selection.clear();
+                state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                state.transformScale = 1.0f;
+            }
+        }
+        ImGui::End();
+    }
+
     const bool overUI =
         io.WantCaptureMouse ||
         (state.hasCursorPos && isPointOverStudioChrome(state.cursorScreenPos.x, state.cursorScreenPos.y,

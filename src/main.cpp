@@ -482,6 +482,8 @@ int main(int argc, char** argv) {
 
     bool running = true;
     bool isPainting = false;
+    bool isMovingSelection = false;
+    canvas::Vec2 selectionMoveStart{0.0f, 0.0f};
     bool isPanning = false;
     bool isZooming = false;
     bool spaceHeld = false;
@@ -843,6 +845,16 @@ int main(int argc, char** argv) {
                         state.liveImgH = img.height;
                     }
                 }
+            } else if ((state.activeTool == canvas::ToolKind::SelectRect ||
+                        state.activeTool == canvas::ToolKind::Transform) &&
+                       state.selection.active && !state.selection.mask.empty() &&
+                       state.selection.contains(static_cast<int32_t>(std::floor(cp.x)),
+                                                 static_cast<int32_t>(std::floor(cp.y)))) {
+                // Drag inside an existing selection to move its pixels across all visible layers.
+                isMovingSelection = true;
+                selectionMoveStart = cp;
+                state.transformDX = 0.0f;
+                state.transformDY = 0.0f;
             } else if (state.activeTool == canvas::ToolKind::Line ||
                        state.activeTool == canvas::ToolKind::Rect ||
                        state.activeTool == canvas::ToolKind::Ellipse ||
@@ -856,7 +868,7 @@ int main(int argc, char** argv) {
                 state.pendingLasso.push_back(cp);
             }
         }
-        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     auto moveCanvasPointer = [&](float sx, float sy, bool /*fromPen*/) {
@@ -961,6 +973,9 @@ int main(int argc, char** argv) {
                 state.liveImgH = nh;
                 doc.markModified();
             }
+        } else if (isMovingSelection) {
+            state.transformDX = state.cursorCanvasPos.x - selectionMoveStart.x;
+            state.transformDY = state.cursorCanvasPos.y - selectionMoveStart.y;
         } else if (state.isDraggingPreview) {
             state.dragEndCanvas = state.cursorCanvasPos;
             if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -982,6 +997,24 @@ int main(int argc, char** argv) {
                     state.recordColorHistory(state.colorSRGB);
                 }
                 doc.commitTransaction();
+            }
+            if (isMovingSelection) {
+                isMovingSelection = false;
+                const float dx = state.transformDX;
+                const float dy = state.transformDY;
+                state.transformDX = 0.0f;
+                state.transformDY = 0.0f;
+                if (std::abs(dx) >= 0.5f || std::abs(dy) >= 0.5f) {
+                    size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, 1.0f, 0.0f);
+                    if (movedLayers > 0) {
+                        state.selection.x += static_cast<int32_t>(std::llround(dx));
+                        state.selection.y += static_cast<int32_t>(std::llround(dy));
+                        state.selectedImageLayerId = 0;
+                        doc.markAllCompositeDirty();
+                        doc.markModified();
+                        state.showToast("Moved selection on " + std::to_string(movedLayers) + " layer(s)");
+                    }
+                }
             }
             if (selectDragMode != SelectDragMode::None) {
                 if (selectTargetIsFrame && xformFrameId != 0) {
@@ -1041,8 +1074,12 @@ int main(int argc, char** argv) {
                                             static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
                                             static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
                                             static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
+                    state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                    state.transformScale = 1.0f;
                 } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
                     state.selection.setLasso(state.pendingLasso);
+                    state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                    state.transformScale = 1.0f;
                 } else if (state.activeTool == canvas::ToolKind::Frame) {
                     const float minX = std::min(state.dragStartCanvas.x, state.dragEndCanvas.x);
                     const float minY = std::min(state.dragStartCanvas.y, state.dragEndCanvas.y);
@@ -1085,7 +1122,7 @@ int main(int argc, char** argv) {
         if (isMiddleButton || isPanning) {
             isPanning = false;
         }
-        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     while (running) {
@@ -1507,12 +1544,26 @@ int main(int argc, char** argv) {
             }
         }
         if (actions.wantApplyTransform && state.selection.active) {
-            canvas::transformSelection(doc, state.selection, state.transformDX, state.transformDY,
-                                       state.transformScale, state.transformRotDeg * 3.14159265f / 180.0f);
+            const float dx = state.transformDX;
+            const float dy = state.transformDY;
+            const float scale = state.transformScale;
+            const float angleRad = state.transformRotDeg * 3.14159265f / 180.0f;
+            size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, scale, angleRad);
+            if (movedLayers > 0) {
+                const bool pureMove = std::abs(scale - 1.0f) < 0.001f && std::abs(angleRad) < 0.001f;
+                if (pureMove) {
+                    state.selection.x += static_cast<int32_t>(std::llround(dx));
+                    state.selection.y += static_cast<int32_t>(std::llround(dy));
+                } else {
+                    state.selection.clear();
+                }
+                state.selectedImageLayerId = 0;
+                doc.markAllCompositeDirty();
+                doc.markModified();
+                state.showToast("Transformed " + std::to_string(movedLayers) + " visible layer(s)");
+            }
             state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
             state.transformScale = 1.0f;
-            state.selection.clear();
-            state.showToast("Applied transform");
         }
         if (actions.wantRasterizeActiveText) {
             doc.beginTransaction("Edit Text Layer");

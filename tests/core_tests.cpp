@@ -174,6 +174,35 @@ int main() {
         transformSelection(doc, sel, 40.0f, 40.0f, 1.0f, 0.0f);
         CHECK(doc.activeLayer().grid.getPixel(50, 50).a != 0, "Transform selection moves pixels");
 
+        // Rectangular selection transforms every visible layer as one undoable step
+        {
+            Document multi;
+            Layer& base = *multi.layers()[0];
+            base.grid.setPixel(2, 2, RGBA16F::fromLinear(1.0f, 0.0f, 0.0f, 1.0f));
+            Layer& second = multi.addLayer("Second");
+            second.grid.setPixel(4, 4, RGBA16F::fromLinear(0.0f, 1.0f, 0.0f, 1.0f));
+            Layer& hidden = multi.addLayer("Hidden");
+            hidden.visible = false;
+            hidden.grid.setPixel(6, 6, RGBA16F::fromLinear(0.0f, 0.0f, 1.0f, 1.0f));
+
+            SelectionMask multiSel;
+            multiSel.setRect(0, 0, 16, 16);
+            size_t moved = transformVisibleSelection(multi, multiSel, 100.0f, 0.0f, 1.0f, 0.0f);
+            CHECK(moved == 2, "Rect selection transforms all visible layers, skipping hidden layers");
+            CHECK(base.grid.getPixel(102, 2).a != 0 && second.grid.getPixel(104, 4).a != 0,
+                  "All visible layers moved by the rectangle selection");
+            CHECK(base.grid.getPixel(2, 2).a == 0 && second.grid.getPixel(4, 4).a == 0,
+                  "Original selection pixels were cleared on every visible layer");
+            CHECK(hidden.grid.getPixel(6, 6).a != 0, "Hidden layers are not transformed");
+
+            CHECK(multi.undo(), "Multi-layer selection transform undo succeeds");
+            CHECK(base.grid.getPixel(2, 2).a != 0 && second.grid.getPixel(4, 4).a != 0,
+                  "Undo restores selection pixels on every layer");
+            CHECK(multi.redo(), "Multi-layer selection transform redo succeeds");
+            CHECK(base.grid.getPixel(102, 2).a != 0 && second.grid.getPixel(104, 4).a != 0,
+                  "Redo re-applies the transform to every layer");
+        }
+
         SymmetryGuide sym;
         sym.mode = SymmetryMode::Radial;
         sym.radialSlices = 6;
