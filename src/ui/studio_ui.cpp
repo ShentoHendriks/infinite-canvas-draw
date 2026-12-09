@@ -1393,6 +1393,7 @@ void renderStudioUI(StudioState& state,
                 created.frameId = activeFrameId;
                 doc.recordLayerAdded(doc.layers().size() - 1);
                 state.selectedImageLayerId = 0;
+                state.lastLayerBeforeSelection = 0;
                 doc.markModified();
                 state.renamingLayerIdx = -1;
             }
@@ -1405,6 +1406,7 @@ void renderStudioUI(StudioState& state,
                 if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
                     doc.markModified();
                     state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
                     state.renamingLayerIdx = -1;
                 }
             }
@@ -1578,8 +1580,25 @@ void renderStudioUI(StudioState& state,
                                            IM_COL32(48, 52, 66, 175), 4.0f);
                     }
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                        const bool hadSelectedImage = (state.selectedImageLayerId != 0);
+                        uint64_t restoreLayerId = 0;
+                        if (hadSelectedImage) {
+                            restoreLayerId = state.lastLayerBeforeSelection;
+                            state.lastLayerBeforeSelection = 0;
+                        } else if ((state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0) &&
+                                   !doc.layers().empty() && !doc.activeLayer().imageData.isImageLayer) {
+                            state.lastLayerBeforeSelection = doc.activeLayer().id;
+                        }
                         doc.setActiveArtboardIndex(static_cast<int>(fi));
                         state.selectedImageLayerId = 0;
+                        if (hadSelectedImage && restoreLayerId != 0) {
+                            for (size_t li = 0; li < doc.layers().size(); ++li) {
+                                if (doc.layers()[li] && doc.layers()[li]->id == restoreLayerId) {
+                                    doc.setActiveLayerIndex(li);
+                                    break;
+                                }
+                            }
+                        }
                         state.renamingLayerIdx = -1;
                     }
                     ui::drawStudioIcon(pdl, ImVec2(rowStart.x + 14.0f, rowStart.y + rowH * 0.5f),
@@ -1769,12 +1788,21 @@ void renderStudioUI(StudioState& state,
                     ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 30.0f, rowStart.y));
                     ImGui::InvisibleButton("##LayerRow", ImVec2(std::max(40.0f, availW - 30.0f), rowH));
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                        doc.setActiveLayerIndex(idx);
                         if (layer->imageData.isImageLayer) {
+                            if (state.selectedImageLayerId == 0 &&
+                                (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0)) {
+                                const auto& current = doc.activeLayer();
+                                if (!current.imageData.isImageLayer) {
+                                    state.lastLayerBeforeSelection = current.id;
+                                }
+                            }
+                            doc.setActiveLayerIndex(idx);
                             doc.setActiveArtboardIndex(-1);
                             state.selectedImageLayerId = layer->id;
                         } else {
+                            doc.setActiveLayerIndex(idx);
                             state.selectedImageLayerId = 0;
+                            state.lastLayerBeforeSelection = 0;
                         }
                     }
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
@@ -1912,6 +1940,7 @@ void renderStudioUI(StudioState& state,
                     doc.deleteFrameRecorded(static_cast<size_t>(activeAbIdx));
                     doc.markModified();
                     state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
                     state.renamingFrameIdx = -1;
                 }
                 ImGui::PopStyleVar();
