@@ -518,6 +518,8 @@ int main(int argc, char** argv) {
         selectionPreviewBaseTiles;
     bool selectionPreviewDirty = false;
     bool imagePreviewDirty = false;
+    int32_t imagePendingShiftX = 0;
+    int32_t imagePendingShiftY = 0;
     std::vector<uint64_t> hiddenFramePreviewLayers;
     bool selectionBeforeActive = false;
     int32_t selectionBeforeRect[4] = {0, 0, 0, 0};
@@ -822,16 +824,35 @@ int main(int argc, char** argv) {
         }
         xformImageLayerId = 0;
         imagePreviewDirty = false;
+        imagePendingShiftX = 0;
+        imagePendingShiftY = 0;
         selectDragMode = SelectDragMode::None;
         selectHandleIdx = -1;
     };
 
     auto markCanvasRectDirty = [&](float x, float y, float w, float h) {
         if (w <= 0.0f || h <= 0.0f) return;
-        const int32_t tx0 = static_cast<int32_t>(std::floor(x / canvas::kTileSize));
-        const int32_t ty0 = static_cast<int32_t>(std::floor(y / canvas::kTileSize));
-        const int32_t tx1 = static_cast<int32_t>(std::floor((x + w - 1.0f) / canvas::kTileSize));
-        const int32_t ty1 = static_cast<int32_t>(std::floor((y + h - 1.0f) / canvas::kTileSize));
+        // Only tiles that can be on screen need recompositing during a drag.
+        const float fb = (io.DisplayFramebufferScale.x > 0.0f) ? io.DisplayFramebufferScale.x : 1.0f;
+        const canvas::Vec2 vp{io.DisplaySize.x * fb, io.DisplaySize.y * fb};
+        const canvas::Vec2 v0 = state.camera.screenToCanvas({0.0f, 0.0f}, vp);
+        const canvas::Vec2 v1 = state.camera.screenToCanvas({vp.x, 0.0f}, vp);
+        const canvas::Vec2 v2 = state.camera.screenToCanvas({0.0f, vp.y}, vp);
+        const canvas::Vec2 v3 = state.camera.screenToCanvas({vp.x, vp.y}, vp);
+        const float vx0 = std::min({v0.x, v1.x, v2.x, v3.x});
+        const float vx1 = std::max({v0.x, v1.x, v2.x, v3.x});
+        const float vy0 = std::min({v0.y, v1.y, v2.y, v3.y});
+        const float vy1 = std::max({v0.y, v1.y, v2.y, v3.y});
+        const float rx0 = std::max(x, vx0);
+        const float ry0 = std::max(y, vy0);
+        const float rx1 = std::min(x + w, vx1);
+        const float ry1 = std::min(y + h, vy1);
+        if (rx1 <= rx0 || ry1 <= ry0) return;
+
+        const int32_t tx0 = static_cast<int32_t>(std::floor(rx0 / canvas::kTileSize));
+        const int32_t ty0 = static_cast<int32_t>(std::floor(ry0 / canvas::kTileSize));
+        const int32_t tx1 = static_cast<int32_t>(std::floor((rx1 - 1.0f) / canvas::kTileSize));
+        const int32_t ty1 = static_cast<int32_t>(std::floor((ry1 - 1.0f) / canvas::kTileSize));
         for (int32_t ty = ty0; ty <= ty1 && ty - ty0 < 256; ++ty) {
             for (int32_t tx = tx0; tx <= tx1 && tx - tx0 < 256; ++tx) {
                 doc.markTileDirty({tx, ty});
@@ -1353,9 +1374,8 @@ int main(int argc, char** argv) {
                                            static_cast<int32_t>(std::lround(img.x));
                     const int32_t shiftY = static_cast<int32_t>(std::lround(ny)) -
                                            static_cast<int32_t>(std::lround(img.y));
-                    if (shiftX != 0 || shiftY != 0) {
-                        canvas::translateLayerGrid(*imgLayer, shiftX, shiftY);
-                    }
+                    imagePendingShiftX += shiftX;
+                    imagePendingShiftY += shiftY;
                 }
                 img.x = nx;
                 img.y = ny;
@@ -1507,6 +1527,8 @@ int main(int argc, char** argv) {
                                         layer.imageData.width, layer.imageData.height);
                     canvas::rasterizeImageLayer(layer, false);
                     imagePreviewDirty = false;
+                    imagePendingShiftX = 0;
+                    imagePendingShiftY = 0;
                     doc.recordImageTransform(xformImageLayerId,
                                              xformImgBeforeX, xformImgBeforeY,
                                              xformImgBeforeW, xformImgBeforeH,
@@ -1862,6 +1884,16 @@ int main(int argc, char** argv) {
             rebuildSelectionPreview(state.transformDX, state.transformDY,
                                     isScalingSelection ? state.transformScale : 1.0f);
             selectionPreviewDirty = false;
+        }
+        if (imagePendingShiftX != 0 || imagePendingShiftY != 0) {
+            for (auto& l : doc.layers()) {
+                if (l && l->id == xformImageLayerId) {
+                    canvas::translateLayerGrid(*l, imagePendingShiftX, imagePendingShiftY);
+                    break;
+                }
+            }
+            imagePendingShiftX = 0;
+            imagePendingShiftY = 0;
         }
         if (imagePreviewDirty) {
             for (auto& l : doc.layers()) {
