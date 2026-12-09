@@ -99,14 +99,17 @@ add_library(imgui_lib STATIC
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp
 )
 target_include_directories(imgui_lib PUBLIC
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends
+    ${imgui_SOURCE_DIR}/misc/freetype
 )
-target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static)
+target_compile_definitions(imgui_lib PUBLIC IMGUI_ENABLE_FREETYPE)
+target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static freetype)
 
 # --- Pure Core + I/O Engine Library (zero GPU/UI dependencies) ---
 add_library(canvas_engine STATIC
@@ -201,6 +204,14 @@ target_link_libraries(infinite_canvas PRIVATE
     canvas_engine
     imgui_lib
     SDL3::SDL3-static
+)
+
+add_custom_command(TARGET infinite_canvas POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:infinite_canvas>/assets/fonts"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/SF-Pro-Text-Regular.otf"
+        "$<TARGET_FILE_DIR:infinite_canvas>/assets/fonts/SF-Pro-Text-Regular.otf"
+    COMMENT "Bundling SF-Pro-Text-Regular.otf next to infinite_canvas.exe"
 )
 
 if(MSVC)

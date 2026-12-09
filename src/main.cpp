@@ -12,6 +12,7 @@
 
 #include <SDL3/SDL.h>
 #include "imgui.h"
+#include "imgui_freetype.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlgpu3.h"
 
@@ -20,6 +21,14 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <commdlg.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -108,13 +117,51 @@ static SDL_HitTestResult SDLCALL atelierHitTest(SDL_Window* win, const SDL_Point
         if (bottom)          return SDL_HITTEST_RESIZE_BOTTOM;
     }
 
-    if (ctx && ctx->state && area->y >= 0 && area->y < 40) {
+    if (ctx && ctx->state && area->y >= 0 && area->y < 28) {
         if (static_cast<float>(area->x) >= ctx->state->headerDragMinX &&
             static_cast<float>(area->x) <= ctx->state->headerDragMaxX) {
             return SDL_HITTEST_DRAGGABLE;
         }
     }
     return SDL_HITTEST_NORMAL;
+}
+
+static std::string showOpenICDrawDialog() {
+#ifdef _WIN32
+    char fileBuf[512] = {};
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "Atelier Canvas (*.icdraw)\0*.icdraw\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = sizeof(fileBuf);
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+#endif
+    return {};
+}
+
+static std::string showSaveICDrawDialog(const char* currentPath) {
+#ifdef _WIN32
+    char fileBuf[512] = {};
+    if (currentPath && currentPath[0] != '\0') {
+        std::snprintf(fileBuf, sizeof(fileBuf), "%s", currentPath);
+    }
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = "Atelier Canvas (*.icdraw)\0*.icdraw\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = sizeof(fileBuf);
+    ofn.lpstrDefExt = "icdraw";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+#else
+    (void)currentPath;
+#endif
+    return {};
 }
 
 int main(int argc, char** argv) {
@@ -152,10 +199,25 @@ int main(int argc, char** argv) {
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.IniFilename = nullptr;
 
-    std::string sysFont = canvas::findDefaultSystemFont();
+    float displayScale = SDL_GetWindowDisplayScale(window);
+    if (displayScale <= 0.0f) displayScale = 1.0f;
+    const float baseFontPx = 14.0f;
+    const float rasterFontPx = std::round(baseFontPx * displayScale);
+
+    ImFontConfig fontCfg;
+    fontCfg.OversampleH = 2;
+    fontCfg.OversampleV = 2;
+    fontCfg.PixelSnapH = true;
+    fontCfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
+
+    fs::path bundledSFPro = exeDir / "assets" / "fonts" / "SF-Pro-Text-Regular.otf";
+    std::string sysFont = fs::exists(bundledSFPro) ? bundledSFPro.string() : canvas::findDefaultSystemFont();
     if (!sysFont.empty()) {
-        io.Fonts->AddFontFromFileTTF(sysFont.c_str(), 15.5f);
+        io.Fonts->AddFontFromFileTTF(sysFont.c_str(), rasterFontPx, &fontCfg);
+    } else {
+        io.Fonts->AddFontDefault(&fontCfg);
     }
+    io.FontGlobalScale = 1.0f / displayScale;
 
     canvas::StudioState state;
     state.syncColorFromSRGB();
@@ -173,8 +235,32 @@ int main(int argc, char** argv) {
 
     canvas::Document doc(2048, 100);
     canvas::BrushEngine brushEngine;
+    const std::string sessionPath = (exeDir / ".atelier_state.json").string();
+    const std::string autosavePath = (exeDir / ".autosave.icdraw").string();
+    auto persistSession = [&]() {
+        canvas::AtelierSessionState s;
+        s.recentFiles = state.recentFiles;
+        s.lastProjectPath = state.projectPath;
+        s.hasNamedProject = state.hasNamedProject;
+        s.wasUnsaved = doc.isUnsaved();
+        canvas::saveAtelierSession(s, sessionPath);
+    };
     if (!captureDir.empty()) {
         paintCaptureDemoPencilSketch(doc, brushEngine);
+    } else {
+        canvas::AtelierSessionState session;
+        if (canvas::loadAtelierSession(session, sessionPath)) {
+            state.recentFiles = std::move(session.recentFiles);
+        }
+        if (fs::exists(autosavePath) && canvas::loadProjectICDraw(doc, state.camera, autosavePath, true)) {
+            std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", session.lastProjectPath.c_str());
+            state.hasNamedProject = session.hasNamedProject;
+            if (session.wasUnsaved) {
+                doc.markUnsaved();
+            } else {
+                doc.markSaved();
+            }
+        }
     }
 
     bool running = true;
@@ -200,6 +286,8 @@ int main(int argc, char** argv) {
 
     bool penEraserTipActive = false;
     canvas::Vec2 lastSymSample{0.0f, 0.0f};
+    canvas::VectorStroke pendingStroke;
+    bool hasPendingStroke = false;
     auto isPenRecentlyActive = [&](Uint64 nowNs) -> bool {
         return penInContact || (lastPenEventNs != 0 && nowNs >= lastPenEventNs && (nowNs - lastPenEventNs) < 250'000'000ULL);
     };
@@ -212,13 +300,18 @@ int main(int argc, char** argv) {
         auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
         if (state.symmetry.mode == canvas::SymmetryMode::None) {
             if (isFirst) {
+                pendingStroke = canvas::VectorStroke{effBrush, layer.alphaLock, {s}};
+                hasPendingStroke = true;
                 brushEngine.beginStroke(s);
                 brushEngine.stampDab(layer.grid, effBrush, s.x, s.y, s.pressure, s.tiltX, s.tiltY,
                                      layer.alphaLock, clip, onTouch);
             } else {
+                if (hasPendingStroke) pendingStroke.samples.push_back(s);
                 brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
             }
         } else {
+            hasPendingStroke = false;
+            doc.markActiveLayerRasterOnly();
             if (isFirst) {
                 lastSymSample = {s.x, s.y};
                 for (const auto& p : state.symmetry.mirrorPoints(s.x, s.y)) {
@@ -283,6 +376,7 @@ int main(int argc, char** argv) {
                     state.showToast("Sampled color");
                 }
             } else if (state.activeTool == canvas::ToolKind::Fill) {
+                doc.markActiveLayerRasterOnly();
                 size_t n = canvas::floodFill(doc, static_cast<int32_t>(std::floor(cp.x)),
                                              static_cast<int32_t>(std::floor(cp.y)),
                                              state.brush.colorR, state.brush.colorG, state.brush.colorB,
@@ -290,6 +384,7 @@ int main(int argc, char** argv) {
                 state.showToast("Filled " + std::to_string(n) + " px");
             } else if (state.activeTool == canvas::ToolKind::Text) {
                 auto& tl = doc.addLayer("Text Layer");
+                tl.hasRasterOnlyEdits = true;
                 tl.textData.isTextLayer = true;
                 tl.textData.text = "Studio Note";
                 tl.textData.x = cp.x;
@@ -349,19 +444,26 @@ int main(int argc, char** argv) {
             if (isPainting) {
                 isPainting = false;
                 brushEngine.endStroke();
+                if (hasPendingStroke) {
+                    doc.recordVectorStroke(std::move(pendingStroke));
+                    hasPendingStroke = false;
+                }
                 doc.commitTransaction();
             }
             if (state.isDraggingPreview) {
                 state.isDraggingPreview = false;
                 if (state.activeTool == canvas::ToolKind::Line) {
+                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeLine(doc, brushEngine, state.brush,
                                           state.dragStartCanvas.x, state.dragStartCanvas.y,
                                           state.dragEndCanvas.x, state.dragEndCanvas.y);
                 } else if (state.activeTool == canvas::ToolKind::Rect) {
+                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeRect(doc, brushEngine, state.brush,
                                           state.dragStartCanvas.x, state.dragStartCanvas.y,
                                           state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
                 } else if (state.activeTool == canvas::ToolKind::Ellipse) {
+                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeEllipse(doc, brushEngine, state.brush,
                                              state.dragStartCanvas.x, state.dragStartCanvas.y,
                                              state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
@@ -410,12 +512,55 @@ int main(int argc, char** argv) {
                 ctrlHeld = false;
             } else if (ev.type == SDL_EVENT_KEY_DOWN && !io.WantTextInput) {
                 ctrlHeld = (ev.key.mod & SDL_KMOD_CTRL) != 0;
+                const bool shiftHeld = (ev.key.mod & SDL_KMOD_SHIFT) != 0;
+                const bool altHeld = (ev.key.mod & SDL_KMOD_ALT) != 0;
                 if (ctrlHeld && ev.key.key == SDLK_Z) {
                     if (doc.undo()) state.showToast("Undo");
                 } else if (ctrlHeld && ev.key.key == SDLK_Y) {
                     if (doc.redo()) state.showToast("Redo");
+                } else if (ctrlHeld && ev.key.key == SDLK_N) {
+                    doc.resetAll();
+                    doc.markSaved();
+                    renderer.clearAllTileTextures();
+                    state.selection.clear();
+                    std::snprintf(state.projectPath, sizeof(state.projectPath), "Untitled.icdraw");
+                    state.hasNamedProject = false;
+                } else if (ctrlHeld && ev.key.key == SDLK_O) {
+                    std::string chosen = showOpenICDrawDialog();
+                    if (!chosen.empty() && canvas::loadProjectICDraw(doc, state.camera, chosen, true)) {
+                        std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
+                        state.hasNamedProject = true;
+                        state.addRecentFile(chosen);
+                        doc.markSaved();
+                        renderer.clearAllTileTextures();
+                        persistSession();
+                    }
+                } else if (ctrlHeld && ev.key.key == SDLK_W) {
+                    doc.resetAll();
+                    doc.markSaved();
+                    renderer.clearAllTileTextures();
+                    state.selection.clear();
+                    std::snprintf(state.projectPath, sizeof(state.projectPath), "Untitled.icdraw");
+                    state.hasNamedProject = false;
+                } else if (shiftHeld && altHeld && ev.key.key == SDLK_S) {
+                    std::string chosen = showSaveICDrawDialog(state.projectPath);
+                    if (!chosen.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, chosen)) {
+                        std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
+                        state.hasNamedProject = true;
+                        state.addRecentFile(chosen);
+                        doc.markSaved();
+                        persistSession();
+                    }
                 } else if (ctrlHeld && ev.key.key == SDLK_S) {
-                    if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
+                    std::string target = state.hasNamedProject
+                        ? std::string(state.projectPath)
+                        : showSaveICDrawDialog(state.projectPath);
+                    if (!target.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, target)) {
+                        std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", target.c_str());
+                        state.hasNamedProject = true;
+                        state.addRecentFile(target);
+                        doc.markSaved();
+                        persistSession();
                         state.showToast(std::string("Saved ") + state.projectPath);
                     }
                 } else if (ev.key.key == SDLK_TAB) state.zenMode = !state.zenMode;
@@ -517,12 +662,17 @@ int main(int argc, char** argv) {
         if (dt > 0.0001) state.fps = static_cast<float>(0.9 * state.fps + 0.1 * (1.0 / dt));
         if (state.statusToastTimer > 0.0f) state.statusToastTimer -= static_cast<float>(dt);
 
+        if (doc.hasPendingReplay()) {
+            canvas::stepPendingReplay(doc, 8.0);
+        }
+
         // Crash-safe periodic autosave every 60s when running interactively
         if (captureDir.empty()) {
             autosaveAccum += dt;
             if (autosaveAccum >= 60.0) {
                 autosaveAccum = 0.0;
-                canvas::atomicAutosaveICDraw(doc, state.camera, ".autosave.icdraw");
+                canvas::atomicAutosaveICDraw(doc, state.camera, autosavePath);
+                persistSession();
             }
         }
 
@@ -536,23 +686,69 @@ int main(int argc, char** argv) {
         canvas::StudioActions actions;
         canvas::renderStudioUI(state, doc, renderer.uploadedTileCount(), actions);
 
-        if (actions.wantNewDoc) {
+        if (actions.wantNewDoc || actions.wantCloseDoc) {
             doc.resetAll();
+            doc.markSaved();
             renderer.clearAllTileTextures();
             state.selection.clear();
-            state.showToast("New infinite canvas");
+            std::snprintf(state.projectPath, sizeof(state.projectPath), "Untitled.icdraw");
+            state.hasNamedProject = false;
+            state.showToast(actions.wantNewDoc ? "New infinite canvas" : "Closed document");
+        }
+        if (actions.wantOpenDialog) {
+            std::string chosen = showOpenICDrawDialog();
+            if (!chosen.empty() && canvas::loadProjectICDraw(doc, state.camera, chosen, true)) {
+                std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
+                state.hasNamedProject = true;
+                state.addRecentFile(chosen);
+                doc.markSaved();
+                renderer.clearAllTileTextures();
+                persistSession();
+                state.showToast(std::string("Loaded ") + state.projectPath);
+            }
+        }
+        if (!actions.wantOpenRecentPath.empty()) {
+            if (canvas::loadProjectICDraw(doc, state.camera, actions.wantOpenRecentPath, true)) {
+                std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", actions.wantOpenRecentPath.c_str());
+                state.hasNamedProject = true;
+                state.addRecentFile(actions.wantOpenRecentPath);
+                doc.markSaved();
+                renderer.clearAllTileTextures();
+                persistSession();
+                state.showToast(std::string("Loaded ") + state.projectPath);
+            } else {
+                state.showToast(std::string("Error loading ") + actions.wantOpenRecentPath);
+            }
         }
         if (actions.wantUndo && doc.undo()) state.showToast("Undo");
         if (actions.wantRedo && doc.redo()) state.showToast("Redo");
-        if (actions.wantSaveProject) {
-            if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
+        if (actions.wantSaveAsDialog) {
+            std::string chosen = showSaveICDrawDialog(state.projectPath);
+            if (!chosen.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, chosen)) {
+                std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
+                state.hasNamedProject = true;
+                state.addRecentFile(chosen);
+                doc.markSaved();
+                persistSession();
                 state.showToast(std::string("Saved ") + state.projectPath);
-            } else {
-                state.showToast(std::string("Error saving ") + state.projectPath);
+            }
+        }
+        if (actions.wantSaveProject) {
+            std::string target = state.hasNamedProject
+                ? std::string(state.projectPath)
+                : showSaveICDrawDialog(state.projectPath);
+            if (!target.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, target)) {
+                std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", target.c_str());
+                state.hasNamedProject = true;
+                state.addRecentFile(target);
+                doc.markSaved();
+                persistSession();
+                state.showToast(std::string("Saved ") + state.projectPath);
             }
         }
         if (actions.wantLoadProject) {
             if (canvas::loadProjectICDraw(doc, state.camera, state.projectPath)) {
+                doc.markSaved();
                 renderer.clearAllTileTextures();
                 state.showToast(std::string("Loaded ") + state.projectPath);
             } else {
@@ -657,6 +853,11 @@ int main(int argc, char** argv) {
         const float bgRGBA[4] = {state.canvasBgSRGB[0], state.canvasBgSRGB[1], state.canvasBgSRGB[2], 1.0f};
         std::vector<canvas::GPULayerView> layers = {{999999ULL, &composited, 1.0f, true}};
         renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath);
+    }
+
+    if (captureDir.empty()) {
+        canvas::atomicAutosaveICDraw(doc, state.camera, autosavePath);
+        persistSession();
     }
 
     renderer.shutdown();

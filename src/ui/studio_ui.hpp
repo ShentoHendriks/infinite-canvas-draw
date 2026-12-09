@@ -41,8 +41,12 @@ enum class GuideOverlayMode : int {
 
 struct StudioActions {
     bool wantNewDoc = false;
+    bool wantOpenDialog = false;
     bool wantSaveProject = false;
+    bool wantSaveAsDialog = false;
     bool wantLoadProject = false;
+    bool wantCloseDoc = false;
+    std::string wantOpenRecentPath;
     bool wantExportArtboard = false;
     bool wantExportAllArtboards = false;
     bool wantExportFullCanvas = false;
@@ -99,7 +103,16 @@ struct StudioState {
 
     // Project / Export paths
     char projectPath[256] = "Untitled.icdraw";
+    bool hasNamedProject = false;
+    std::vector<std::string> recentFiles;
     char exportPath[256] = "artwork.png";
+
+    void addRecentFile(const std::string& path) {
+        if (path.empty()) return;
+        std::erase(recentFiles, path);
+        recentFiles.insert(recentFiles.begin(), path);
+        if (recentFiles.size() > 10) recentFiles.resize(10);
+    }
     char importPath[256] = "artwork.png";
     std::string statusToast;
     float statusToastTimer = 0.0f;

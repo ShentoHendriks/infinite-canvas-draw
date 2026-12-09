@@ -2,6 +2,7 @@
 #include "core/camera.hpp"
 #include "core/document.hpp"
 #include <string>
+#include <vector>
 
 namespace canvas {
 
@@ -15,10 +16,21 @@ enum class ExportImageFormat : int {
 // Custom fast binary project format (.icdraw):
 // Magic "ICDR", version 1, zstd-compressed JSON manifest + zstd-compressed sparse RGBA16F tiles
 bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string& path);
-bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path);
+bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool deferLargeReplay = false);
 
 // Crash-safe atomic autosave (writes temp file then atomic rename)
 bool atomicAutosaveICDraw(const Document& doc, const Camera& cam, const std::string& path);
+bool stepPendingReplay(Document& doc, double budgetMs = 8.0);
+
+struct AtelierSessionState {
+    std::vector<std::string> recentFiles;
+    std::string lastProjectPath = "Untitled.icdraw";
+    bool hasNamedProject = false;
+    bool wasUnsaved = false;
+};
+
+bool saveAtelierSession(const AtelierSessionState& session, const std::string& path);
+bool loadAtelierSession(AtelierSessionState& session, const std::string& path);
 
 // Export a region (artboard or full canvas bounds) to PNG (8/16-bit), JPEG, or WebP
 bool exportRegionImage(const Document& doc,

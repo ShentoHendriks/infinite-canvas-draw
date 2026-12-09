@@ -1,13 +1,9 @@
 #include "ui/studio_ui.hpp"
-#include "core/half_float.hpp"
-#include "features/brush_presets.hpp"
-#include "features/minimap.hpp"
 #include "ui/studio_icons.hpp"
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 
 namespace canvas {
@@ -220,60 +216,6 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
     }
 }
 
-// Procreate-style vertical canvas-edge slider widget
-bool verticalProcreateSlider(const char* id, float* val, float vMin, float vMax,
-                             ImVec2 size, const char* fmt, bool logScale = false) {
-    ImGui::PushID(id);
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    ImGui::InvisibleButton("##vslider", size);
-
-    bool changed = false;
-    if (ImGui::IsItemActive()) {
-        float mouseY = ImGui::GetMousePos().y;
-        float t = std::clamp(1.0f - (mouseY - p0.y) / size.y, 0.0f, 1.0f);
-        float nextVal = logScale
-            ? vMin * std::pow(vMax / std::max(0.1f, vMin), t)
-            : (vMin + (vMax - vMin) * t);
-        if (std::abs(nextVal - *val) > 0.0001f) {
-            *val = nextVal;
-            changed = true;
-        }
-    }
-
-    float norm = logScale
-        ? std::clamp(std::log(std::max(*val, vMin) / std::max(0.1f, vMin)) / std::log(vMax / std::max(0.1f, vMin)), 0.0f, 1.0f)
-        : std::clamp((*val - vMin) / (vMax - vMin), 0.0f, 1.0f);
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    float trackX = (p0.x + p1.x) * 0.5f;
-    dl->AddRectFilled(ImVec2(trackX - 3.5f, p0.y + 4.0f), ImVec2(trackX + 3.5f, p1.y - 4.0f),
-                      IM_COL32(48, 46, 56, 220), 3.5f);
-
-    float fillY = p1.y - 4.0f - norm * (size.y - 8.0f);
-    dl->AddRectFilled(ImVec2(trackX - 3.5f, fillY), ImVec2(trackX + 3.5f, p1.y - 4.0f),
-                      IM_COL32(245, 158, 11, 235), 3.5f);
-
-    // Tactile thumb pill
-    dl->AddCircleFilled(ImVec2(trackX, fillY), 7.5f, IM_COL32(242, 241, 245, 255));
-    dl->AddCircle(ImVec2(trackX, fillY), 7.5f, IM_COL32(29, 28, 32, 235), 16, 1.8f);
-
-    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
-        char tip[48];
-        std::snprintf(tip, sizeof(tip), fmt, *val);
-        ImVec2 tsz = ImGui::CalcTextSize(tip);
-        ImVec2 b0(p1.x + 8.0f, fillY - tsz.y * 0.5f - 4.0f);
-        ImVec2 b1(b0.x + tsz.x + 12.0f, b0.y + tsz.y + 8.0f);
-        ImDrawList* fg = ImGui::GetForegroundDrawList();
-        fg->AddRectFilled(b0, b1, IM_COL32(29, 28, 32, 240), 5.0f);
-        fg->AddRect(b0, b1, IM_COL32(245, 158, 11, 180), 5.0f);
-        fg->AddText(ImVec2(b0.x + 6.0f, b0.y + 4.0f), IM_COL32(242, 241, 245, 255), tip);
-    }
-
-    ImGui::PopID();
-    return changed;
-}
-
 void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
     ImDrawList* fg = ImGui::GetForegroundDrawList();
     const float dpiScale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
@@ -427,626 +369,152 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
 
 } // namespace
 
-bool isPointOverStudioChrome(float x,
+bool isPointOverStudioChrome(float /*x*/,
                              float y,
-                             const StudioState& state,
-                             float displayW,
-                             float displayH) noexcept {
-    if (state.zenMode) return false;
-    if (y <= 42.0f || y >= (displayH - 30.0f)) return true;
-    // Left CSP icon rail (x ~12..56, y ~52..500)
-    if (x >= 10.0f && x <= 58.0f && y >= 48.0f && y <= 510.0f) return true;
-    // Procreate vertical size/opacity/undo rail (x ~66..106, centered vertically)
-    const float proY = std::max(54.0f, (displayH - 310.0f) * 0.5f);
-    if (x >= 62.0f && x <= 112.0f && y >= (proY - 6.0f) && y <= (proY + 374.0f)) return true;
-    // Right collapsible CSP dock (286px wide; also guard floating expand tab)
-    if (state.showRightDock && x >= (displayW - 304.0f)) return true;
-    if (!state.showRightDock && x >= (displayW - 44.0f) && y <= 84.0f) return true;
-    return false;
+                             const StudioState& /*state*/,
+                             float /*displayW*/,
+                             float /*displayH*/) noexcept {
+    return y <= 58.0f || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
 }
 
 void renderStudioUI(StudioState& state,
                     Document& doc,
                     size_t gpuTiles,
                     StudioActions& actions) {
+    (void)gpuTiles;
     ImGuiIO& io = ImGui::GetIO();
     drawCanvasOverlays(state, doc, io.DisplaySize);
 
-    if (state.zenMode) {
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 156.0f, io.DisplaySize.y - 40.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.72f);
-        ImGuiWindowFlags zenFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
-                                    ImGuiWindowFlags_NoNav;
-        bool overZenUI = io.WantCaptureMouse;
-        if (ImGui::Begin("##ZenPill", nullptr, zenFlags)) {
-            ImGui::TextDisabled("ZEN MODE  [Tab]");
-            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) overZenUI = true;
-        }
-        ImGui::End();
-        if (!overZenUI) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_None);
-            if (state.hasCursorPos) {
-                drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));
-            }
-        }
-        return;
-    }
-
-    // =========================================================================
-    // 1. CUSTOM PROCREATE-STYLE UNIFIED TOP HEADER (40px, frameless Windows bar)
-    // =========================================================================
-    const float headerH = 40.0f;
+    // Slim custom dark frameless titlebar (28px)
+    const float headerH = 28.0f;
     ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, headerH), ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 2.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(100.0f, headerH));
     ImGuiWindowFlags hdrFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                 ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
                                 ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    bool openNewConfirm = false;
     if (ImGui::Begin("##AtelierHeader", nullptr, hdrFlags)) {
         ImDrawList* hdl = ImGui::GetWindowDrawList();
         hdl->AddLine(ImVec2(0.0f, headerH - 1.0f), ImVec2(io.DisplaySize.x, headerH - 1.0f),
                      IM_COL32(54, 52, 63, 210), 1.0f);
 
-        // Left Brand Mark + Icon Quick Actions
-        ImVec2 logoPos(18.0f, headerH * 0.5f);
-        ui::drawStudioIcon(hdl, logoPos, 18.0f, ui::StudioIcon::AtelierLogo, IM_COL32(245, 158, 11, 255), 1.6f);
-        ImGui::SetCursorPos(ImVec2(34.0f, 11.0f));
+        ImVec2 logoPos(14.0f, headerH * 0.5f);
+        ui::drawStudioIcon(hdl, logoPos, 14.0f, ui::StudioIcon::AtelierLogo, IM_COL32(245, 158, 11, 255), 1.4f);
+
+        const float textH = ImGui::GetTextLineHeight();
+        ImGui::SetCursorPos(ImVec2(28.0f, (headerH - textH) * 0.5f));
         ImGui::TextUnformatted("Atelier");
-        ImGui::SameLine(0, 14);
-        ImGui::SetCursorPosY(5.0f);
 
-        if (ui::studioIconButton("HdrFile", ui::StudioIcon::File, ImVec2(30, 30), false, "File & Project (Ctrl+S)")) {
-            ImGui::OpenPopup("FilePopup");
-        }
-        if (ImGui::BeginPopup("FilePopup")) {
-            ImGui::InputText("Project (.icdraw)", state.projectPath, sizeof(state.projectPath));
-            if (ImGui::Button("Save Project (Ctrl+S)")) { actions.wantSaveProject = true; ImGui::CloseCurrentPopup(); }
-            ImGui::SameLine();
-            if (ImGui::Button("Load Project")) { actions.wantLoadProject = true; ImGui::CloseCurrentPopup(); }
-            ImGui::Separator();
-            if (ImGui::Button("New Canvas...")) { openNewConfirm = true; ImGui::CloseCurrentPopup(); }
-            ImGui::EndPopup();
-        }
+        std::string docName = (state.projectPath[0] != '\0')
+            ? std::filesystem::path(state.projectPath).stem().string()
+            : "Untitled";
+        if (docName.empty()) docName = "Untitled";
 
-        ImGui::SameLine(0, 2);
-        if (ui::studioIconButton("HdrExport", ui::StudioIcon::Export, ImVec2(30, 30), false, "Export / Import Image")) {
-            ImGui::OpenPopup("ExportPopup");
-        }
-        if (ImGui::BeginPopup("ExportPopup")) {
-            ImGui::InputText("Export File", state.exportPath, sizeof(state.exportPath));
-            int fmtIdx = static_cast<int>(actions.exportFormat);
-            if (ImGui::Combo("Format", &fmtIdx, "PNG 8-bit\0PNG 16-bit\0JPEG\0WebP\0")) {
-                actions.exportFormat = static_cast<ExportImageFormat>(fmtIdx);
-            }
-            if (ImGui::Button("Export Active Artboard")) { actions.wantExportArtboard = true; ImGui::CloseCurrentPopup(); }
-            if (ImGui::Button("Export All Artboards")) { actions.wantExportAllArtboards = true; ImGui::CloseCurrentPopup(); }
-            if (ImGui::Button("Export Full Canvas")) { actions.wantExportFullCanvas = true; ImGui::CloseCurrentPopup(); }
-            ImGui::Separator();
-            ImGui::InputText("Import", state.importPath, sizeof(state.importPath));
-            if (ImGui::Button("Import Image as Layer")) { actions.wantImportImage = true; ImGui::CloseCurrentPopup(); }
-            ImGui::EndPopup();
-        }
+        char centerBuf[320];
+        std::snprintf(centerBuf, sizeof(centerBuf), "%s%s (%.0f%%)",
+                      docName.c_str(), doc.isUnsaved() ? "*" : "", state.camera.zoom * 100.0f);
 
-        ImGui::SameLine(0, 2);
-        if (ui::studioIconButton("HdrGuides", ui::StudioIcon::Guides, ImVec2(30, 30),
-                                 state.guideMode != GuideOverlayMode::None, "Canvas Guides & Grids")) {
-            ImGui::OpenPopup("GuidesPopup");
-        }
-        if (ImGui::BeginPopup("GuidesPopup")) {
-            static const char* kGuideNames[] = {"None", "Dot Grid", "Square Grid", "1-Pt Perspective", "2-Pt Perspective"};
-            for (int i = 0; i < 5; ++i) {
-                if (ImGui::Selectable(kGuideNames[i], static_cast<int>(state.guideMode) == i)) {
-                    state.guideMode = static_cast<GuideOverlayMode>(i);
-                }
-            }
-            ImGui::Separator();
-            ImGui::Checkbox("Show Navigator", &state.showMinimap);
-            ImGui::EndPopup();
-        }
+        const float centerTextW = ImGui::CalcTextSize(centerBuf).x;
+        const float btnW = 28.0f;
+        const float btnH = 22.0f;
+        const float controlsW = btnW * 3.0f + 6.0f;
+        const float rightStartX = std::max(120.0f, io.DisplaySize.x - controlsW);
+        const float centerX = std::clamp((io.DisplaySize.x - centerTextW) * 0.5f,
+                                         92.0f, std::max(92.0f, rightStartX - centerTextW - 12.0f));
 
-        ImGui::SameLine(0, 2);
-        if (ui::studioIconButton("HdrSym", ui::StudioIcon::Symmetry, ImVec2(30, 30),
-                                 state.symmetry.mode != SymmetryMode::None, "Symmetry Ruler")) {
-            ImGui::OpenPopup("SymmetryPopup");
-        }
-        if (ImGui::BeginPopup("SymmetryPopup")) {
-            static const char* kSymNames[] = {"Off", "Vertical Mirror", "Horizontal Mirror", "Quad Mirror", "Radial Kaleidoscope"};
-            for (int i = 0; i < 5; ++i) {
-                if (ImGui::Selectable(kSymNames[i], static_cast<int>(state.symmetry.mode) == i)) {
-                    state.symmetry.mode = static_cast<SymmetryMode>(i);
-                }
-            }
-            if (state.symmetry.mode != SymmetryMode::None) {
-                ImGui::Separator();
-                ImGui::DragFloat2("Pivot", &state.symmetry.pivotX, 1.0f, -4000.0f, 4000.0f, "%.0f");
-                if (state.symmetry.mode == SymmetryMode::Radial) {
-                    ImGui::SliderInt("Slices", &state.symmetry.radialSlices, 3, 16);
-                }
-            }
-            ImGui::EndPopup();
-        }
+        ImGui::SetCursorPos(ImVec2(centerX, (headerH - textH) * 0.5f));
+        ImGui::TextUnformatted(centerBuf);
 
-        ImGui::SameLine(0, 2);
-        if (ui::studioIconButton("HdrFlip", ui::StudioIcon::FlipH, ImVec2(30, 30), state.camera.flipX, "Flip View Horizontally [H]")) {
-            state.camera.flipX = !state.camera.flipX;
-        }
-        ImGui::SameLine(0, 2);
-        if (ui::studioIconButton("HdrReset", ui::StudioIcon::ZoomReset, ImVec2(30, 30), false, "Reset Camera View [0]")) {
-            state.camera.reset();
-        }
+        state.headerDragMinX = 28.0f;
+        state.headerDragMaxX = rightStartX;
 
-        state.headerDragMinX = ImGui::GetItemRectMax().x + 10.0f;
-
-        // Centered Document Title + Zoom Pill (inside native drag strip)
-        std::string docLabel = std::filesystem::path(state.projectPath).filename().string();
-        char centerTitle[160];
-        std::snprintf(centerTitle, sizeof(centerTitle), "%s  •  %.0f%%", docLabel.c_str(), state.camera.zoom * 100.0f);
-        ImVec2 cSz = ImGui::CalcTextSize(centerTitle);
-        float centerX = std::max(state.headerDragMinX + 16.0f, (io.DisplaySize.x - cSz.x) * 0.5f);
-        ImGui::SetCursorPos(ImVec2(centerX, 11.0f));
-        ImGui::TextDisabled("%s", centerTitle);
-
-        // Right Studio Quick Cluster (Procreate style) + Native Windows Min/Max/Close
-        const float rightClusterW = 290.0f;
-        float rightStartX = std::max(centerX + cSz.x + 16.0f, io.DisplaySize.x - rightClusterW);
-        state.headerDragMaxX = rightStartX - 8.0f;
-
-        ImGui::SetCursorPos(ImVec2(rightStartX, 5.0f));
-        if (ui::studioIconButton("HdrBrush", ui::StudioIcon::Pencil, ImVec2(30, 30),
-                                 state.activeTool == ToolKind::Brush && state.showRightDock && state.rightDockTab == 0,
-                                 "Brush Studio [B]")) {
-            state.activeTool = ToolKind::Brush;
-            state.brush.eraser = false;
-            state.showRightDock = true;
-            state.rightDockTab = 0;
-        }
-        ImGui::SameLine(0, 3);
-        if (ui::studioIconButton("HdrEraser", ui::StudioIcon::Eraser, ImVec2(30, 30),
-                                 state.activeTool == ToolKind::Eraser, "Eraser [E]")) {
-            state.activeTool = ToolKind::Eraser;
-            state.brush.eraser = true;
-        }
-        ImGui::SameLine(0, 3);
-        if (ui::studioIconButton("HdrLayers", ui::StudioIcon::Layers, ImVec2(30, 30),
-                                 state.showRightDock && state.rightDockTab == 2, "Layers Panel")) {
-            if (state.showRightDock && state.rightDockTab == 2) state.showRightDock = false;
-            else { state.showRightDock = true; state.rightDockTab = 2; }
-        }
-        ImGui::SameLine(0, 6);
-
-        // Procreate-style live circular Color Dot button
-        ImGui::PushID("HdrColorDot");
-        ImVec2 dotStart = ImGui::GetCursorScreenPos();
-        if (ImGui::InvisibleButton("##colordot", ImVec2(28, 30))) {
-            if (state.showRightDock && state.rightDockTab == 1) state.showRightDock = false;
-            else { state.showRightDock = true; state.rightDockTab = 1; }
-        }
-        ImVec2 dotCenter(dotStart.x + 14.0f, dotStart.y + 15.0f);
-        ImU32 curColU32 = IM_COL32(
-            static_cast<int>(std::clamp(state.colorSRGB[0], 0.0f, 1.0f) * 255.0f),
-            static_cast<int>(std::clamp(state.colorSRGB[1], 0.0f, 1.0f) * 255.0f),
-            static_cast<int>(std::clamp(state.colorSRGB[2], 0.0f, 1.0f) * 255.0f), 255);
-        hdl->AddCircleFilled(dotCenter, 10.5f, curColU32, 24);
-        hdl->AddCircle(dotCenter, 10.5f, IM_COL32(242, 241, 245, 220), 24, 1.5f);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Color Palette");
-        ImGui::PopID();
-
-        ImGui::SameLine(0, 4);
-        if (ui::studioIconButton("HdrZen", ui::StudioIcon::Zen, ImVec2(30, 30), false, "Zen Mode [Tab]")) {
-            state.zenMode = true;
-        }
-
-        // Divider before Windows controls
-        ImGui::SameLine(0, 8);
-        ImVec2 divPos = ImGui::GetCursorScreenPos();
-        hdl->AddLine(ImVec2(divPos.x, 10.0f), ImVec2(divPos.x, 30.0f), IM_COL32(72, 70, 82, 200), 1.0f);
-        ImGui::Dummy(ImVec2(6.0f, 30.0f));
-        ImGui::SameLine(0, 2);
-
-        if (ui::studioIconButton("WinMin", ui::StudioIcon::Minimize, ImVec2(32, 30), false, "Minimize")) {
+        ImGui::SetCursorPos(ImVec2(rightStartX, (headerH - btnH) * 0.5f));
+        if (ui::studioIconButton("WinMin", ui::StudioIcon::Minimize, ImVec2(btnW, btnH), false, "Minimize")) {
             actions.wantMinimize = true;
         }
         ImGui::SameLine(0, 0);
         if (ui::studioIconButton("WinMax", state.isMaximized ? ui::StudioIcon::Restore : ui::StudioIcon::Maximize,
-                                 ImVec2(32, 30), false, state.isMaximized ? "Restore" : "Maximize")) {
+                                 ImVec2(btnW, btnH), false, state.isMaximized ? "Restore" : "Maximize")) {
             actions.wantToggleMaximize = true;
         }
         ImGui::SameLine(0, 0);
-        if (ui::studioIconButton("WinClose", ui::StudioIcon::Close, ImVec2(34, 30), false, "Close", true)) {
+        if (ui::studioIconButton("WinClose", ui::StudioIcon::Close, ImVec2(btnW, btnH), false, "Close", true)) {
             actions.wantClose = true;
         }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(4);
 
-        if (openNewConfirm) ImGui::OpenPopup("ConfirmNewPopup");
-        if (ImGui::BeginPopupModal("ConfirmNewPopup", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextUnformatted("Clear all layers and start a fresh blank canvas?");
-            ImGui::Separator();
-            if (ImGui::Button("Create New", ImVec2(110, 0))) {
-                actions.wantNewDoc = true;
-                ImGui::CloseCurrentPopup();
+    // Spacious menu bar directly below the 28px titlebar (File only)
+    const float menuH = 30.0f;
+    ImGui::SetNextWindowPos(ImVec2(0.0f, headerH), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, menuH), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 4.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(100.0f, menuH));
+    ImGuiWindowFlags menuWinFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                    ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+                                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                    ImGuiWindowFlags_MenuBar;
+    if (ImGui::Begin("##AtelierMenuBar", nullptr, menuWinFlags)) {
+        ImDrawList* mdl = ImGui::GetWindowDrawList();
+        mdl->AddLine(ImVec2(0.0f, headerH + menuH - 1.0f), ImVec2(io.DisplaySize.x, headerH + menuH - 1.0f),
+                     IM_COL32(54, 52, 63, 180), 1.0f);
+        if (ImGui::BeginMenuBar()) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 8.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(12.0f, 7.0f));
+            if (ImGui::BeginMenu("File")) {
+                if (ImGui::MenuItem("New...", "Ctrl+N")) {
+                    actions.wantNewDoc = true;
+                }
+                if (ImGui::MenuItem("Open...", "Ctrl+O")) {
+                    actions.wantOpenDialog = true;
+                }
+                if (ImGui::BeginMenu("Recent (F)")) {
+                    if (state.recentFiles.empty()) {
+                        ImGui::MenuItem("(No recent files)", nullptr, false, false);
+                    } else {
+                        for (size_t ri = 0; ri < state.recentFiles.size(); ++ri) {
+                            const auto& path = state.recentFiles[ri];
+                            std::string label = std::filesystem::path(path).filename().string();
+                            if (label.empty()) label = path;
+                            std::string itemLabel = label + "##recent_" + std::to_string(ri);
+                            if (ImGui::MenuItem(itemLabel.c_str())) {
+                                actions.wantOpenRecentPath = path;
+                            }
+                            if (ImGui::IsItemHovered()) {
+                                ImGui::SetTooltip("%s", path.c_str());
+                            }
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Close", "Ctrl+W")) {
+                    actions.wantCloseDoc = true;
+                }
+                if (ImGui::MenuItem("Save", "Ctrl+S")) {
+                    actions.wantSaveProject = true;
+                }
+                if (ImGui::MenuItem("Save as...", "Shift+Alt+S")) {
+                    actions.wantSaveAsDialog = true;
+                }
+                ImGui::EndMenu();
             }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(90, 0))) {
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
+            ImGui::PopStyleVar(2);
+            ImGui::EndMenuBar();
         }
     }
     ImGui::End();
-    ImGui::PopStyleVar(3);
-
-    // =========================================================================
-    // 2. CLIP STUDIO PAINT-INSPIRED SLIM LEFT ICON TOOL RAIL (46px wide)
-    // =========================================================================
-    const float railX = 12.0f;
-    const float railY = 52.0f;
-    ImGui::SetNextWindowPos(ImVec2(railX, railY), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.95f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
-    ImGuiWindowFlags railFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                                 ImGuiWindowFlags_NoSavedSettings;
-    if (ImGui::Begin("##ToolRail", nullptr, railFlags)) {
-        auto railBtn = [&](const char* id, ui::StudioIcon icon, ToolKind k, const char* tip) {
-            bool active = (state.activeTool == k);
-            if (ui::studioIconButton(id, icon, ImVec2(32, 32), active, tip)) {
-                state.activeTool = k;
-                state.brush.eraser = (k == ToolKind::Eraser);
-            }
-        };
-        railBtn("TBrush", ui::StudioIcon::Pencil,     ToolKind::Brush,       "Pencil / Brush  [B]");
-        railBtn("TErase", ui::StudioIcon::Eraser,     ToolKind::Eraser,      "Eraser  [E]");
-        railBtn("TEye",   ui::StudioIcon::Eyedropper, ToolKind::Eyedropper,  "Eyedropper  [I]");
-        railBtn("TFill",  ui::StudioIcon::Bucket,     ToolKind::Fill,        "Flood Fill  [G]");
-        ImGui::Separator();
-        railBtn("TLine",  ui::StudioIcon::Line,       ToolKind::Line,        "Line  [L]");
-        railBtn("TRect",  ui::StudioIcon::Rect,       ToolKind::Rect,        "Rectangle  [U]");
-        railBtn("TEll",   ui::StudioIcon::Ellipse,    ToolKind::Ellipse,     "Ellipse  [O]");
-        ImGui::Separator();
-        railBtn("TSelR",  ui::StudioIcon::SelectRect, ToolKind::SelectRect,  "Rect Select  [M]");
-        railBtn("TLasso", ui::StudioIcon::Lasso,      ToolKind::SelectLasso, "Lasso  [W]");
-        railBtn("TXform", ui::StudioIcon::Transform,  ToolKind::Transform,   "Transform  [T]");
-        railBtn("TText",  ui::StudioIcon::Text,       ToolKind::Text,        "Text Layer  [X]");
-        railBtn("TPan",   ui::StudioIcon::Pan,        ToolKind::Pan,         "Pan Canvas  [Space]");
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-
-    // =========================================================================
-    // 3. PROCREATE-STYLE FLOATING VERTICAL SIZE / OPACITY / UNDO RAIL
-    // =========================================================================
-    const float proY = std::max(54.0f, (io.DisplaySize.y - 310.0f) * 0.5f);
-    ImGui::SetNextWindowPos(ImVec2(66.0f, proY), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.92f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 5.0f));
-    if (ImGui::Begin("##ProcreateSliders", nullptr, railFlags)) {
-        verticalProcreateSlider("ProSize", &state.brush.size, 1.0f, 240.0f, ImVec2(26, 108), "Size: %.1f px", true);
-        if (ui::studioIconButton("ProPick", ui::StudioIcon::Eyedropper, ImVec2(26, 24),
-                                 state.activeTool == ToolKind::Eyedropper, "Eyedropper [I]", false, 14.0f)) {
-            state.activeTool = ToolKind::Eyedropper;
-        }
-        verticalProcreateSlider("ProOpacity", &state.brush.opacity, 0.05f, 1.0f, ImVec2(26, 108), "Opacity: %.0f%%", false);
-        ImGui::Separator();
-        ImGui::BeginDisabled(!doc.canUndo());
-        if (ui::studioIconButton("ProUndo", ui::StudioIcon::Undo, ImVec2(26, 24), false, "Undo [Ctrl+Z]", false, 14.0f)) {
-            actions.wantUndo = true;
-        }
-        ImGui::EndDisabled();
-        ImGui::BeginDisabled(!doc.canRedo());
-        if (ui::studioIconButton("ProRedo", ui::StudioIcon::Redo, ImVec2(26, 24), false, "Redo [Ctrl+Y]", false, 14.0f)) {
-            actions.wantRedo = true;
-        }
-        ImGui::EndDisabled();
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(2);
-
-    // Contextual sub-tool pill for Rect/Ellipse Filled or Transform parameters
-    if (state.activeTool == ToolKind::Rect || state.activeTool == ToolKind::Ellipse ||
-        (state.activeTool == ToolKind::Transform && state.selection.active)) {
-        ImGui::SetNextWindowPos(ImVec2(114.0f, 52.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.95f);
-        if (ImGui::Begin("##SubToolPill", nullptr, railFlags)) {
-            if (state.activeTool == ToolKind::Rect || state.activeTool == ToolKind::Ellipse) {
-                ImGui::Checkbox("Filled Shape", &state.shapeFilled);
-            } else {
-                ImGui::SetNextItemWidth(90); ImGui::DragFloat("##tdx", &state.transformDX, 1.0f, -2000.0f, 2000.0f, "dX %.0f");
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::DragFloat("##tdy", &state.transformDY, 1.0f, -2000.0f, 2000.0f, "dY %.0f");
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##tsc", &state.transformScale, 0.2f, 3.0f, "x%.2f");
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(90); ImGui::SliderFloat("##trot", &state.transformRotDeg, -180.0f, 180.0f, "%.0f deg");
-                ImGui::SameLine();
-                if (ImGui::Button("Apply")) actions.wantApplyTransform = true;
-                ImGui::SameLine();
-                if (ImGui::Button("Clear")) state.selection.clear();
-            }
-        }
-        ImGui::End();
-    }
-
-    // =========================================================================
-    // 4. COLLAPSIBLE CLIP STUDIO PAINT RIGHT STUDIO DOCK
-    // =========================================================================
-    if (state.showRightDock) {
-        const float dockW = 286.0f;
-        const float dockH = std::max(320.0f, io.DisplaySize.y - headerH - 28.0f);
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - dockW, headerH), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(dockW, dockH), ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-        ImGuiWindowFlags dockFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-        if (ImGui::Begin("##RightStudioDock", nullptr, dockFlags)) {
-            // Top Icon+Text Tab Strip
-            auto dockTab = [&](const char* label, int tabIdx, float w) {
-                bool sel = (state.rightDockTab == tabIdx);
-                if (sel) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.706f, 0.325f, 0.035f, 1.0f));
-                if (ImGui::Button(label, ImVec2(w, 26.0f))) state.rightDockTab = tabIdx;
-                if (sel) ImGui::PopStyleColor();
-            };
-            dockTab("Brush",  0, 58.0f); ImGui::SameLine(0, 4);
-            dockTab("Color",  1, 56.0f); ImGui::SameLine(0, 4);
-            dockTab("Layers", 2, 60.0f); ImGui::SameLine(0, 4);
-            dockTab("Boards", 3, 60.0f); ImGui::SameLine(0, 4);
-            if (ImGui::Button(">", ImVec2(22.0f, 26.0f))) state.showRightDock = false;
-            ImGui::Separator();
-
-            if (state.rightDockTab == 0) {
-                // --- BRUSH STUDIO TAB ---
-                bool presetEraser = (state.activeTool == ToolKind::Eraser);
-                features::renderBrushPresetsShelf(state.brush, presetEraser, state.activePresetIdx);
-                if (presetEraser != (state.activeTool == ToolKind::Eraser)) {
-                    state.activeTool = presetEraser ? ToolKind::Eraser : ToolKind::Brush;
-                }
-                ImGui::Separator();
-                static const char* kTipNames[] = {
-                    "Soft Round", "Hard Round", "Charcoal", "Calligraphy", "Speckle",
-                    "HB Pencil (CSP)", "6B Soft Pencil", "0.5 Mech Pencil"
-                };
-                int tipIdx = static_cast<int>(state.brush.tip);
-                if (ImGui::Combo("Tip", &tipIdx, kTipNames, IM_ARRAYSIZE(kTipNames))) {
-                    state.brush.tip = static_cast<BrushTipKind>(tipIdx);
-                }
-                ImGui::SliderFloat("Size", &state.brush.size, 1.0f, 240.0f, "%.1f px");
-                ImGui::SliderFloat("Hardness", &state.brush.hardness, 0.0f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Opacity", &state.brush.opacity, 0.05f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Flow", &state.brush.flow, 0.05f, 1.0f, "%.2f");
-                ImGui::SliderFloat("Spacing", &state.brush.spacing, 0.04f, 0.8f, "%.2f");
-                if (ImGui::TreeNodeEx("Dynamics", ImGuiTreeNodeFlags_DefaultOpen)) {
-                    ImGui::SliderFloat("Scatter", &state.brush.scatter, 0.0f, 1.5f, "%.2f");
-                    ImGui::SliderFloat("Stabilizer", &state.brush.stabilizer, 0.0f, 0.9f, "%.2f");
-                    ImGui::SliderFloat("Sensitivity", &state.brush.pressureGamma, 0.40f, 2.40f, "%.2f");
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-                        ImGui::SetTooltip("<1.0 softer touch, >1.0 firmer control");
-                    }
-                    ImGui::SliderFloat("Angle", &state.brush.angleDeg, -180.0f, 180.0f, "%.0f deg");
-                    ImGui::SliderFloat("Roundness", &state.brush.roundness, 0.1f, 1.0f, "%.2f");
-                    ImGui::Checkbox("Pressure -> Size", &state.brush.pressureSize);
-                    ImGui::Checkbox("Pressure -> Opacity", &state.brush.pressureOpacity);
-                    ImGui::Checkbox("Tilt -> Angle", &state.brush.tiltAngle);
-                    ImGui::TreePop();
-                }
-            } else if (state.rightDockTab == 1) {
-                // --- COLOR STUDIO TAB ---
-                int cm = static_cast<int>(state.colorMode);
-                if (ImGui::RadioButton("HSV Wheel", &cm, 0)) state.colorMode = ColorWheelMode::HSV;
-                ImGui::SameLine();
-                if (ImGui::RadioButton("OKLCH", &cm, 1)) state.colorMode = ColorWheelMode::OKLCH;
-
-                if (state.colorMode == ColorWheelMode::HSV) {
-                    ImGui::SetCursorPosX((ImGui::GetContentRegionAvail().x - 180.0f) * 0.5f + 10.0f);
-                    ImGui::SetNextItemWidth(180.0f);
-                    if (ImGui::ColorPicker3("##ColorWheel", state.colorSRGB,
-                                            ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoSidePreview |
-                                            ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoInputs)) {
-                        state.syncColorFromSRGB();
-                    }
-                } else {
-                    ImVec4 swatchCol(state.colorSRGB[0], state.colorSRGB[1], state.colorSRGB[2], 1.0f);
-                    ImGui::ColorButton("##OklchPreview", swatchCol, ImGuiColorEditFlags_NoTooltip,
-                                       ImVec2(ImGui::GetContentRegionAvail().x, 26.0f));
-                    bool ch = false;
-                    ch |= ImGui::SliderFloat("Lightness (L)", &state.oklch.L, 0.0f, 1.0f, "%.3f");
-                    ch |= ImGui::SliderFloat("Chroma (C)", &state.oklch.C, 0.0f, 0.34f, "%.3f");
-                    ch |= ImGui::SliderFloat("Hue (h)", &state.oklch.h, 0.0f, 360.0f, "%.0f deg");
-                    if (ch) state.syncColorFromOKLCH();
-                }
-
-                ImGui::Separator();
-                ImGui::TextDisabled("STUDIO PALETTE");
-                const auto& swatches = defaultStudioSwatches();
-                for (size_t i = 0; i < swatches.size(); ++i) {
-                    if (i % 6 != 0) ImGui::SameLine();
-                    ImGui::PushID(static_cast<int>(i));
-                    ImVec4 sc(swatches[i].r, swatches[i].g, swatches[i].b, 1.0f);
-                    if (ImGui::ColorButton("##sw", sc, 0, ImVec2(36.0f, 22.0f))) {
-                        state.colorSRGB[0] = swatches[i].r;
-                        state.colorSRGB[1] = swatches[i].g;
-                        state.colorSRGB[2] = swatches[i].b;
-                        state.syncColorFromSRGB();
-                    }
-                    ImGui::PopID();
-                }
-                ImGui::Separator();
-                ImGui::TextDisabled("STUDIO APPEARANCE");
-                int tIdx = static_cast<int>(state.theme);
-                static const char* kThemeNames[] = {"Atelier Warm Graphite", "Obsidian Cobalt"};
-                if (ImGui::Combo("Theme", &tIdx, kThemeNames, IM_ARRAYSIZE(kThemeNames))) {
-                    state.theme = static_cast<StudioThemeKind>(tIdx);
-                    applyStudioTheme(state.theme);
-                }
-                ImGui::Checkbox("Show Canvas Navigator", &state.showMinimap);
-            } else if (state.rightDockTab == 2) {
-                // --- LAYERS & PINNED PAPER BACKGROUND TAB ---
-                if (ImGui::Button("+ Layer")) {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "Layer %zu", doc.layers().size() + 1);
-                    doc.addLayer(buf);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("+ Text")) {
-                    Layer& tl = doc.addLayer("Text Layer");
-                    tl.textData.isTextLayer = true;
-                    tl.textData.text = "Atelier Note";
-                    tl.textData.x = state.camera.x - 100.0f;
-                    tl.textData.y = state.camera.y - 24.0f;
-                    tl.textData.fontSize = 42.0f;
-                    tl.textData.colorSRGB[0] = state.colorSRGB[0];
-                    tl.textData.colorSRGB[1] = state.colorSRGB[1];
-                    tl.textData.colorSRGB[2] = state.colorSRGB[2];
-                    actions.wantRasterizeActiveText = true;
-                }
-                ImGui::SameLine();
-                ImGui::BeginDisabled(doc.layers().size() <= 1);
-                if (ImGui::Button("Del")) doc.deleteLayer(doc.activeLayerIndex());
-                ImGui::EndDisabled();
-
-                Layer& cur = doc.activeLayer();
-                int bm = static_cast<int>(cur.blendMode);
-                if (ImGui::Combo("Blend", &bm, "Normal\0Multiply\0Screen\0Overlay\0Add\0")) {
-                    cur.blendMode = static_cast<BlendMode>(bm);
-                    doc.markAllCompositeDirty();
-                }
-                if (ImGui::SliderFloat("Layer Opacity", &cur.opacity, 0.0f, 1.0f, "%.2f")) {
-                    doc.markAllCompositeDirty();
-                }
-                ImGui::Checkbox("Alpha Lock", &cur.alphaLock);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Up") && doc.activeLayerIndex() + 1 < doc.layers().size()) {
-                    doc.moveLayer(doc.activeLayerIndex(), doc.activeLayerIndex() + 1);
-                }
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Dn") && doc.activeLayerIndex() > 0) {
-                    doc.moveLayer(doc.activeLayerIndex(), doc.activeLayerIndex() - 1);
-                }
-
-                if (cur.textData.isTextLayer) {
-                    ImGui::Separator();
-                    char tbuf[256]{};
-                    std::strncpy(tbuf, cur.textData.text.c_str(), sizeof(tbuf) - 1);
-                    if (ImGui::InputText("Text", tbuf, sizeof(tbuf))) {
-                        cur.textData.text = tbuf;
-                        actions.wantRasterizeActiveText = true;
-                    }
-                    if (ImGui::SliderFloat("Font Px", &cur.textData.fontSize, 12.0f, 140.0f, "%.0f")) {
-                        actions.wantRasterizeActiveText = true;
-                    }
-                    if (ImGui::DragFloat2("Text Pos", &cur.textData.x, 1.0f, -4000.0f, 4000.0f, "%.0f")) {
-                        actions.wantRasterizeActiveText = true;
-                    }
-                    if (ImGui::ColorEdit3("Text Color", cur.textData.colorSRGB)) {
-                        actions.wantRasterizeActiveText = true;
-                    }
-                }
-
-                ImGui::Separator();
-                // Scrollable layer list leaving room for pinned Background Color row at bottom
-                float listH = std::max(100.0f, ImGui::GetContentRegionAvail().y - 108.0f);
-                if (ImGui::BeginChild("##LayerStack", ImVec2(0, listH), false)) {
-                    for (int i = static_cast<int>(doc.layers().size()) - 1; i >= 0; --i) {
-                        auto& l = doc.layers()[static_cast<size_t>(i)];
-                        ImGui::PushID(static_cast<int>(l->id));
-                        bool vis = l->visible;
-                        if (ImGui::Checkbox("##v", &vis)) {
-                            l->visible = vis;
-                            doc.markAllCompositeDirty();
-                        }
-                        ImGui::SameLine();
-                        bool selected = (static_cast<size_t>(i) == doc.activeLayerIndex());
-                        char rowLabel[128];
-                        std::snprintf(rowLabel, sizeof(rowLabel), "%s  [%s]%s",
-                                      l->name.c_str(), blendModeName(l->blendMode), l->alphaLock ? " L" : "");
-                        if (ImGui::Selectable(rowLabel, selected)) {
-                            doc.setActiveLayerIndex(static_cast<size_t>(i));
-                        }
-                        ImGui::PopID();
-                    }
-                }
-                ImGui::EndChild();
-
-                // Pinned Procreate/CSP "Background Color" (Paper) layer row
-                ImGui::Separator();
-                ImGui::TextDisabled("PAPER / BACKGROUND COLOR");
-                ImGui::ColorEdit3("##CanvasPaperBg", state.canvasBgSRGB, ImGuiColorEditFlags_NoInputs);
-                ImGui::SameLine();
-                if (ImGui::SmallButton("White")) { state.canvasBgSRGB[0] = state.canvasBgSRGB[1] = state.canvasBgSRGB[2] = 1.0f; }
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Warm")) { state.canvasBgSRGB[0] = 0.969f; state.canvasBgSRGB[1] = 0.953f; state.canvasBgSRGB[2] = 0.918f; }
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Gray")) { state.canvasBgSRGB[0] = 0.898f; state.canvasBgSRGB[1] = 0.906f; state.canvasBgSRGB[2] = 0.922f; }
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Dark")) { state.canvasBgSRGB[0] = 0.078f; state.canvasBgSRGB[1] = 0.086f; state.canvasBgSRGB[2] = 0.106f; }
-            } else {
-                // --- ARTBOARDS TAB ---
-                if (ImGui::Button("+ 1024x640")) {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "Artboard %zu", doc.artboards().size() + 1);
-                    doc.addArtboard(buf, static_cast<int32_t>(state.camera.x) - 512,
-                                    static_cast<int32_t>(state.camera.y) - 320, 1024, 640);
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("+ 1080x1080")) {
-                    char buf[64];
-                    std::snprintf(buf, sizeof(buf), "Square %zu", doc.artboards().size() + 1);
-                    doc.addArtboard(buf, static_cast<int32_t>(state.camera.x) - 540,
-                                    static_cast<int32_t>(state.camera.y) - 540, 1080, 1080);
-                }
-                ImGui::Separator();
-                for (size_t i = 0; i < doc.artboards().size(); ++i) {
-                    auto& ab = doc.artboards()[i];
-                    ImGui::PushID(static_cast<int>(ab.id));
-                    bool sel = (static_cast<int>(i) == doc.activeArtboardIndex());
-                    if (ImGui::Selectable(ab.name.c_str(), sel)) {
-                        doc.setActiveArtboardIndex(static_cast<int>(i));
-                    }
-                    if (sel) {
-                        char nbuf[64]{};
-                        std::strncpy(nbuf, ab.name.c_str(), sizeof(nbuf) - 1);
-                        if (ImGui::InputText("Name", nbuf, sizeof(nbuf))) ab.name = nbuf;
-                        ImGui::DragInt2("XY", &ab.x, 2.0f, -10000, 10000);
-                        int wh[2] = {ab.width, ab.height};
-                        if (ImGui::DragInt2("WH", wh, 2.0f, 16, 8192)) {
-                            ab.width = std::max(16, wh[0]);
-                            ab.height = std::max(16, wh[1]);
-                        }
-                        ImGui::Checkbox("Clip to Artboard", &ab.clipToArtboard);
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Focus")) {
-                            state.camera.x = static_cast<float>(ab.x) + static_cast<float>(ab.width) * 0.5f;
-                            state.camera.y = static_cast<float>(ab.y) + static_cast<float>(ab.height) * 0.5f;
-                        }
-                        ImGui::SameLine();
-                        if (ImGui::SmallButton("Del")) {
-                            doc.removeArtboard(i);
-                            ImGui::PopID();
-                            break;
-                        }
-                    }
-                    ImGui::PopID();
-                }
-            }
-        }
-        ImGui::End();
-        ImGui::PopStyleVar();
-    }
-
-    // =========================================================================
-    // 5. OPTIONAL NAVIGATOR & CANVAS CURSOR VISIBILITY
-    // =========================================================================
-    features::renderCanvasMinimap(state.camera, doc, state.canvasBgSRGB, io.DisplaySize, state.showMinimap);
+    ImGui::PopStyleVar(5);
 
     const bool overUI =
         io.WantCaptureMouse ||
-        ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow |
-                               ImGuiHoveredFlags_AllowWhenBlockedByPopup |
-                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
-        ImGui::IsAnyItemHovered() ||
         (state.hasCursorPos && isPointOverStudioChrome(state.cursorScreenPos.x, state.cursorScreenPos.y,
                                                        state, io.DisplaySize.x, io.DisplaySize.y));
     if (!overUI) {
@@ -1055,41 +523,6 @@ void renderStudioUI(StudioState& state,
             drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));
         }
     }
-
-    // =========================================================================
-    // 6. SLIM BOTTOM STUDIO FOOTER STRIP (28px tall)
-    // =========================================================================
-    const float footerH = 28.0f;
-    ImGui::SetNextWindowPos(ImVec2(0.0f, io.DisplaySize.y - footerH), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x, footerH), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f, 5.0f));
-    if (ImGui::Begin("##AtelierFooter", nullptr, hdrFlags)) {
-        ImGui::GetWindowDrawList()->AddLine(
-            ImVec2(0.0f, io.DisplaySize.y - footerH),
-            ImVec2(io.DisplaySize.x, io.DisplaySize.y - footerH),
-            IM_COL32(54, 52, 63, 210), 1.0f);
-
-        const auto& presets = features::studioBrushPresets();
-        const char* activeBrushName = (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size()))
-            ? presets[static_cast<size_t>(state.activePresetIdx)].name
-            : "Custom";
-
-        ImGui::TextDisabled("Pos (%.0f, %.0f)  |  Zoom %.0f%%  |  Rot %.0f deg  |  %s (%.0f px)  |  Layers %zu  |  Tiles %zu RAM / %zu GPU  |  %.0f FPS",
-                            state.cursorCanvasPos.x, state.cursorCanvasPos.y,
-                            state.camera.zoom * 100.0f,
-                            state.camera.rotation * 57.29578f,
-                            activeBrushName, state.brush.size,
-                            doc.layers().size(),
-                            doc.totalRAMTiles(), gpuTiles, state.fps);
-        if (state.statusToastTimer > 0.0f && !state.statusToast.empty()) {
-            ImGui::SameLine(0, 16);
-            ImGui::TextColored(ImVec4(0.961f, 0.620f, 0.043f, 1.0f), "[%s]", state.statusToast.c_str());
-        }
-    }
-    ImGui::End();
-    ImGui::PopStyleVar(3);
 }
 
 } // namespace canvas

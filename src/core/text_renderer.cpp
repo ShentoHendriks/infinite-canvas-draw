@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <unordered_map>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -49,7 +51,24 @@ FreeTypeCache& ftCache() {
 } // namespace
 
 std::string findDefaultSystemFont() {
-    const char* candidates[] = {
+    std::vector<std::string> candidates = {
+        "assets/fonts/SF-Pro-Text-Regular.otf",
+        "assets/fonts/SF-Pro-Display-Regular.otf",
+        "assets/fonts/SF-Pro.ttf",
+        "assets/fonts/SFPro.ttf",
+        "C:/Windows/Fonts/SF-Pro-Text-Regular.otf",
+        "C:/Windows/Fonts/SF-Pro-Display-Regular.otf",
+        "C:/Windows/Fonts/SF-Pro.ttf",
+        "C:/Windows/Fonts/SFPro.ttf"
+    };
+    if (const char* localApp = std::getenv("LOCALAPPDATA")) {
+        std::string userFonts = std::string(localApp) + "/Microsoft/Windows/Fonts/";
+        candidates.push_back(userFonts + "SF-Pro-Text-Regular.otf");
+        candidates.push_back(userFonts + "SF-Pro-Display-Regular.otf");
+        candidates.push_back(userFonts + "SF-Pro.ttf");
+        candidates.push_back(userFonts + "SFPro.ttf");
+    }
+    candidates.insert(candidates.end(), {
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/consola.ttf",
@@ -57,9 +76,9 @@ std::string findDefaultSystemFont() {
         "/System/Library/Fonts/Helvetica.ttc",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf"
-    };
-    for (const char* p : candidates) {
-        if (fs::exists(p)) return std::string(p);
+    });
+    for (const auto& p : candidates) {
+        if (fs::exists(p)) return p;
     }
     return "";
 }

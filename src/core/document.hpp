@@ -97,6 +97,12 @@ struct TextLayerData {
     std::string fontPath;
 };
 
+struct VectorStroke {
+    BrushSettings brush;
+    bool alphaLock = false;
+    std::vector<StrokeSample> samples;
+};
+
 struct Layer {
     uint64_t id = 1;
     std::string name = "Layer 1";
@@ -106,6 +112,9 @@ struct Layer {
     BlendMode blendMode = BlendMode::Normal;
     SparseTileGrid grid;
     TextLayerData textData;
+    std::vector<VectorStroke> vectorStrokes;
+    size_t replayedStrokeCount = 0;
+    bool hasRasterOnlyEdits = false;
 
     explicit Layer(uint64_t layerId, std::string layerName, size_t maxTiles = 2048)
         : id(layerId), name(std::move(layerName)), grid(maxTiles) {}
@@ -131,6 +140,9 @@ struct UndoTransaction {
     uint64_t layerId = 0;
     std::string label;
     std::vector<TileDelta> deltas;
+    std::vector<VectorStroke> addedStrokes;
+    bool hasRasterOnlyEditsBefore = false;
+    bool hasRasterOnlyEditsAfter = false;
 };
 
 class Document {
@@ -236,6 +248,27 @@ public:
         pendingLayerId_ = activeLayer().id;
         pendingLabel_ = label;
         pendingBeforeTiles_.clear();
+        pendingAddedStrokes_.clear();
+        pendingRasterOnlyBefore_ = activeLayer().hasRasterOnlyEdits;
+    }
+
+    void recordVectorStroke(VectorStroke stroke) {
+        if (stroke.samples.empty()) return;
+        Layer* layer = inTransaction_ ? findLayerById(pendingLayerId_) : &activeLayer();
+        if (!layer) return;
+        const bool wasFullyReplayed = (layer->replayedStrokeCount == layer->vectorStrokes.size());
+        layer->vectorStrokes.push_back(stroke);
+        if (wasFullyReplayed) {
+            layer->replayedStrokeCount = layer->vectorStrokes.size();
+        }
+        if (inTransaction_) {
+            pendingAddedStrokes_.push_back(std::move(stroke));
+        }
+    }
+
+    void markActiveLayerRasterOnly() {
+        Layer* layer = inTransaction_ ? findLayerById(pendingLayerId_) : &activeLayer();
+        if (layer) layer->hasRasterOnlyEdits = true;
     }
 
     void snapshotTileBeforeEdit(const TileKey& key) {
@@ -253,12 +286,17 @@ public:
         Layer* layer = findLayerById(pendingLayerId_);
         if (!layer || pendingBeforeTiles_.empty()) {
             pendingBeforeTiles_.clear();
+            pendingAddedStrokes_.clear();
             return;
         }
 
         UndoTransaction tx;
         tx.layerId = pendingLayerId_;
         tx.label = pendingLabel_;
+        tx.addedStrokes = std::move(pendingAddedStrokes_);
+        tx.hasRasterOnlyEditsBefore = pendingRasterOnlyBefore_;
+        tx.hasRasterOnlyEditsAfter = layer->hasRasterOnlyEdits;
+        pendingAddedStrokes_.clear();
         for (auto& [tk, beforeTile] : pendingBeforeTiles_) {
             TileDelta d;
             d.key = tk;
@@ -275,13 +313,24 @@ public:
                 undoStack_.pop_front();
             }
             redoStack_.clear();
+            revision_++;
         }
+    }
+
+    bool hasPendingReplay() const noexcept {
+        for (const auto& l : layers_) {
+            if (l->replayedStrokeCount < l->vectorStrokes.size()) return true;
+        }
+        return false;
     }
 
     bool canUndo() const noexcept { return !undoStack_.empty(); }
     bool canRedo() const noexcept { return !redoStack_.empty(); }
     size_t undoDepth() const noexcept { return undoStack_.size(); }
     size_t redoDepth() const noexcept { return redoStack_.size(); }
+    bool isUnsaved() const noexcept { return revision_ != savedRevision_ || inTransaction_; }
+    void markSaved() noexcept { savedRevision_ = revision_; }
+    void markUnsaved() noexcept { savedRevision_ = UINT64_MAX; }
 
     bool undo() {
         if (inTransaction_) commitTransaction();
@@ -299,8 +348,14 @@ public:
                 }
                 dirtyCompositeTiles_.insert(d.key);
             }
+            for (size_t i = 0; i < tx.addedStrokes.size() && !layer->vectorStrokes.empty(); ++i) {
+                layer->vectorStrokes.pop_back();
+            }
+            layer->replayedStrokeCount = std::min(layer->replayedStrokeCount, layer->vectorStrokes.size());
+            layer->hasRasterOnlyEdits = tx.hasRasterOnlyEditsBefore;
         }
         redoStack_.push_back(std::move(tx));
+        revision_++;
         return true;
     }
 
@@ -320,8 +375,17 @@ public:
                 }
                 dirtyCompositeTiles_.insert(d.key);
             }
+            const bool wasFullyReplayed = (layer->replayedStrokeCount == layer->vectorStrokes.size());
+            for (const auto& s : tx.addedStrokes) {
+                layer->vectorStrokes.push_back(s);
+            }
+            if (wasFullyReplayed) {
+                layer->replayedStrokeCount = layer->vectorStrokes.size();
+            }
+            layer->hasRasterOnlyEdits = tx.hasRasterOnlyEditsAfter;
         }
         undoStack_.push_back(std::move(tx));
+        revision_++;
         return true;
     }
 
@@ -508,6 +572,8 @@ private:
     uint64_t pendingLayerId_ = 0;
     std::string pendingLabel_;
     std::unordered_map<TileKey, std::unique_ptr<Tile>, TileKeyHash> pendingBeforeTiles_;
+    std::vector<VectorStroke> pendingAddedStrokes_;
+    bool pendingRasterOnlyBefore_ = false;
     std::deque<UndoTransaction> undoStack_;
     std::deque<UndoTransaction> redoStack_;
 
@@ -515,6 +581,8 @@ private:
     std::unordered_set<TileKey, TileKeyHash> dirtyCompositeTiles_;
     bool allCompositeDirty_ = true;
     uint64_t nextCompositeVersion_ = 1;
+    uint64_t revision_ = 0;
+    uint64_t savedRevision_ = 0;
 };
 
 } // namespace canvas
