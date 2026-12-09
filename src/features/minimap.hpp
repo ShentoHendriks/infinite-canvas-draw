@@ -8,13 +8,14 @@
 namespace canvas::features {
 
 // Floating Infinite Canvas Minimap / Navigator (click anywhere to jump camera)
-inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 displaySize, bool enabled) {
+inline void renderCanvasMinimap(Camera& cam, const Document& doc, const float canvasBgSRGB[3],
+                                ImVec2 displaySize, bool enabled) {
     if (!enabled) return;
 
-    const float mapW = 178.0f;
-    const float mapH = 112.0f;
-    ImGui::SetNextWindowPos(ImVec2(14.0f, displaySize.y - mapH - 86.0f), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(mapW + 18.0f, mapH + 38.0f), ImGuiCond_Always);
+    const float mapW = 166.0f;
+    const float mapH = 102.0f;
+    ImGui::SetNextWindowPos(ImVec2(12.0f, displaySize.y - mapH - 72.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(mapW + 16.0f, mapH + 34.0f), ImGuiCond_Always);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
 
     if (ImGui::Begin("Navigator", nullptr, flags)) {
@@ -22,8 +23,15 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
         ImVec2 p1(p0.x + mapW, p0.y + mapH);
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        dl->AddRectFilled(p0, p1, IM_COL32(14, 16, 21, 240), 4.0f);
-        dl->AddRect(p0, p1, IM_COL32(52, 58, 74, 180), 4.0f);
+        ImU32 bgCol = IM_COL32(
+            static_cast<int>(std::clamp(canvasBgSRGB[0], 0.0f, 1.0f) * 255.0f),
+            static_cast<int>(std::clamp(canvasBgSRGB[1], 0.0f, 1.0f) * 255.0f),
+            static_cast<int>(std::clamp(canvasBgSRGB[2], 0.0f, 1.0f) * 255.0f),
+            255);
+        bool lightBg = (canvasBgSRGB[0] * 0.299f + canvasBgSRGB[1] * 0.587f + canvasBgSRGB[2] * 0.114f) > 0.5f;
+
+        dl->AddRectFilled(p0, p1, bgCol, 4.0f);
+        dl->AddRect(p0, p1, IM_COL32(64, 62, 74, 210), 4.0f);
 
         // Compute world bounds encompassing camera + tiles + artboards
         float minX = cam.x - 800.0f, maxX = cam.x + 800.0f;
@@ -82,10 +90,11 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
         }
 
         // Draw Artboards
+        ImU32 abCol = lightBg ? IM_COL32(51, 65, 85, 190) : IM_COL32(226, 232, 240, 175);
         for (const auto& ab : doc.artboards()) {
             ImVec2 a = toMap(static_cast<float>(ab.x), static_cast<float>(ab.y));
             ImVec2 b = toMap(static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y + ab.height));
-            dl->AddRect(a, b, IM_COL32(226, 232, 240, 175), 0.0f, 0, 1.2f);
+            dl->AddRect(a, b, abCol, 0.0f, 0, 1.2f);
         }
 
         // Draw active camera viewport rectangle
@@ -94,7 +103,7 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, ImVec2 display
         Vec2 br = cam.screenToCanvas({displaySize.x, displaySize.y}, vp);
         ImVec2 va = toMap(std::min(tl.x, br.x), std::min(tl.y, br.y));
         ImVec2 vb = toMap(std::max(tl.x, br.x), std::max(tl.y, br.y));
-        dl->AddRect(va, vb, IM_COL32(245, 158, 11, 230), 0.0f, 0, 1.6f);
+        dl->AddRect(va, vb, IM_COL32(245, 158, 11, 235), 0.0f, 0, 1.6f);
 
         // Click-to-jump interaction
         ImGui::InvisibleButton("##MinimapHit", ImVec2(mapW, mapH));

@@ -27,9 +27,9 @@ if errorlevel 1 exit /b 1
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($CaptureDemo -ne "") {
-    & "$repoRoot\build\infinite_canvas.exe" --capture-demo $CaptureDemo
-    exit $LASTEXITCODE
+    $p = Start-Process -FilePath "$repoRoot\build\infinite_canvas.exe" -ArgumentList "--capture-demo", $CaptureDemo -WorkingDirectory "$repoRoot\build" -Wait -PassThru
+    exit $p.ExitCode
 } elseif ($Run) {
-    & "$repoRoot\build\infinite_canvas.exe"
-    exit $LASTEXITCODE
+    Start-Process -FilePath "$repoRoot\build\infinite_canvas.exe" -WorkingDirectory "$repoRoot\build"
+    exit 0
 }

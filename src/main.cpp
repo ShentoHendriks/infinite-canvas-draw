@@ -23,67 +23,67 @@
 
 namespace fs = std::filesystem;
 
-static void buildRichStudioDemo(canvas::Document& doc, canvas::BrushEngine& engine) {
+// Minimal graphite sketch helper ONLY used for --capture-demo automated screenshot verification
+static void paintCaptureDemoPencilSketch(canvas::Document& doc, canvas::BrushEngine& engine) {
     doc.resetAll();
-    // Named Artboard framing the focal piece
-    auto& ab = doc.addArtboard("Hero Poster", -420, -260, 840, 520);
-    ab.clipToArtboard = false;
-
     canvas::ClipRect noClip{};
-    auto drawArc = [&](canvas::Layer& layer, float cx, float cy, float rx, float ry, float a0, float a1,
-                       float r, float g, float b, float size, canvas::BrushTipKind tip) {
-        canvas::BrushSettings bs;
-        bs.size = size;
-        bs.hardness = 0.55f;
-        bs.opacity = 0.92f;
-        bs.flow = 0.80f;
-        bs.spacing = 0.12f;
-        bs.tip = tip;
-        bs.colorR = canvas::srgbToLinear(r);
-        bs.colorG = canvas::srgbToLinear(g);
-        bs.colorB = canvas::srgbToLinear(b);
+    canvas::BrushSettings pencil;
+    pencil.tip = canvas::BrushTipKind::GraphitePencil;
+    pencil.size = 10.0f;
+    pencil.hardness = 0.55f;
+    pencil.opacity = 0.92f;
+    pencil.flow = 0.62f;
+    pencil.spacing = 0.06f;
+    pencil.colorR = canvas::srgbToLinear(0.14f);
+    pencil.colorG = canvas::srgbToLinear(0.15f);
+    pencil.colorB = canvas::srgbToLinear(0.17f);
 
-        const int steps = 90;
-        for (int i = 0; i <= steps; ++i) {
-            float t = static_cast<float>(i) / static_cast<float>(steps);
-            float a = a0 + (a1 - a0) * t;
-            float p = 0.25f + 0.75f * std::sin(t * 3.14159265f);
-            canvas::StrokeSample s{cx + std::cos(a) * rx, cy + std::sin(a) * ry, p, 0.0f, 0.0f};
-            if (i == 0) engine.beginStroke(s);
-            engine.strokeTo(layer.grid, bs, s, layer.alphaLock, noClip);
-        }
-        engine.endStroke();
-    };
-
-    // Layer 1: Atmospheric Cobalt Wash
-    drawArc(doc.activeLayer(), 0.0f, 0.0f, 320.0f, 165.0f, -2.7f, 1.0f, 0.13f, 0.44f, 0.92f, 68.0f, canvas::BrushTipKind::SoftRound);
-
-    // Layer 2: Amber Charcoal Ribbon (Screen blend)
-    auto& ribbonLayer = doc.addLayer("Amber Ribbon");
-    ribbonLayer.blendMode = canvas::BlendMode::Screen;
-    drawArc(ribbonLayer, -24.0f, 16.0f, 260.0f, 130.0f, -2.2f, 1.35f, 0.96f, 0.62f, 0.05f, 40.0f, canvas::BrushTipKind::Charcoal);
-    drawArc(ribbonLayer, 18.0f, -24.0f, 185.0f, 110.0f, -0.5f, 3.4f, 0.98f, 0.86f, 0.48f, 22.0f, canvas::BrushTipKind::FlatCalligraphy);
-
-    // Layer 3: Vermilion Speckle & Geometric Accent (Add blend)
-    auto& glowLayer = doc.addLayer("Radial Glow");
-    glowLayer.blendMode = canvas::BlendMode::Add;
-    glowLayer.opacity = 0.85f;
-    drawArc(glowLayer, -150.0f, -75.0f, 92.0f, 92.0f, 0.0f, 6.28f, 0.95f, 0.34f, 0.22f, 18.0f, canvas::BrushTipKind::SpeckleGrain);
-
-    // Layer 4: Editable FreeType Studio Typography
-    auto& textLayer = doc.addLayer("Title Typography");
-    textLayer.textData.isTextLayer = true;
-    textLayer.textData.text = "INFINITE 16-BIT";
-    textLayer.textData.x = -385.0f;
-    textLayer.textData.y = 178.0f;
-    textLayer.textData.fontSize = 36.0f;
-    textLayer.textData.colorSRGB[0] = 0.93f;
-    textLayer.textData.colorSRGB[1] = 0.94f;
-    textLayer.textData.colorSRGB[2] = 0.96f;
-    canvas::rasterizeTextLayer(textLayer);
-
-    doc.setActiveLayerIndex(1);
+    for (int i = 0; i <= 80; ++i) {
+        float t = static_cast<float>(i) / 80.0f;
+        float a = -2.4f + 4.4f * t;
+        float p = 0.25f + 0.75f * std::sin(t * 3.14159265f);
+        canvas::StrokeSample s{std::cos(a) * 180.0f, std::sin(a) * 105.0f, p, 0.2f, 0.1f};
+        if (i == 0) engine.beginStroke(s);
+        engine.strokeTo(doc.activeLayer().grid, pencil, s, false, noClip);
+    }
+    engine.endStroke();
     doc.markAllCompositeDirty();
+}
+
+struct HitTestContext {
+    canvas::StudioState* state = nullptr;
+};
+
+static SDL_HitTestResult SDLCALL atelierHitTest(SDL_Window* win, const SDL_Point* area, void* data) {
+    auto* ctx = static_cast<HitTestContext*>(data);
+    int w = 0, h = 0;
+    SDL_GetWindowSize(win, &w, &h);
+    const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
+
+    if (!maximized) {
+        constexpr int kEdge = 7;
+        const bool left   = area->x < kEdge;
+        const bool right  = area->x >= (w - kEdge);
+        const bool top    = area->y < kEdge;
+        const bool bottom = area->y >= (h - kEdge);
+
+        if (top && left)     return SDL_HITTEST_RESIZE_TOPLEFT;
+        if (top && right)    return SDL_HITTEST_RESIZE_TOPRIGHT;
+        if (bottom && left)  return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+        if (bottom && right) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+        if (left)            return SDL_HITTEST_RESIZE_LEFT;
+        if (right)           return SDL_HITTEST_RESIZE_RIGHT;
+        if (top)             return SDL_HITTEST_RESIZE_TOP;
+        if (bottom)          return SDL_HITTEST_RESIZE_BOTTOM;
+    }
+
+    if (ctx && ctx->state && area->y >= 0 && area->y < 40) {
+        if (static_cast<float>(area->x) >= ctx->state->headerDragMinX &&
+            static_cast<float>(area->x) <= ctx->state->headerDragMaxX) {
+            return SDL_HITTEST_DRAGGABLE;
+        }
+    }
+    return SDL_HITTEST_NORMAL;
 }
 
 int main(int argc, char** argv) {
@@ -99,8 +99,8 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    SDL_WindowFlags winFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    SDL_Window* window = SDL_CreateWindow("Infinite Canvas Studio (C++20 / RGBA16F)", 1440, 900, winFlags);
+    SDL_WindowFlags winFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_BORDERLESS;
+    SDL_Window* window = SDL_CreateWindow("Atelier", 1440, 900, winFlags);
     if (!window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -126,6 +126,9 @@ int main(int argc, char** argv) {
     state.syncColorFromSRGB();
     canvas::applyStudioTheme(state.theme);
 
+    HitTestContext hitTestCtx{&state};
+    SDL_SetWindowHitTest(window, atelierHitTest, &hitTestCtx);
+
     canvas::GPURenderer renderer;
     if (!renderer.init(window, shaderDir)) {
         std::fprintf(stderr, "GPURenderer init failed.\n");
@@ -138,7 +141,9 @@ int main(int argc, char** argv) {
 
     canvas::Document doc(2048, 100);
     canvas::BrushEngine brushEngine;
-    buildRichStudioDemo(doc, brushEngine);
+    if (!captureDir.empty()) {
+        paintCaptureDemoPencilSketch(doc, brushEngine);
+    }
 
     bool running = true;
     bool isPainting = false;
@@ -452,6 +457,21 @@ int main(int argc, char** argv) {
             doc.markAllCompositeDirty();
         }
 
+        if (actions.wantMinimize) {
+            SDL_MinimizeWindow(window);
+        }
+        if (actions.wantToggleMaximize) {
+            if (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) {
+                SDL_RestoreWindow(window);
+            } else {
+                SDL_MaximizeWindow(window);
+            }
+        }
+        if (actions.wantClose) {
+            running = false;
+        }
+        state.isMaximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+
         ImGui::Render();
 
         std::string capturePath;
@@ -459,15 +479,11 @@ int main(int argc, char** argv) {
             if (captureFrame == 2) {
                 capturePath = (fs::path(captureDir) / "build_studio.bmp").string();
             } else if (captureFrame == 4) {
-                state.guideMode = canvas::GuideOverlayMode::Perspective2Pt;
-                state.symmetry.mode = canvas::SymmetryMode::Radial;
-                state.colorMode = canvas::ColorWheelMode::OKLCH;
+                state.rightDockTab = 2; // Layers & Background Color
             } else if (captureFrame == 6) {
-                capturePath = (fs::path(captureDir) / "build_guides_oklch.bmp").string();
+                capturePath = (fs::path(captureDir) / "build_layers_paper.bmp").string();
             } else if (captureFrame == 8) {
                 state.zenMode = true;
-                state.guideMode = canvas::GuideOverlayMode::DotGrid;
-                state.symmetry.mode = canvas::SymmetryMode::None;
             } else if (captureFrame == 10) {
                 capturePath = (fs::path(captureDir) / "build_zen.bmp").string();
             } else if (captureFrame >= 11) {
@@ -477,7 +493,7 @@ int main(int argc, char** argv) {
         }
 
         const canvas::SparseTileGrid& composited = doc.compositeGrid();
-        const float bgRGBA[4] = {0.067f, 0.075f, 0.090f, 1.0f};
+        const float bgRGBA[4] = {state.canvasBgSRGB[0], state.canvasBgSRGB[1], state.canvasBgSRGB[2], 1.0f};
         std::vector<canvas::GPULayerView> layers = {{999999ULL, &composited, 1.0f, true}};
         renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath);
     }

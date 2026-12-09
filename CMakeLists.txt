@@ -190,7 +190,7 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_quad.frag.msl" "${SHADE
 add_custom_target(compile_shaders ALL DEPENDS ${COMPILED_SHADERS})
 
 # --- Main Application ---
-add_executable(infinite_canvas
+add_executable(infinite_canvas WIN32
     src/main.cpp
     src/gpu/gpu_renderer.cpp
     src/ui/studio_ui.cpp
@@ -206,6 +206,7 @@ target_link_libraries(infinite_canvas PRIVATE
 if(MSVC)
     target_compile_options(infinite_canvas PRIVATE /W3 /permissive- /utf-8)
     target_compile_definitions(infinite_canvas PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    target_link_options(infinite_canvas PRIVATE /ENTRY:mainCRTStartup)
 else()
     target_compile_options(infinite_canvas PRIVATE -Wall -Wextra)
 endif()

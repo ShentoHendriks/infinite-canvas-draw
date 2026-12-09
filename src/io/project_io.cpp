@@ -407,13 +407,13 @@ bool exportRegionImage(const Document& doc,
         return stbi_write_png(path.c_str(), w, h, 4, rgba8.data(), w * 4) != 0;
     }
     if (fmt == ExportImageFormat::JPEG) {
-        // Composite over dark obsidian studio backdrop for opaque JPEG
+        // Composite over pure white paper backdrop for opaque JPEG
         std::vector<uint8_t> rgb8(static_cast<size_t>(w) * static_cast<size_t>(h) * 3u);
         for (size_t i = 0; i < static_cast<size_t>(w) * static_cast<size_t>(h); ++i) {
             float a = static_cast<float>(rgba8[i * 4 + 3]) / 255.0f;
-            rgb8[i * 3 + 0] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 0] * a + 17.0f * (1.0f - a)));
-            rgb8[i * 3 + 1] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 1] * a + 19.0f * (1.0f - a)));
-            rgb8[i * 3 + 2] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 2] * a + 23.0f * (1.0f - a)));
+            rgb8[i * 3 + 0] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 0] * a + 255.0f * (1.0f - a)));
+            rgb8[i * 3 + 1] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 1] * a + 255.0f * (1.0f - a)));
+            rgb8[i * 3 + 2] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 2] * a + 255.0f * (1.0f - a)));
         }
         return stbi_write_jpg(path.c_str(), w, h, 3, rgb8.data(), std::clamp(quality, 1, 100)) != 0;
     }

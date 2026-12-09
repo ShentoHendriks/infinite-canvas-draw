@@ -273,6 +273,34 @@ int main() {
             liveDoc.commitTransaction();
         }
 
+        // GraphitePencil paper-tooth texture & pressure-response check
+        {
+            SparseTileGrid lightGrid(8), heavyGrid(8);
+            BrushEngine pe;
+            BrushSettings pbs;
+            pbs.tip = BrushTipKind::GraphitePencil;
+            pbs.size = 24.0f; pbs.opacity = 1.0f; pbs.flow = 0.7f;
+            pbs.colorR = 0.1f; pbs.colorG = 0.1f; pbs.colorB = 0.1f;
+            pe.stampDab(lightGrid, pbs, 40.0f, 40.0f, 0.2f, 0.0f, 0.0f, false, ClipRect{});
+            pe.stampDab(heavyGrid, pbs, 40.0f, 40.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
+            double sumLight = 0.0, sumHeavy = 0.0;
+            bool hasVariation = false;
+            float firstA = -1.0f;
+            for (int y = 34; y <= 46; ++y) {
+                for (int x = 34; x <= 46; ++x) {
+                    float r, g, b, al, ah;
+                    lightGrid.getPixel(x, y).toLinear(r, g, b, al);
+                    heavyGrid.getPixel(x, y).toLinear(r, g, b, ah);
+                    sumLight += al;
+                    sumHeavy += ah;
+                    if (firstA < 0.0f) firstA = ah;
+                    else if (std::abs(ah - firstA) > 0.02f) hasVariation = true;
+                }
+            }
+            CHECK(hasVariation, "GraphitePencil shows non-uniform world-space paper tooth");
+            CHECK(sumHeavy > sumLight * 1.5, "GraphitePencil density increases significantly with pressure");
+        }
+
         fs::remove_all(tmpDir);
     }
 

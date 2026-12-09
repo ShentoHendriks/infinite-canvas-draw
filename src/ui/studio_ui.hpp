@@ -51,6 +51,9 @@ struct StudioActions {
     bool wantRedo = false;
     bool wantApplyTransform = false;
     bool wantRasterizeActiveText = false;
+    bool wantMinimize = false;
+    bool wantToggleMaximize = false;
+    bool wantClose = false;
     ExportImageFormat exportFormat = ExportImageFormat::PNG8;
 };
 
@@ -58,7 +61,7 @@ struct StudioState {
     Camera camera;
     BrushSettings brush;
     ToolKind activeTool = ToolKind::Brush;
-    StudioThemeKind theme = StudioThemeKind::ObsidianAmber;
+    StudioThemeKind theme = StudioThemeKind::AtelierGraphite;
     ColorWheelMode colorMode = ColorWheelMode::HSV;
     GuideOverlayMode guideMode = GuideOverlayMode::DotGrid;
     SymmetryGuide symmetry;
@@ -66,11 +69,20 @@ struct StudioState {
 
     bool zenMode = false;
     bool shapeFilled = false;
-    bool showQuickBrushHUD = false; // Stretch toggle (cut hint: remove quick HUD block)
-    bool showMinimap = true;        // Depth feature (cut hint: delete src/features/minimap.hpp)
+    bool showRightDock = true;
+    int rightDockTab = 0; // 0=Brush, 1=Color, 2=Layers, 3=Boards
+    int activePresetIdx = 0; // Default: HB Sketch
+    bool showMinimap = false; // Hidden by default for clean Procreate/CSP canvas space; toggleable
 
-    float colorSRGB[3] = {0.96f, 0.62f, 0.04f};
-    OKLCH oklch{0.76f, 0.17f, 70.0f};
+    // Custom frameless window state & drag hit-test bounds
+    bool isMaximized = false;
+    float headerDragMinX = 280.0f;
+    float headerDragMaxX = 960.0f;
+
+    // Default pure white (#FFFFFF) canvas background & realistic graphite (#24262B) ink
+    float canvasBgSRGB[3] = {1.0f, 1.0f, 1.0f};
+    float colorSRGB[3] = {0.141f, 0.149f, 0.169f};
+    OKLCH oklch{0.25f, 0.01f, 250.0f};
     float fillTolerance = 0.08f;
 
     // Transform tool parameters
@@ -86,9 +98,9 @@ struct StudioState {
     std::vector<Vec2> pendingLasso;
 
     // Project / Export paths
-    char projectPath[256] = "project.icdraw";
-    char exportPath[256] = "export_artboard.png";
-    char importPath[256] = "export_artboard.png";
+    char projectPath[256] = "Untitled.icdraw";
+    char exportPath[256] = "artwork.png";
+    char importPath[256] = "artwork.png";
     std::string statusToast;
     float statusToastTimer = 0.0f;
 
