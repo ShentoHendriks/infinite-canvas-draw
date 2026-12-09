@@ -162,6 +162,13 @@ struct StudioState {
     float liveImgH = 0.0f;
     // Image layer explicitly picked with the Select tool (0 = nothing selected)
     uint64_t selectedImageLayerId = 0;
+    // Transform handle hover/press feedback (pixel selection and Select-tool boxes)
+    int selectionHoverHandle = -1;
+    int selectionActiveHandle = -1;
+    bool selectionDragging = false;
+    int transformBoxHoverHandle = -1;
+    int transformBoxActiveHandle = -1;
+    bool transformBoxDragging = false;
     // Live GPU preview while moving/scaling a pixel selection
     bool isLiveSelectionPreview = false;
     void* liveSelectionTex = nullptr;

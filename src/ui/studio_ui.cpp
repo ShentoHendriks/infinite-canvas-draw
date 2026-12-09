@@ -170,7 +170,9 @@ bool isLightCanvas(const float bg[3]) noexcept {
     return (bg[0] * 0.299f + bg[1] * 0.587f + bg[2] * 0.114f) > 0.5f;
 }
 
-void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vpSize) {
+void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) {
+    state.selectionHoverHandle = -1;
+    state.transformBoxHoverHandle = -1;
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
     const Camera& cam = state.camera;
     const float fbScale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
@@ -334,11 +336,28 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
                     c3,
                     ImVec2((c3.x + c0.x) * 0.5f, (c3.y + c0.y) * 0.5f)
                 };
-                for (const ImVec2& h : handles) {
-                    fg->AddRectFilled(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
-                                      IM_COL32(255, 255, 255, 255), 1.0f);
-                    fg->AddRect(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
-                                selCol, 1.0f, 0, 1.5f);
+                state.selectionHoverHandle = -1;
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                const bool canHover = ImGui::IsMousePosValid(&mp) && !ImGui::GetIO().WantCaptureMouse;
+                for (int hi = 0; hi < 8; ++hi) {
+                    const ImVec2& h = handles[hi];
+                    const bool hovered = canHover &&
+                        std::abs(mp.x - h.x) <= 9.0f && std::abs(mp.y - h.y) <= 9.0f;
+                    if (hovered) state.selectionHoverHandle = hi;
+                    const bool pressed = state.selectionDragging && state.selectionActiveHandle == hi;
+                    const float half = pressed ? 5.5f : (hovered ? 5.0f : 4.0f);
+                    if (hovered || pressed) {
+                        fg->AddRectFilled(ImVec2(h.x - half - 3.0f, h.y - half - 3.0f),
+                                          ImVec2(h.x + half + 3.0f, h.y + half + 3.0f),
+                                          IM_COL32(37, 99, 235, 70), 3.0f);
+                    }
+                    const ImU32 fill = pressed ? IM_COL32(37, 99, 235, 255) : IM_COL32(255, 255, 255, 255);
+                    const ImU32 border = pressed ? IM_COL32(255, 255, 255, 255)
+                                                 : (hovered ? IM_COL32(59, 130, 246, 255) : selCol);
+                    fg->AddRectFilled(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
+                                      fill, 1.5f);
+                    fg->AddRect(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
+                                border, 1.5f, 0, pressed ? 2.0f : 1.5f);
                 }
             }
         }
@@ -425,11 +444,28 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
                 bl,
                 ImVec2((bl.x + tl.x) * 0.5f, (bl.y + tl.y) * 0.5f)
             };
-            for (const ImVec2& h : handles) {
-                fg->AddRectFilled(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
-                                  IM_COL32(255, 255, 255, 255), 1.0f);
-                fg->AddRect(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
-                            selCol, 1.0f, 0, 1.5f);
+            state.transformBoxHoverHandle = -1;
+            const ImVec2 mpBox = ImGui::GetIO().MousePos;
+            const bool canHoverBox = ImGui::IsMousePosValid(&mpBox) && !ImGui::GetIO().WantCaptureMouse;
+            for (int hi = 0; hi < 8; ++hi) {
+                const ImVec2& h = handles[hi];
+                const bool hovered = canHoverBox &&
+                    std::abs(mpBox.x - h.x) <= 9.0f && std::abs(mpBox.y - h.y) <= 9.0f;
+                if (hovered) state.transformBoxHoverHandle = hi;
+                const bool pressed = state.transformBoxDragging && state.transformBoxActiveHandle == hi;
+                const float half = pressed ? 5.5f : (hovered ? 5.0f : 4.0f);
+                if (hovered || pressed) {
+                    fg->AddRectFilled(ImVec2(h.x - half - 3.0f, h.y - half - 3.0f),
+                                      ImVec2(h.x + half + 3.0f, h.y + half + 3.0f),
+                                      IM_COL32(37, 99, 235, 70), 3.0f);
+                }
+                const ImU32 fill = pressed ? IM_COL32(37, 99, 235, 255) : IM_COL32(255, 255, 255, 255);
+                const ImU32 border = pressed ? IM_COL32(255, 255, 255, 255)
+                                             : (hovered ? IM_COL32(59, 130, 246, 255) : selCol);
+                fg->AddRectFilled(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
+                                  fill, 1.5f);
+                fg->AddRect(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
+                            border, 1.5f, 0, pressed ? 2.0f : 1.5f);
             }
 
             char dimLbl[48];
@@ -2073,7 +2109,79 @@ void renderStudioUI(StudioState& state,
         io.WantCaptureMouse ||
         (state.hasCursorPos && isPointOverStudioChrome(state.cursorScreenPos.x, state.cursorScreenPos.y,
                                                        state, io.DisplaySize.x, io.DisplaySize.y));
-    if (!overUI && state.activeTool != ToolKind::Select) {
+
+    auto cursorForHandle = [](int idx) -> ImGuiMouseCursor {
+        switch (idx) {
+            case 0: case 4: return ImGuiMouseCursor_ResizeNWSE;
+            case 1: case 5: return ImGuiMouseCursor_ResizeNS;
+            case 2: case 6: return ImGuiMouseCursor_ResizeNESW;
+            case 3: case 7: return ImGuiMouseCursor_ResizeEW;
+            default: return ImGuiMouseCursor_ResizeAll;
+        }
+    };
+
+    const bool selectionTool = (state.activeTool == ToolKind::SelectRect ||
+                                state.activeTool == ToolKind::Transform ||
+                                state.activeTool == ToolKind::SelectLasso);
+    const int activeHandle = (state.selectionActiveHandle >= 0)
+        ? state.selectionActiveHandle : state.transformBoxActiveHandle;
+    if (state.selectionDragging || state.transformBoxDragging ||
+        (state.isDraggingPreview && selectionTool)) {
+        ImGui::SetMouseCursor(activeHandle >= 0 ? cursorForHandle(activeHandle)
+                                                : ImGuiMouseCursor_ResizeAll);
+    }
+    bool insideSelection = false;
+    bool insideTransformBox = false;
+    if (!overUI) {
+        const float fbScale = std::max(1.0f, io.DisplayFramebufferScale.x);
+        const Vec2 vp{io.DisplaySize.x * fbScale, io.DisplaySize.y * fbScale};
+        const Vec2 cp = state.camera.screenToCanvas(
+            {io.MousePos.x * fbScale, io.MousePos.y * fbScale}, vp);
+        if (state.selection.active && state.selection.w > 0 && state.selection.h > 0) {
+            const float cx = static_cast<float>(state.selection.x) +
+                             static_cast<float>(state.selection.w) * 0.5f + state.transformDX;
+            const float cy = static_cast<float>(state.selection.y) +
+                             static_cast<float>(state.selection.h) * 0.5f + state.transformDY;
+            float lx = cp.x - cx;
+            float ly = cp.y - cy;
+            const float rot = -state.transformRotDeg * 3.14159265f / 180.0f;
+            const float c = std::cos(rot), s = std::sin(rot);
+            const float rx = lx * c - ly * s;
+            const float ry = lx * s + ly * c;
+            const float scale = std::max(0.05f, state.transformScale);
+            insideSelection = std::abs(rx / scale) <= static_cast<float>(state.selection.w) * 0.5f &&
+                              std::abs(ry / scale) <= static_cast<float>(state.selection.h) * 0.5f;
+        }
+        if (state.activeTool == ToolKind::Select) {
+            const int abIdx = doc.activeArtboardIndex();
+            if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+                insideTransformBox = cp.x >= ab.x && cp.x <= ab.x + ab.width &&
+                                     cp.y >= ab.y && cp.y <= ab.y + ab.height;
+            } else if (state.selectedImageLayerId != 0) {
+                for (const auto& l : doc.layers()) {
+                    if (l && l->id == state.selectedImageLayerId && l->imageData.isImageLayer) {
+                        const auto& img = l->imageData;
+                        insideTransformBox = cp.x >= img.x && cp.x <= img.x + img.width &&
+                                             cp.y >= img.y && cp.y <= img.y + img.height;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const int hoverHandle = (state.selectionHoverHandle >= 0)
+            ? state.selectionHoverHandle : state.transformBoxHoverHandle;
+        if (hoverHandle >= 0) {
+            ImGui::SetMouseCursor(cursorForHandle(hoverHandle));
+        } else if (insideSelection && selectionTool) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        } else if (insideTransformBox && state.activeTool == ToolKind::Select) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        }
+    }
+
+    if (!overUI && state.activeTool != ToolKind::Select && !selectionTool) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
         if (state.hasCursorPos) {
             drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));

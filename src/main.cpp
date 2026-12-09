@@ -1785,6 +1785,10 @@ int main(int argc, char** argv) {
 
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         state.isZoomShortcutHeld = (ctrlHeld && spaceHeld);
+        state.selectionDragging = (isMovingSelection || isScalingSelection);
+        state.selectionActiveHandle = isScalingSelection ? selectionScaleHandle : -1;
+        state.transformBoxDragging = (selectDragMode != SelectDragMode::None);
+        state.transformBoxActiveHandle = (selectDragMode == SelectDragMode::Handle) ? selectHandleIdx : -1;
         state.isScrubZooming = isZooming;
         state.isPanShortcutHeld = (spaceHeld && !ctrlHeld);
         state.isPanningActive = isPanning;
