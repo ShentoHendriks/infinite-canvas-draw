@@ -39,3 +39,7 @@ ts	id	event	commit	hash	note	result
 2026-12-09T11:21:54Z	tile-bijection-lru	sync	006c6c7	a50c79f0f253a294	100% default zoom and rPx < 1.5px crosshair threshold	holds
 2026-12-09T11:21:54Z	compositor-undo-io	run	006c6c7	0421fb5441563a8a	exit 0, 0.1 s	holds
 2026-12-09T11:21:54Z	compositor-undo-io	sync	006c6c7	0421fb5441563a8a	100% default zoom and rPx < 1.5px crosshair threshold	holds
+2026-12-09T11:27:17Z	tile-bijection-lru	run	e9a2350	ba7ca64ecacad291	exit 0, 0.1 s	holds
+2026-12-09T11:27:18Z	tile-bijection-lru	sync	e9a2350	ba7ca64ecacad291	CSP physical-pixel 1:1 zoom logic with 35% supersampled default	holds
+2026-12-09T11:27:18Z	compositor-undo-io	run	e9a2350	0421fb5441563a8a	exit 0, 0.1 s	holds
+2026-12-09T11:27:18Z	compositor-undo-io	sync	e9a2350	0421fb5441563a8a	CSP physical-pixel 1:1 zoom logic with 35% supersampled default	holds

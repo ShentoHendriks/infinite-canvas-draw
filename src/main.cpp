@@ -245,9 +245,18 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto getFbScale = [&]() -> float {
+        return (io.DisplayFramebufferScale.x > 0.0f) ? io.DisplayFramebufferScale.x : 1.0f;
+    };
+    auto vpPhys = [&]() -> canvas::Vec2 {
+        const float s = getFbScale();
+        return {io.DisplaySize.x * s, io.DisplaySize.y * s};
+    };
+
     auto beginCanvasPointer = [&](float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/) {
         lastPointerScreen = {sx, sy};
-        canvas::Vec2 cp = state.camera.screenToCanvas({sx, sy}, {io.DisplaySize.x, io.DisplaySize.y});
+        const float fb = getFbScale();
+        canvas::Vec2 cp = state.camera.screenToCanvas({sx * fb, sy * fb}, vpPhys());
         state.cursorCanvasPos = cp;
         if (ctrlHeld && spaceHeld && isLeftOrPen) {
             isZooming = true;
@@ -311,12 +320,14 @@ int main(int argc, char** argv) {
         float dx = sx - lastPointerScreen.x;
         float dy = sy - lastPointerScreen.y;
         lastPointerScreen = {sx, sy};
-        state.cursorCanvasPos = state.camera.screenToCanvas({sx, sy}, {io.DisplaySize.x, io.DisplaySize.y});
+        const float fb = getFbScale();
+        const canvas::Vec2 vp = vpPhys();
+        state.cursorCanvasPos = state.camera.screenToCanvas({sx * fb, sy * fb}, vp);
         if (isZooming) {
             float factor = std::pow(1.007f, dx);
-            state.camera.zoomAtScreenPoint(factor, state.zoomAnchorScreen, {io.DisplaySize.x, io.DisplaySize.y});
+            state.camera.zoomAtScreenPoint(factor, {state.zoomAnchorScreen.x * fb, state.zoomAnchorScreen.y * fb}, vp);
         } else if (isPanning) {
-            state.camera.panByScreenDelta({dx, dy});
+            state.camera.panByScreenDelta({dx * fb, dy * fb});
         } else if (isPainting) {
             canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
                                    state.lastPressure, state.lastTiltX, state.lastTiltY};
@@ -420,6 +431,7 @@ int main(int argc, char** argv) {
                 else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
                 else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
                 else if (ev.key.key == SDLK_0) state.camera.reset();
+                else if (ev.key.key == SDLK_1) state.camera.setZoom(1.0f);
                 else if (ev.key.key == SDLK_H) state.camera.flipX = !state.camera.flipX;
                 else if (ev.key.key == SDLK_Q) state.camera.rotation -= 0.261799f;
                 else if (ev.key.key == SDLK_R) state.camera.rotation += 0.261799f;
@@ -433,7 +445,8 @@ int main(int argc, char** argv) {
                 float factor = (ev.wheel.y > 0) ? 1.12f : (1.0f / 1.12f);
                 float mx = state.cursorScreenPos.x, my = state.cursorScreenPos.y;
                 if (!state.hasCursorPos) SDL_GetMouseState(&mx, &my);
-                state.camera.zoomAtScreenPoint(factor, {mx, my}, {io.DisplaySize.x, io.DisplaySize.y});
+                const float fb = getFbScale();
+                state.camera.zoomAtScreenPoint(factor, {mx * fb, my * fb}, vpPhys());
             } else if (ev.type == SDL_EVENT_PEN_MOTION) {
                 lastPenEventNs = evNow;
                 penEraserTipActive = (ev.pmotion.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;

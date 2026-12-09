@@ -21,19 +21,25 @@ bool isLightCanvas(const float bg[3]) noexcept {
 void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vpSize) {
     ImDrawList* bg = ImGui::GetBackgroundDrawList();
     const Camera& cam = state.camera;
-    Vec2 vp{vpSize.x, vpSize.y};
+    const float fbScale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+    const Vec2 vp{vpSize.x * fbScale, vpSize.y * fbScale};
+    auto c2s = [&](Vec2 c) -> ImVec2 {
+        Vec2 p = cam.canvasToScreen(c, vp);
+        return ImVec2(p.x / fbScale, p.y / fbScale);
+    };
     const bool lightBg = isLightCanvas(state.canvasBgSRGB);
 
     // 1. Infinite Grid / Perspective Guides (adaptive contrast for white vs dark paper)
     if (state.guideMode == GuideOverlayMode::DotGrid || state.guideMode == GuideOverlayMode::SquareGrid) {
         float spacing = 64.0f;
-        while (spacing * cam.zoom < 24.0f) spacing *= 2.0f;
-        while (spacing * cam.zoom > 128.0f) spacing *= 0.5f;
+        const float logicalZoom = cam.zoom / fbScale;
+        while (spacing * logicalZoom < 24.0f) spacing *= 2.0f;
+        while (spacing * logicalZoom > 128.0f) spacing *= 0.5f;
 
         Vec2 tl = cam.screenToCanvas({0.0f, 0.0f}, vp);
-        Vec2 tr = cam.screenToCanvas({vpSize.x, 0.0f}, vp);
-        Vec2 bl = cam.screenToCanvas({0.0f, vpSize.y}, vp);
-        Vec2 br = cam.screenToCanvas({vpSize.x, vpSize.y}, vp);
+        Vec2 tr = cam.screenToCanvas({vp.x, 0.0f}, vp);
+        Vec2 bl = cam.screenToCanvas({0.0f, vp.y}, vp);
+        Vec2 br = cam.screenToCanvas({vp.x, vp.y}, vp);
         float minX = std::min({tl.x, tr.x, bl.x, br.x});
         float maxX = std::max({tl.x, tr.x, bl.x, br.x});
         float minY = std::min({tl.y, tr.y, bl.y, br.y});
@@ -49,38 +55,32 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
             ImU32 originCol = lightBg ? IM_COL32(217, 119, 6, 140) : IM_COL32(245, 158, 11, 105);
             for (int32_t gy = y0; gy <= y1; ++gy) {
                 for (int32_t gx = x0; gx <= x1; ++gx) {
-                    Vec2 sp = cam.canvasToScreen({gx * spacing, gy * spacing}, vp);
+                    ImVec2 sp = c2s({gx * spacing, gy * spacing});
                     bool isOrigin = (gx == 0 && gy == 0);
-                    bg->AddCircleFilled(ImVec2(sp.x, sp.y), isOrigin ? 3.2f : 1.25f, isOrigin ? originCol : dotCol);
+                    bg->AddCircleFilled(sp, isOrigin ? 3.2f : 1.25f, isOrigin ? originCol : dotCol);
                 }
             }
         } else if (state.guideMode == GuideOverlayMode::SquareGrid && (x1 - x0) <= 120 && (y1 - y0) <= 120) {
             ImU32 lineCol = lightBg ? IM_COL32(30, 41, 59, 24) : IM_COL32(140, 152, 175, 26);
             for (int32_t gx = x0; gx <= x1; ++gx) {
-                Vec2 a = cam.canvasToScreen({gx * spacing, minY}, vp);
-                Vec2 b = cam.canvasToScreen({gx * spacing, maxY}, vp);
-                bg->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), lineCol, 1.0f);
+                bg->AddLine(c2s({gx * spacing, minY}), c2s({gx * spacing, maxY}), lineCol, 1.0f);
             }
             for (int32_t gy = y0; gy <= y1; ++gy) {
-                Vec2 a = cam.canvasToScreen({minX, gy * spacing}, vp);
-                Vec2 b = cam.canvasToScreen({maxX, gy * spacing}, vp);
-                bg->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), lineCol, 1.0f);
+                bg->AddLine(c2s({minX, gy * spacing}), c2s({maxX, gy * spacing}), lineCol, 1.0f);
             }
         }
     } else if (state.guideMode == GuideOverlayMode::Perspective1Pt || state.guideMode == GuideOverlayMode::Perspective2Pt) {
         ImU32 perspCol = lightBg ? IM_COL32(37, 99, 235, 72) : IM_COL32(96, 165, 250, 58);
         ImU32 horizonCol = lightBg ? IM_COL32(217, 119, 6, 130) : IM_COL32(245, 158, 11, 95);
-        Vec2 hL = cam.canvasToScreen({-4000.0f, 0.0f}, vp);
-        Vec2 hR = cam.canvasToScreen({4000.0f, 0.0f}, vp);
-        bg->AddLine(ImVec2(hL.x, hL.y), ImVec2(hR.x, hR.y), horizonCol, 1.2f);
+        bg->AddLine(c2s({-4000.0f, 0.0f}), c2s({4000.0f, 0.0f}), horizonCol, 1.2f);
 
         auto drawRays = [&](Vec2 vpCanvas) {
-            Vec2 vpScr = cam.canvasToScreen(vpCanvas, vp);
-            bg->AddCircleFilled(ImVec2(vpScr.x, vpScr.y), 4.0f, horizonCol);
+            ImVec2 vpScr = c2s(vpCanvas);
+            bg->AddCircleFilled(vpScr, 4.0f, horizonCol);
             for (int i = 0; i < 16; ++i) {
                 float a = (2.0f * 3.14159265f * static_cast<float>(i)) / 16.0f;
-                Vec2 endScr = cam.canvasToScreen({vpCanvas.x + std::cos(a) * 3500.0f, vpCanvas.y + std::sin(a) * 3500.0f}, vp);
-                bg->AddLine(ImVec2(vpScr.x, vpScr.y), ImVec2(endScr.x, endScr.y), perspCol, 1.0f);
+                ImVec2 endScr = c2s({vpCanvas.x + std::cos(a) * 3500.0f, vpCanvas.y + std::sin(a) * 3500.0f});
+                bg->AddLine(vpScr, endScr, perspCol, 1.0f);
             }
         };
         if (state.guideMode == GuideOverlayMode::Perspective1Pt) {
@@ -96,10 +96,10 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
         const auto& ab = doc.artboards()[i];
         bool isActive = (static_cast<int>(i) == doc.activeArtboardIndex());
 
-        Vec2 p0 = cam.canvasToScreen({static_cast<float>(ab.x), static_cast<float>(ab.y)}, vp);
-        Vec2 p1 = cam.canvasToScreen({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y)}, vp);
-        Vec2 p2 = cam.canvasToScreen({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y + ab.height)}, vp);
-        Vec2 p3 = cam.canvasToScreen({static_cast<float>(ab.x), static_cast<float>(ab.y + ab.height)}, vp);
+        ImVec2 p0 = c2s({static_cast<float>(ab.x), static_cast<float>(ab.y)});
+        ImVec2 p1 = c2s({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y)});
+        ImVec2 p2 = c2s({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y + ab.height)});
+        ImVec2 p3 = c2s({static_cast<float>(ab.x), static_cast<float>(ab.y + ab.height)});
 
         ImU32 borderCol = ab.clipToArtboard
             ? IM_COL32(217, 119, 6, 225)
@@ -107,7 +107,7 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
                        : (isActive ? IM_COL32(148, 163, 184, 175) : IM_COL32(100, 116, 139, 110)));
         float thickness = (isActive || ab.clipToArtboard) ? 1.8f : 1.1f;
 
-        bg->AddQuad(ImVec2(p0.x, p0.y), ImVec2(p1.x, p1.y), ImVec2(p2.x, p2.y), ImVec2(p3.x, p3.y), borderCol, thickness);
+        bg->AddQuad(p0, p1, p2, p3, borderCol, thickness);
 
         const float tick = 10.0f;
         ImU32 tickCol = ab.clipToArtboard ? IM_COL32(217, 119, 6, 255)
@@ -137,15 +137,14 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
     // 3. Symmetry Ruler Axes
     if (state.symmetry.mode != SymmetryMode::None) {
         ImU32 symCol = lightBg ? IM_COL32(5, 150, 105, 170) : IM_COL32(52, 211, 153, 150);
-        Vec2 pv = cam.canvasToScreen({state.symmetry.pivotX, state.symmetry.pivotY}, vp);
-        bg->AddCircle(ImVec2(pv.x, pv.y), 6.0f, symCol, 16, 1.5f);
+        bg->AddCircle(c2s({state.symmetry.pivotX, state.symmetry.pivotY}), 6.0f, symCol, 16, 1.5f);
 
         auto drawAxis = [&](float angle) {
-            Vec2 a = cam.canvasToScreen({state.symmetry.pivotX - std::cos(angle) * 3000.0f,
-                                         state.symmetry.pivotY - std::sin(angle) * 3000.0f}, vp);
-            Vec2 b = cam.canvasToScreen({state.symmetry.pivotX + std::cos(angle) * 3000.0f,
-                                         state.symmetry.pivotY + std::sin(angle) * 3000.0f}, vp);
-            bg->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), symCol, 1.2f);
+            ImVec2 a = c2s({state.symmetry.pivotX - std::cos(angle) * 3000.0f,
+                            state.symmetry.pivotY - std::sin(angle) * 3000.0f});
+            ImVec2 b = c2s({state.symmetry.pivotX + std::cos(angle) * 3000.0f,
+                            state.symmetry.pivotY + std::sin(angle) * 3000.0f});
+            bg->AddLine(a, b, symCol, 1.2f);
         };
 
         if (state.symmetry.mode == SymmetryMode::Vertical || state.symmetry.mode == SymmetryMode::Quad) {
@@ -170,16 +169,15 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
             std::vector<ImVec2> pts;
             pts.reserve(state.selection.lassoPoints.size());
             for (const auto& p : state.selection.lassoPoints) {
-                Vec2 s = cam.canvasToScreen(p, vp);
-                pts.push_back(ImVec2(s.x, s.y));
+                pts.push_back(c2s(p));
             }
             fg->AddPolyline(pts.data(), static_cast<int>(pts.size()), selCol, ImDrawFlags_Closed, 1.8f);
         } else {
-            Vec2 s0 = cam.canvasToScreen({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y)}, vp);
-            Vec2 s1 = cam.canvasToScreen({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y)}, vp);
-            Vec2 s2 = cam.canvasToScreen({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y + state.selection.h)}, vp);
-            Vec2 s3 = cam.canvasToScreen({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y + state.selection.h)}, vp);
-            fg->AddQuad(ImVec2(s0.x, s0.y), ImVec2(s1.x, s1.y), ImVec2(s2.x, s2.y), ImVec2(s3.x, s3.y), selCol, 1.8f);
+            fg->AddQuad(c2s({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y)}),
+                        c2s({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y)}),
+                        c2s({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y + state.selection.h)}),
+                        c2s({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y + state.selection.h)}),
+                        selCol, 1.8f);
         }
 
         if (state.activeTool == ToolKind::Transform) {
@@ -190,9 +188,8 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
             float rad = state.transformRotDeg * 3.14159265f / 180.0f;
             float c = std::cos(rad), s = std::sin(rad);
             auto xformCorner = [&](float lx, float ly) -> ImVec2 {
-                Vec2 sc = cam.canvasToScreen({cx + state.transformDX + lx * c - ly * s,
-                                              cy + state.transformDY + lx * s + ly * c}, vp);
-                return ImVec2(sc.x, sc.y);
+                return c2s({cx + state.transformDX + lx * c - ly * s,
+                            cy + state.transformDY + lx * s + ly * c});
             };
             fg->AddQuad(xformCorner(-hw, -hh), xformCorner(hw, -hh), xformCorner(hw, hh), xformCorner(-hw, hh),
                         IM_COL32(37, 99, 235, 235), 2.0f);
@@ -202,10 +199,10 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
     // 5. Interactive Shape / Selection Drag Preview
     if (state.isDraggingPreview) {
         ImU32 prevCol = IM_COL32(217, 119, 6, 225);
-        Vec2 s0 = cam.canvasToScreen(state.dragStartCanvas, vp);
-        Vec2 s1 = cam.canvasToScreen(state.dragEndCanvas, vp);
+        ImVec2 s0 = c2s(state.dragStartCanvas);
+        ImVec2 s1 = c2s(state.dragEndCanvas);
         if (state.activeTool == ToolKind::Line) {
-            fg->AddLine(ImVec2(s0.x, s0.y), ImVec2(s1.x, s1.y), prevCol, 2.0f);
+            fg->AddLine(s0, s1, prevCol, 2.0f);
         } else if (state.activeTool == ToolKind::Rect || state.activeTool == ToolKind::SelectRect) {
             fg->AddRect(ImVec2(std::min(s0.x, s1.x), std::min(s0.y, s1.y)),
                         ImVec2(std::max(s0.x, s1.x), std::max(s0.y, s1.y)), prevCol, 0.0f, 0, 1.8f);
@@ -216,8 +213,7 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
         } else if (state.activeTool == ToolKind::SelectLasso && state.pendingLasso.size() >= 2) {
             std::vector<ImVec2> pts;
             for (const auto& p : state.pendingLasso) {
-                Vec2 sc = cam.canvasToScreen(p, vp);
-                pts.push_back(ImVec2(sc.x, sc.y));
+                pts.push_back(c2s(p));
             }
             fg->AddPolyline(pts.data(), static_cast<int>(pts.size()), prevCol, 0, 1.6f);
         }
@@ -354,7 +350,7 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
 
     // 3. Brush / Eraser Tool: Razor-thin 1px CSP Precision Crosshair (< 1.5px radius) or 1px Nib Outline
     if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
-        const float rPx = state.brush.size * 0.5f * state.camera.zoom;
+        const float rPx = (state.brush.size * 0.5f * state.camera.zoom) / dpiScale;
         if (rPx < 1.5f) {
             // Exact 1-physical-pixel axis-aligned 4-tick CSP crosshair + 1px center dot
             const float halfH = 0.5f * hair;

@@ -483,10 +483,8 @@ bool GPURenderer::renderFrame(SDL_Window* window,
 
     float cosR = std::cos(cam.rotation);
     float sinR = std::sin(cam.rotation);
-    int lw = 0, lh = 0;
-    SDL_GetWindowSize(window, &lw, &lh);
-    const float vpW = (lw > 0) ? static_cast<float>(lw) : static_cast<float>(sw);
-    const float vpH = (lh > 0) ? static_cast<float>(lh) : static_cast<float>(sh);
+    const float vpW = static_cast<float>(sw);
+    const float vpH = static_cast<float>(sh);
 
     for (const auto& lv : layers) {
         if (!lv.visible || !lv.grid || lv.opacity <= 0.001f) continue;

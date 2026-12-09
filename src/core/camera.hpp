@@ -10,7 +10,7 @@ struct Vec2 {
 };
 
 struct Camera {
-    static constexpr float kDefaultZoom = 1.0f; // 100% default view (1:1 canvas pixels)
+    static constexpr float kDefaultZoom = 0.35f; // CSP 300-DPI Fit-to-Screen supersampled default (1.0f = 1:1 physical pixels)
     static constexpr float kMinZoom = 0.02f;
     static constexpr float kMaxZoom = 64.0f;
 

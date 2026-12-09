@@ -97,10 +97,11 @@ inline void renderCanvasMinimap(Camera& cam, const Document& doc, const float ca
             dl->AddRect(a, b, abCol, 0.0f, 0, 1.2f);
         }
 
-        // Draw active camera viewport rectangle
-        Vec2 vp{displaySize.x, displaySize.y};
+        // Draw active camera viewport rectangle (in physical pixels, matching GPU & CSP 1:1 pixel zoom)
+        float fbScale = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
+        Vec2 vp{displaySize.x * fbScale, displaySize.y * fbScale};
         Vec2 tl = cam.screenToCanvas({0.0f, 0.0f}, vp);
-        Vec2 br = cam.screenToCanvas({displaySize.x, displaySize.y}, vp);
+        Vec2 br = cam.screenToCanvas({vp.x, vp.y}, vp);
         ImVec2 va = toMap(std::min(tl.x, br.x), std::min(tl.y, br.y));
         ImVec2 vb = toMap(std::max(tl.x, br.x), std::max(tl.y, br.y));
         dl->AddRect(va, vb, IM_COL32(245, 158, 11, 235), 0.0f, 0, 1.6f);
