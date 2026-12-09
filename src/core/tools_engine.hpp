@@ -1,6 +1,7 @@
 #pragma once
 #include "brush_engine.hpp"
 #include "document.hpp"
+#include <functional>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -291,7 +292,8 @@ inline void dropTransformedSelection(Document& doc,
                                      const SelectionMask& sel,
                                      const std::vector<RGBA16F>& lifted,
                                      float translateX, float translateY,
-                                     float scale, float angleRad) {
+                                     float scale, float angleRad,
+                                     const std::function<void(const TileKey&)>& beforeTileWrite = {}) {
     if (lifted.size() != static_cast<size_t>(sel.w) * static_cast<size_t>(sel.h)) return;
 
     const float cx = static_cast<float>(sel.x) + static_cast<float>(sel.w) * 0.5f;
@@ -304,6 +306,8 @@ inline void dropTransformedSelection(Document& doc,
     const int32_t maxX = static_cast<int32_t>(std::ceil(cx + translateX + halfDiag));
     const int32_t minY = static_cast<int32_t>(std::floor(cy + translateY - halfDiag));
     const int32_t maxY = static_cast<int32_t>(std::ceil(cy + translateY + halfDiag));
+    int32_t lastWrittenTx = INT32_MIN;
+    int32_t lastWrittenTy = INT32_MIN;
 
     auto sampleBilinear = [&](float fx, float fy, float& r, float& g, float& b, float& a) -> bool {
         const float x0f = std::floor(fx - 0.5f);
@@ -344,6 +348,11 @@ inline void dropTransformedSelection(Document& doc,
             if (!sampleBilinear(sx, sy, sr, sg, sb, sa)) continue;
             TileKey tk; int32_t lx, ly;
             worldToTileLocal(wx, wy, tk, lx, ly);
+            if (beforeTileWrite && (tk.tx != lastWrittenTx || tk.ty != lastWrittenTy)) {
+                beforeTileWrite(tk);
+                lastWrittenTx = tk.tx;
+                lastWrittenTy = tk.ty;
+            }
             doc.snapshotTileBeforeEditOnLayer(layer.id, tk);
             float dr, dg, db, da;
             layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);

@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #ifdef _WIN32
@@ -492,6 +493,11 @@ int main(int argc, char** argv) {
     std::vector<canvas::RGBA16F> liftedSelectionPixels;
     uint64_t liftedSelectionLayerId = 0;
     bool hasLiftedSelection = false;
+    std::vector<canvas::TileKey> selectionPreviewTiles;
+    std::unordered_map<canvas::TileKey, std::unique_ptr<canvas::Tile>, canvas::TileKeyHash>
+        selectionPreviewBaseTiles;
+    bool selectionPreviewDirty = false;
+    bool imagePreviewDirty = false;
     std::vector<uint64_t> hiddenFramePreviewLayers;
     bool selectionBeforeActive = false;
     int32_t selectionBeforeRect[4] = {0, 0, 0, 0};
@@ -641,6 +647,54 @@ int main(int argc, char** argv) {
         state.liveSelectionTex = nullptr;
     };
 
+    auto restoreSelectionPreviewTiles = [&]() {
+        if (selectionPreviewTiles.empty()) {
+            selectionPreviewBaseTiles.clear();
+            return;
+        }
+        canvas::Layer* layer = nullptr;
+        for (auto& l : doc.layers()) {
+            if (l && l->id == liftedSelectionLayerId) { layer = l.get(); break; }
+        }
+        if (layer) {
+            for (const canvas::TileKey& key : selectionPreviewTiles) {
+                auto it = selectionPreviewBaseTiles.find(key);
+                if (it != selectionPreviewBaseTiles.end() && it->second) {
+                    layer->grid.setTile(key, std::make_unique<canvas::Tile>(it->second->clone()));
+                } else {
+                    layer->grid.removeTile(key);
+                }
+                doc.markTileDirty(key);
+            }
+        }
+        selectionPreviewTiles.clear();
+        selectionPreviewBaseTiles.clear();
+    };
+
+    auto rebuildSelectionPreview = [&](float dx, float dy, float scale) {
+        canvas::Layer* layer = nullptr;
+        for (auto& l : doc.layers()) {
+            if (l && l->id == liftedSelectionLayerId) { layer = l.get(); break; }
+        }
+        if (!layer) return;
+
+        restoreSelectionPreviewTiles();
+
+        auto captureBaseTile = [&](const canvas::TileKey& key) {
+            if (selectionPreviewBaseTiles.find(key) == selectionPreviewBaseTiles.end()) {
+                selectionPreviewBaseTiles.emplace(key, layer->grid.cloneTileAny(key));
+                selectionPreviewTiles.push_back(key);
+            }
+        };
+
+        canvas::dropTransformedSelection(doc, *layer, state.selection, liftedSelectionPixels,
+                                         dx, dy, scale, 0.0f, captureBaseTile);
+
+        for (const canvas::TileKey& key : selectionPreviewTiles) {
+            doc.markTileDirty(key);
+        }
+    };
+
     auto startSelectionLift = [&]() -> bool {
         if (doc.layers().empty()) return false;
         canvas::Layer& layer = doc.activeLayer();
@@ -656,11 +710,14 @@ int main(int argc, char** argv) {
         }
         liftedSelectionLayerId = layer.id;
         hasLiftedSelection = true;
-        beginSelectionPreview();
+        selectionPreviewTiles.clear();
+        selectionPreviewBaseTiles.clear();
+        rebuildSelectionPreview(0.0f, 0.0f, 1.0f);
         return true;
     };
 
     auto cancelSelectionLift = [&]() {
+        restoreSelectionPreviewTiles();
         if (hasLiftedSelection && !doc.layers().empty()) {
             for (auto& l : doc.layers()) {
                 if (l && l->id == liftedSelectionLayerId) {
@@ -673,6 +730,7 @@ int main(int argc, char** argv) {
         hasLiftedSelection = false;
         liftedSelectionLayerId = 0;
         liftedSelectionPixels.clear();
+        selectionPreviewDirty = false;
         endSelectionPreview();
     };
 
@@ -715,10 +773,10 @@ int main(int argc, char** argv) {
     };
 
     auto cancelFrameMove = [&]() {
-        if (state.isLiveFramePreview) {
-            endFramePreview();
-        }
         if (xformFrameId != 0) {
+            if (pendingFrameDx != 0 || pendingFrameDy != 0) {
+                doc.translateFrameContents(xformFrameId, -pendingFrameDx, -pendingFrameDy);
+            }
             for (auto& ab : doc.artboards()) {
                 if (ab.id == xformFrameId) { ab = xformFrameBefore; break; }
             }
@@ -727,6 +785,38 @@ int main(int argc, char** argv) {
         pendingFrameTranslateId = 0;
         pendingFrameDx = 0;
         pendingFrameDy = 0;
+    };
+
+    auto cancelImageTransform = [&]() {
+        if (xformImageLayerId == 0) return;
+        for (auto& l : doc.layers()) {
+            if (l && l->id == xformImageLayerId) {
+                l->imageData.x = xformImgBeforeX;
+                l->imageData.y = xformImgBeforeY;
+                l->imageData.width = xformImgBeforeW;
+                l->imageData.height = xformImgBeforeH;
+                canvas::rasterizeImageLayer(*l, false);
+                doc.markAllCompositeDirty();
+                break;
+            }
+        }
+        xformImageLayerId = 0;
+        imagePreviewDirty = false;
+        selectDragMode = SelectDragMode::None;
+        selectHandleIdx = -1;
+    };
+
+    auto markCanvasRectDirty = [&](float x, float y, float w, float h) {
+        if (w <= 0.0f || h <= 0.0f) return;
+        const int32_t tx0 = static_cast<int32_t>(std::floor(x / canvas::kTileSize));
+        const int32_t ty0 = static_cast<int32_t>(std::floor(y / canvas::kTileSize));
+        const int32_t tx1 = static_cast<int32_t>(std::floor((x + w - 1.0f) / canvas::kTileSize));
+        const int32_t ty1 = static_cast<int32_t>(std::floor((y + h - 1.0f) / canvas::kTileSize));
+        for (int32_t ty = ty0; ty <= ty1 && ty - ty0 < 256; ++ty) {
+            for (int32_t tx = tx0; tx <= tx1 && tx - tx0 < 256; ++tx) {
+                doc.markTileDirty({tx, ty});
+            }
+        }
     };
 
     struct SelectionSnapshot {
@@ -780,9 +870,10 @@ int main(int argc, char** argv) {
             state.transformScale = 1.0f;
             cancelSelectionLift();
         }
-        if (state.isLiveFramePreview) {
+        if (xformFrameId != 0) {
             cancelFrameMove();
         }
+        cancelImageTransform();
     };
 
     auto performUndo = [&]() -> bool {
@@ -996,7 +1087,6 @@ int main(int argc, char** argv) {
                             xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
                             xformFrameId = xformFrameBefore.id;
                             state.selectedImageLayerId = 0;
-                            beginFramePreview(xformFrameBefore);
                         }
                     } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
                         const auto& img = imgLayer->imageData;
@@ -1027,7 +1117,6 @@ int main(int argc, char** argv) {
                             xformFrameBefore = ab;
                             xformFrameId = ab.id;
                             state.selectedImageLayerId = 0;
-                            beginFramePreview(ab);
                             state.showRightDock = true;
                             hit = true;
                             break;
@@ -1037,24 +1126,6 @@ int main(int argc, char** argv) {
                         doc.setActiveArtboardIndex(-1);
                         state.selectedImageLayerId = 0;
                         restoreLayerBeforeSelection();
-                    }
-                }
-
-                if (selectDragMode != SelectDragMode::None && !selectTargetIsFrame &&
-                    selectedImageLayer()) {
-                    auto& layer = *selectedImageLayer();
-                    auto& img = layer.imageData;
-                    SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(img.srcRGBA.data(), img.srcW, img.srcH);
-                    if (tex) {
-                        savedImgVisBeforePreview = layer.visible;
-                        layer.visible = false;
-                        doc.markAllCompositeDirty();
-                        state.isLiveImagePreview = true;
-                        state.liveImagePreviewTex = tex;
-                        state.liveImgX = img.x;
-                        state.liveImgY = img.y;
-                        state.liveImgW = img.width;
-                        state.liveImgH = img.height;
                     }
                 }
             } else if (state.activeTool == canvas::ToolKind::SelectRect ||
@@ -1238,12 +1309,10 @@ int main(int argc, char** argv) {
                     ab.y = newY;
                     ab.width = std::clamp(static_cast<int32_t>(std::round(nw)), 16, 16384);
                     ab.height = std::clamp(static_cast<int32_t>(std::round(nh)), 16, 16384);
-                    if (state.isLiveFramePreview) {
-                        state.liveFrameX = static_cast<float>(ab.x);
-                        state.liveFrameY = static_cast<float>(ab.y);
-                    }
                     if (dx != 0 || dy != 0) {
-                        pendingFrameTranslateId = ab.id;
+                        // Move the frame contents with the frame in real time so they render in
+                        // their normal layer order instead of as a front overlay.
+                        doc.translateFrameContents(ab.id, dx, dy);
                         pendingFrameDx += dx;
                         pendingFrameDy += dy;
                     }
@@ -1251,19 +1320,19 @@ int main(int argc, char** argv) {
                 }
             } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
                 auto& img = imgLayer->imageData;
+                markCanvasRectDirty(img.x, img.y, img.width, img.height);
                 img.x = nx;
                 img.y = ny;
                 img.width = nw;
                 img.height = nh;
-                state.liveImgX = nx;
-                state.liveImgY = ny;
-                state.liveImgW = nw;
-                state.liveImgH = nh;
+                imagePreviewDirty = true;
+                markCanvasRectDirty(nx, ny, nw, nh);
                 doc.markModified();
             }
         } else if (isMovingSelection) {
             state.transformDX = selectionMoveStartDX + (state.cursorCanvasPos.x - selectionMoveStart.x);
             state.transformDY = selectionMoveStartDY + (state.cursorCanvasPos.y - selectionMoveStart.y);
+            selectionPreviewDirty = true;
         } else if (isScalingSelection) {
             const bool hasX = (selectionScaleHandle != 1 && selectionScaleHandle != 5);
             const bool hasY = (selectionScaleHandle != 3 && selectionScaleHandle != 7);
@@ -1288,6 +1357,7 @@ int main(int argc, char** argv) {
             state.transformScale = newScale;
             state.transformDX = newCx - baseCx;
             state.transformDY = newCy - baseCy;
+            selectionPreviewDirty = true;
         } else if (state.isDraggingPreview) {
             state.dragEndCanvas = state.cursorCanvasPos;
             if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -1329,8 +1399,11 @@ int main(int argc, char** argv) {
                 }
 
                 if (hasLiftedSelection && target && changed) {
-                    canvas::dropTransformedSelection(doc, *target, state.selection, liftedSelectionPixels,
-                                                     dx, dy, wasScaling ? scale : 1.0f, 0.0f);
+                    // Apply the last pending preview frame, then commit it as the result.
+                    if (selectionPreviewDirty) {
+                        rebuildSelectionPreview(dx, dy, wasScaling ? scale : 1.0f);
+                        selectionPreviewDirty = false;
+                    }
                     doc.commitTransaction();
                     if (target->textData.isTextLayer) target->textData = canvas::TextLayerData{};
 
@@ -1355,6 +1428,7 @@ int main(int argc, char** argv) {
                     recordSelectionSnapshot(selectionBeforeActive, selectionBeforeRect);
                 } else if (hasLiftedSelection && target) {
                     // Nothing moved: put the lifted pixels back and drop the empty transaction.
+                    restoreSelectionPreviewTiles();
                     canvas::restoreLiftedSelection(doc, *target, state.selection, liftedSelectionPixels);
                     doc.markAllCompositeDirty();
                     state.selection.clear();
@@ -1362,6 +1436,9 @@ int main(int argc, char** argv) {
                     doc.cancelTransaction();
                 }
 
+                selectionPreviewTiles.clear();
+                selectionPreviewBaseTiles.clear();
+                selectionPreviewDirty = false;
                 hasLiftedSelection = false;
                 liftedSelectionLayerId = 0;
                 liftedSelectionPixels.clear();
@@ -1379,31 +1456,23 @@ int main(int argc, char** argv) {
                         }
                     }
                 }
-                if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
-                    doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
-                }
                 pendingFrameTranslateId = 0;
                 pendingFrameDx = 0;
                 pendingFrameDy = 0;
-                if (state.isLiveFramePreview) {
-                    endFramePreview();
-                }
 
                 if (!selectTargetIsFrame && xformImageLayerId != 0 &&
                     selectedImageLayer() && selectedImageLayer()->id == xformImageLayerId) {
                     auto& layer = *selectedImageLayer();
-                    if (state.isLiveImagePreview) {
-                        layer.visible = savedImgVisBeforePreview;
-                        state.isLiveImagePreview = false;
-                        state.liveImagePreviewTex = nullptr;
-                    }
+                    markCanvasRectDirty(xformImgBeforeX, xformImgBeforeY, xformImgBeforeW, xformImgBeforeH);
+                    markCanvasRectDirty(layer.imageData.x, layer.imageData.y,
+                                        layer.imageData.width, layer.imageData.height);
                     canvas::rasterizeImageLayer(layer, false);
+                    imagePreviewDirty = false;
                     doc.recordImageTransform(xformImageLayerId,
                                              xformImgBeforeX, xformImgBeforeY,
                                              xformImgBeforeW, xformImgBeforeH,
                                              layer.imageData.x, layer.imageData.y,
                                              layer.imageData.width, layer.imageData.height);
-                    doc.markAllCompositeDirty();
                     doc.markModified();
                 }
                 xformFrameId = 0;
@@ -1490,12 +1559,6 @@ int main(int argc, char** argv) {
     };
 
     while (running) {
-        if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
-            doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
-            pendingFrameDx = 0;
-            pendingFrameDy = 0;
-        }
-
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -1637,8 +1700,10 @@ int main(int argc, char** argv) {
                     state.transformScale = 1.0f;
                     cancelSelectionLift();
                 }
-                else if (ev.key.key == SDLK_ESCAPE && state.isLiveFramePreview) {
+                else if (ev.key.key == SDLK_ESCAPE && xformFrameId != 0) {
                     cancelFrameMove();
+                    selectDragMode = SelectDragMode::None;
+                    selectHandleIdx = -1;
                 }
                 else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
                 else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
@@ -1718,12 +1783,6 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
-            doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
-            pendingFrameDx = 0;
-            pendingFrameDy = 0;
-        }
-
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         state.isZoomShortcutHeld = (ctrlHeld && spaceHeld);
         state.isScrubZooming = isZooming;
@@ -1748,11 +1807,27 @@ int main(int argc, char** argv) {
             autosaveAccum += dt;
             if (autosaveAccum >= 60.0) {
                 autosaveAccum = 0.0;
-                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection && !state.isLiveFramePreview) {
+                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection && xformFrameId == 0) {
                     saveDocTo(autosavePath);
                     persistSession();
                 }
             }
+        }
+
+        // Apply at most one heavy preview update per frame (mouse events can arrive faster than rendering).
+        if (selectionPreviewDirty && hasLiftedSelection) {
+            rebuildSelectionPreview(state.transformDX, state.transformDY,
+                                    isScalingSelection ? state.transformScale : 1.0f);
+            selectionPreviewDirty = false;
+        }
+        if (imagePreviewDirty) {
+            for (auto& l : doc.layers()) {
+                if (l && l->id == xformImageLayerId) {
+                    canvas::rasterizeImageLayer(*l, true);
+                    break;
+                }
+            }
+            imagePreviewDirty = false;
         }
 
         ImGui_ImplSDLGPU3_NewFrame();
