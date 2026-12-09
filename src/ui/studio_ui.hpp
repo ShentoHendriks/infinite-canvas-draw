@@ -62,6 +62,7 @@ struct StudioActions {
     int newFrameH = 1024;
     std::string newFrameName = "Frame";
     bool wantImportImage = false;
+    bool wantImportBrushes = false;
     bool wantUndo = false;
     bool wantRedo = false;
     bool wantApplyTransform = false;
@@ -128,6 +129,12 @@ struct StudioState {
         if (colorHistory.size() > 16) colorHistory.resize(16);
     }
     int activePresetIdx = 0; // Default: HB Sketch
+    struct ImportedBrushPreset {
+        std::string name;
+        BrushSettings settings;
+    };
+    std::vector<ImportedBrushPreset> importedBrushes;
+    int activeImportedBrushIdx = -1;
     bool showMinimap = false; // Hidden by default for clean Procreate/CSP canvas space; toggleable
 
     // Custom frameless window state & drag hit-test bounds

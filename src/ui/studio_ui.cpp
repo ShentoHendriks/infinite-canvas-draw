@@ -842,6 +842,7 @@ void renderStudioUI(StudioState& state,
                 state.brush.colorG = cg;
                 state.brush.colorB = cb;
                 state.activePresetIdx = targetIdx;
+                state.activeImportedBrushIdx = -1;
                 state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
             };
 
@@ -1051,6 +1052,7 @@ void renderStudioUI(StudioState& state,
                         state.brush.colorB = cb;
                         state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
                         state.activePresetIdx = static_cast<int>(i);
+                        state.activeImportedBrushIdx = -1;
                         if (prEraser) state.lastEraserPresetIdx = static_cast<int>(i);
                         else if (prPencil) state.lastPencilPresetIdx = static_cast<int>(i);
                         else if (prPen) state.lastPenPresetIdx = static_cast<int>(i);
@@ -1059,6 +1061,42 @@ void renderStudioUI(StudioState& state,
                 }
                 if (shownCount == 0) {
                     ImGui::TextDisabled("Active tool has no sub-presets");
+                }
+            }
+
+            ImGui::Spacing();
+            ImGui::Separator();
+            // Imported Photoshop (.abr) / Clip Studio (.sut) brush tips
+            {
+                if (ImGui::Button("Import ABR / SUT Brush...", ImVec2(innerW, 24.0f))) {
+                    actions.wantImportBrushes = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Import Photoshop .abr, Clip Studio .sut, or a PNG/JPG brush tip");
+                }
+                if (!state.importedBrushes.empty()) {
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("IMPORTED BRUSHES");
+                    for (size_t i = 0; i < state.importedBrushes.size(); ++i) {
+                        auto& imp = state.importedBrushes[i];
+                        const bool selected = (state.activeImportedBrushIdx == static_cast<int>(i));
+                        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.145f, 0.388f, 0.922f, 1.0f));
+                        std::string label = imp.name + "##ImportedBrush" + std::to_string(i);
+                        if (ImGui::Button(label.c_str(), ImVec2(innerW, 24.0f))) {
+                            const float cr = state.brush.colorR;
+                            const float cg = state.brush.colorG;
+                            const float cb = state.brush.colorB;
+                            state.brush = imp.settings;
+                            state.brush.colorR = cr;
+                            state.brush.colorG = cg;
+                            state.brush.colorB = cb;
+                            state.brush.eraser = false;
+                            state.activeTool = ToolKind::Brush;
+                            state.activePresetIdx = -1;
+                            state.activeImportedBrushIdx = static_cast<int>(i);
+                        }
+                        if (selected) ImGui::PopStyleColor();
+                    }
                 }
             }
 
@@ -1087,6 +1125,7 @@ void renderStudioUI(StudioState& state,
                                                  false, "Reset to default", false, 13.0f)) {
                             features::applyPresetToBrush(defP, state.brush);
                             state.customPresetBrushes[state.activePresetIdx] = state.brush;
+                            state.activeImportedBrushIdx = -1;
                         }
                     }
                 }

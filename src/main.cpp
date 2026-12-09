@@ -1,4 +1,5 @@
 #include "core/brush_engine.hpp"
+#include "features/brush_import.hpp"
 #include "core/camera.hpp"
 #include "core/color_space.hpp"
 #include "core/document.hpp"
@@ -201,6 +202,25 @@ static std::string showExportFileDialog(const char* defaultName, canvas::ExportI
 #else
     (void)defaultName;
     (void)exportFmt;
+#endif
+    return {};
+}
+
+static std::string showBrushImportDialog() {
+#ifdef _WIN32
+    char fileBuf[1024] = {};
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter =
+        "Brush files (*.abr;*.sut;*.png;*.jpg;*.webp)\0*.abr;*.sut;*.png;*.jpg;*.jpeg;*.webp\0"
+        "Photoshop Brushes (*.abr)\0*.abr\0"
+        "Clip Studio Brushes (*.sut)\0*.sut\0"
+        "Brush tip images (*.png;*.jpg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0"
+        "All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = sizeof(fileBuf);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn)) return std::string(fileBuf);
 #endif
     return {};
 }
@@ -2006,6 +2026,40 @@ int main(int argc, char** argv) {
                     state.showToast("Exported " + outPath);
                 } else {
                     state.showToast("Export viewport failed");
+                }
+            }
+        }
+        if (actions.wantImportBrushes) {
+            const std::string brushPath = showBrushImportDialog();
+            if (!brushPath.empty()) {
+                auto imported = canvas::features::importBrushFile(brushPath);
+                if (imported.empty()) {
+                    state.showToast("No brushes found in " + brushPath);
+                } else {
+                    for (auto& brush : imported) {
+                        state.importedBrushes.push_back({std::move(brush.name), std::move(brush.settings)});
+                    }
+                    if (state.importedBrushes.size() > 200) {
+                        state.importedBrushes.erase(state.importedBrushes.begin(),
+                                                    state.importedBrushes.begin() +
+                                                    static_cast<ptrdiff_t>(state.importedBrushes.size() - 200));
+                    }
+                    const int firstNew = static_cast<int>(state.importedBrushes.size()) -
+                                         static_cast<int>(imported.size());
+                    const float cr = state.brush.colorR;
+                    const float cg = state.brush.colorG;
+                    const float cb = state.brush.colorB;
+                    if (firstNew >= 0 && firstNew < static_cast<int>(state.importedBrushes.size())) {
+                        state.brush = state.importedBrushes[static_cast<size_t>(firstNew)].settings;
+                        state.brush.colorR = cr;
+                        state.brush.colorG = cg;
+                        state.brush.colorB = cb;
+                        state.brush.eraser = false;
+                        state.activeTool = canvas::ToolKind::Brush;
+                        state.activePresetIdx = -1;
+                        state.activeImportedBrushIdx = firstNew;
+                    }
+                    state.showToast("Imported " + std::to_string(imported.size()) + " brush(es)");
                 }
             }
         }

@@ -35,6 +35,7 @@ inline const std::array<BrushPreset, 9>& studioBrushPresets() noexcept {
 }
 
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
+    brush.customTip.reset();
     brush.tip = p.tip;
     brush.size = p.size;
     brush.hardness = p.hardness;
@@ -60,6 +61,7 @@ inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, in
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
         }
         if (ImGui::Button(presets[i].name, ImVec2(btnW, 25.0f))) {
+            brush.customTip.reset();
             brush.tip = presets[i].tip;
             brush.size = presets[i].size;
             brush.hardness = presets[i].hardness;

@@ -6,18 +6,43 @@
 #include "core/sparse_tile_grid.hpp"
 #include "core/text_renderer.hpp"
 #include "core/tools_engine.hpp"
+#include "features/brush_import.hpp"
 #include "io/project_io.hpp"
 #include <zstd.h>
+#include <stb_image_write.h>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 static int gFailures = 0;
 #define CHECK(cond, msg) do { if (!(cond)) { std::fprintf(stderr, "FAIL: %s\n", msg); gFailures++; } } while (0)
+
+static void be16(std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>(v >> 8));
+    out.push_back(static_cast<uint8_t>(v));
+}
+static void be32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>(v >> 24));
+    out.push_back(static_cast<uint8_t>(v >> 16));
+    out.push_back(static_cast<uint8_t>(v >> 8));
+    out.push_back(static_cast<uint8_t>(v));
+}
+static std::vector<uint8_t> readAllBytes(const std::string& path) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    const auto n = f.tellg();
+    std::vector<uint8_t> data(static_cast<size_t>(n));
+    f.seekg(0);
+    f.read(reinterpret_cast<char*>(data.data()), n);
+    return data;
+}
 
 int main() {
     using namespace canvas;
@@ -223,6 +248,86 @@ int main() {
         sym.mode = SymmetryMode::Radial;
         sym.radialSlices = 6;
         CHECK(sym.mirrorPoints(100.0f, 0.0f).size() == 6, "Radial 6-fold symmetry produces 6 points");
+    }
+
+    // 8b. Photoshop ABR / Clip Studio SUT / image brush tip import
+    {
+        fs::path tmpDir = fs::temp_directory_path() / "infinite_canvas_brush_tests";
+        fs::create_directories(tmpDir);
+
+        // Minimal Photoshop ABR v6 (subversion 1) with one 2x2 sampled tip.
+        std::vector<uint8_t> record;
+        record.insert(record.end(), 37, 0u); // key
+        record.insert(record.end(), 10, 0u); // v6 subversion-1 padding
+        be32(record, 0); be32(record, 0); be32(record, 2); be32(record, 2); // top,left,bottom,right
+        be16(record, 8);                     // depth
+        record.push_back(0);                 // compression
+        record.push_back(0); record.push_back(64); record.push_back(128); record.push_back(255);
+
+        std::vector<uint8_t> samplePayload;
+        be32(samplePayload, static_cast<uint32_t>(record.size()));
+        samplePayload.insert(samplePayload.end(), record.begin(), record.end());
+        while (samplePayload.size() % 4 != 0) samplePayload.push_back(0);
+
+        std::vector<uint8_t> abr;
+        abr.insert(abr.end(), {'8', 'B', 'I', 'M'});
+        be16(abr, 6); be16(abr, 1);
+        abr.insert(abr.end(), {'8', 'B', 'I', 'M', 's', 'a', 'm', 'p'});
+        be32(abr, static_cast<uint32_t>(samplePayload.size()));
+        abr.insert(abr.end(), samplePayload.begin(), samplePayload.end());
+        std::string abrPath = (tmpDir / "tip.abr").string();
+        { std::ofstream f(abrPath, std::ios::binary); f.write(reinterpret_cast<const char*>(abr.data()), abr.size()); }
+
+        auto abrBrushes = canvas::features::importBrushFile(abrPath);
+        CHECK(abrBrushes.size() == 1, "ABR v6 sampled brush imports");
+        CHECK(abrBrushes.size() == 1 && abrBrushes[0].settings.customTip &&
+              abrBrushes[0].settings.customTip->width == 2 &&
+              abrBrushes[0].settings.customTip->height == 2,
+              "ABR tip dimensions are correct");
+        CHECK(abrBrushes.size() == 1 && abrBrushes[0].settings.customTip->alpha[0] == 255 &&
+              abrBrushes[0].settings.customTip->alpha[1] == 191 &&
+              abrBrushes[0].settings.customTip->alpha[2] == 127 &&
+              abrBrushes[0].settings.customTip->alpha[3] == 0,
+              "ABR grayscale tip is converted to alpha");
+
+        // Clip Studio .sut brushes are SQLite containers; the brush tip PNG is embedded.
+        const int tw = 8, th = 8;
+        std::vector<uint8_t> tipPixels(static_cast<size_t>(tw) * th * 4, 255);
+        for (int y = 0; y < th; ++y) {
+            for (int x = 0; x < tw; ++x) {
+                tipPixels[(static_cast<size_t>(y) * tw + x) * 4 + 3] =
+                    static_cast<uint8_t>(x * 255 / (tw - 1));
+            }
+        }
+        std::string pngPath = (tmpDir / "tip.png").string();
+        CHECK(stbi_write_png(pngPath.c_str(), tw, th, 4, tipPixels.data(), tw * 4) != 0,
+              "Synthetic brush-tip PNG written");
+        std::vector<uint8_t> pngBytes = readAllBytes(pngPath);
+        std::string sutPath = (tmpDir / "brush.sut").string();
+        {
+            std::ofstream f(sutPath, std::ios::binary);
+            const char sqliteHeader[16] = {'S','Q','L','i','t','e',' ','f','o','r','m','a','t',' ','3',0};
+            f.write(sqliteHeader, sizeof(sqliteHeader));
+            f.write(reinterpret_cast<const char*>(pngBytes.data()),
+                    static_cast<std::streamsize>(pngBytes.size()));
+        }
+        auto sutBrushes = canvas::features::importBrushFile(sutPath);
+        CHECK(sutBrushes.size() == 1 && sutBrushes[0].settings.customTip &&
+              sutBrushes[0].settings.customTip->width == tw &&
+              sutBrushes[0].settings.customTip->height == th,
+              "CSP SUT embedded brush tip imports with correct size");
+
+        // Imported tip actually paints through the brush engine.
+        Document brushDoc;
+        BrushEngine brushEngine;
+        BrushSettings bs = sutBrushes.empty() ? BrushSettings{} : sutBrushes[0].settings;
+        bs.size = 32.0f;
+        bs.opacity = 1.0f;
+        bs.flow = 1.0f;
+        brushEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+        brushEngine.stampDab(brushDoc.activeLayer().grid, bs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
+        CHECK(brushDoc.activeLayer().grid.getPixel(20, 16).a != 0, "Imported brush tip stamps pixels");
+        fs::remove_all(tmpDir);
     }
 
     // 9. FreeType Text Layer + zstd .icdraw Save/Load + PNG8/PNG16/JPEG/WebP Export & Import

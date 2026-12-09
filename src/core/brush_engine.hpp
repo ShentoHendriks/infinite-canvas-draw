@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <vector>
 
 namespace canvas {
 
@@ -25,6 +27,18 @@ inline constexpr bool isGraphiteTip(BrushTipKind tip) noexcept {
            tip == BrushTipKind::GraphiteMech;
 }
 
+// 8-bit alpha mask for imported Photoshop/CSP brush tips.
+struct BrushTipBitmap {
+    int32_t width = 0;
+    int32_t height = 0;
+    std::vector<uint8_t> alpha;
+
+    bool valid() const noexcept {
+        return width > 0 && height > 0 &&
+               alpha.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+    }
+};
+
 struct BrushSettings {
     float size = 10.0f;          // Diameter in canvas pixels (HB Sketch default at 300 DPI / 35% zoom)
     float hardness = 0.55f;      // 0..1
@@ -41,6 +55,7 @@ struct BrushSettings {
     bool tiltAngle = false;
     bool eraser = false;
     BrushTipKind tip = BrushTipKind::GraphitePencil;
+    std::shared_ptr<const BrushTipBitmap> customTip;
 
     // Linear RGB color (darker CSP-matched graphite #141519)
     float colorR = srgbToLinear(0.08f);
@@ -121,6 +136,7 @@ public:
             effSize *= (1.0f + 1.4f * (tiltMag - 0.15f) / 0.85f);
         }
         float radius = std::max(0.5f, effSize * 0.5f);
+        const bool hasCustomTip = b.customTip && b.customTip->valid();
         float effAlpha = 0.0f;
         if (isGraphiteTip(b.tip)) {
             float pDark = b.pressureOpacity ? (0.16f + 0.84f * std::pow(pCurved, 0.95f)) : 0.92f;
@@ -165,7 +181,7 @@ public:
         }
 
         const bool graphite = isGraphiteTip(b.tip);
-        const float maxDist = graphite ? 1.40f : 1.00f;
+        const float maxDist = hasCustomTip ? 1.0f : (graphite ? 1.40f : 1.00f);
         const float boundR = radius * maxDist;
 
         int32_t minX = static_cast<int32_t>(std::floor(cx - boundR - 1.0f));
@@ -214,7 +230,28 @@ public:
                         float dist = std::sqrt(rx * rx + ry * ry);
                         if (dist >= maxDist) continue;
 
-                        float mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py);
+                        float mask;
+                        if (hasCustomTip) {
+                            const float u = std::clamp(rx * 0.5f + 0.5f, 0.0f, 1.0f);
+                            const float v = std::clamp(ry * 0.5f + 0.5f, 0.0f, 1.0f);
+                            const auto& tip = *b.customTip;
+                            const float fx = u * static_cast<float>(tip.width - 1);
+                            const float fy = v * static_cast<float>(tip.height - 1);
+                            const int32_t x0 = static_cast<int32_t>(std::floor(fx));
+                            const int32_t y0 = static_cast<int32_t>(std::floor(fy));
+                            const int32_t x1 = std::min(tip.width - 1, x0 + 1);
+                            const int32_t y1 = std::min(tip.height - 1, y0 + 1);
+                            const float tx = fx - static_cast<float>(x0);
+                            const float ty = fy - static_cast<float>(y0);
+                            const float a00 = tip.alpha[static_cast<size_t>(y0) * tip.width + x0];
+                            const float a10 = tip.alpha[static_cast<size_t>(y0) * tip.width + x1];
+                            const float a01 = tip.alpha[static_cast<size_t>(y1) * tip.width + x0];
+                            const float a11 = tip.alpha[static_cast<size_t>(y1) * tip.width + x1];
+                            mask = ((a00 * (1.0f - tx) + a10 * tx) * (1.0f - ty) +
+                                    (a01 * (1.0f - tx) + a11 * tx) * ty) / 255.0f;
+                        } else {
+                            mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py);
+                        }
                         float sa = mask * effAlpha;
                         if (sa <= 0.0005f) continue;
 
