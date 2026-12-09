@@ -134,7 +134,6 @@ struct StudioState {
     int activeImportedBrushIdx = -1;
     // Persisted brush-library mutations requested by the UI; main.cpp saves/releases textures.
     bool brushLibraryDirty = false;
-    std::vector<uintptr_t> pendingBrushTextureRelease;
     std::vector<std::string> pendingBrushFileRemove;
     int renamingImportedBrushIdx = -1;
     char renameImportedBrushBuf[128] = {};

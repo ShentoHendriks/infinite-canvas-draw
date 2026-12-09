@@ -14,11 +14,6 @@ struct BrushLibraryEntry {
     BrushSettings settings;
     std::string iconFile;             // relative to the library directory
     std::vector<std::string> tipFiles; // relative to the library directory
-    // Transient GPU texture + size (not serialized). Stored as uintptr_t so the core layer
-    // does not depend on ImGui/SDL types.
-    uintptr_t iconTex = 0;
-    int32_t iconW = 0;
-    int32_t iconH = 0;
 };
 
 // User-wide library folder (LOCALAPPDATA/Atelier/brushes on Windows, exe-relative fallback).

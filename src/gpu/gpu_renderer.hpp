@@ -69,10 +69,6 @@ public:
     SDL_GPUTexture* uploadPreviewRGBA8(const uint8_t* rgba, int32_t w, int32_t h);
     void releasePreviewTexture();
 
-    // Independent sampled RGBA8 textures for UI icons (caller owns; release with destroyTexture).
-    SDL_GPUTexture* createTextureRGBA8(const uint8_t* rgba, int32_t w, int32_t h);
-    void destroyTexture(SDL_GPUTexture* tex);
-
 private:
     struct GPUTileEntry {
         SDL_GPUTexture* texture = nullptr;

@@ -425,35 +425,11 @@ int main(int argc, char** argv) {
     // Global brush library: imported brushes live outside projects so every project sees them.
     const std::string brushLibraryDir = canvas::defaultBrushLibraryDir(exeDir.string());
     uint32_t nextBrushId = 1;
-    auto uploadBrushIcon = [&](canvas::BrushLibraryEntry& entry) {
-        std::vector<uint8_t> rgba;
-        int w = 0, h = 0;
-        const std::string iconPath = entry.iconFile.empty()
-            ? std::string()
-            : (fs::path(brushLibraryDir) / entry.iconFile).string();
-        bool loaded = !iconPath.empty() && canvas::loadIconRGBA(iconPath, rgba, w, h);
-        if (!loaded) {
-            rgba = canvas::makeBrushIconRGBA(entry.settings, 64, w, h);
-            if (entry.iconFile.empty()) {
-                if (entry.id == 0) entry.id = nextBrushId++;
-                entry.iconFile = "brush_" + std::to_string(entry.id) + "_icon.png";
-            }
-            canvas::saveIconRGBA((fs::path(brushLibraryDir) / entry.iconFile).string(),
-                                 rgba.data(), w, h);
-        }
-        entry.iconW = w;
-        entry.iconH = h;
-        if (!rgba.empty()) {
-            entry.iconTex = reinterpret_cast<uintptr_t>(
-                renderer.createTextureRGBA8(rgba.data(), w, h));
-        }
-    };
     {
         std::vector<canvas::BrushLibraryEntry> library;
         if (canvas::loadBrushLibrary(brushLibraryDir, library)) {
             for (auto& entry : library) {
                 if (entry.id + 1 > nextBrushId) nextBrushId = entry.id + 1;
-                uploadBrushIcon(entry);
                 state.importedBrushes.push_back(std::move(entry));
             }
         }
@@ -1968,10 +1944,6 @@ int main(int argc, char** argv) {
             canvas::saveBrushLibrary(brushLibraryDir, state.importedBrushes);
             state.brushLibraryDirty = false;
         }
-        for (uintptr_t tex : state.pendingBrushTextureRelease) {
-            renderer.destroyTexture(reinterpret_cast<SDL_GPUTexture*>(tex));
-        }
-        state.pendingBrushTextureRelease.clear();
         for (const auto& fileName : state.pendingBrushFileRemove) {
             std::error_code ec;
             fs::remove(fs::path(brushLibraryDir) / fileName, ec);
@@ -2138,7 +2110,6 @@ int main(int argc, char** argv) {
                         entry.name = std::move(brush.name);
                         entry.settings = std::move(brush.settings);
                         canvas::persistBrushFiles(brushLibraryDir, entry);
-                        uploadBrushIcon(entry);
                         state.importedBrushes.push_back(std::move(entry));
                     }
                     canvas::saveBrushLibrary(brushLibraryDir, state.importedBrushes);
@@ -2341,12 +2312,6 @@ int main(int argc, char** argv) {
         persistSession();
     }
 
-    for (auto& entry : state.importedBrushes) {
-        if (entry.iconTex != 0) {
-            renderer.destroyTexture(reinterpret_cast<SDL_GPUTexture*>(entry.iconTex));
-            entry.iconTex = 0;
-        }
-    }
     renderer.shutdown();
     ImGui::DestroyContext();
     SDL_DestroyWindow(window);

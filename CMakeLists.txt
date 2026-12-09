@@ -194,11 +194,19 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_quad.frag.msl" "${SHADE
 add_custom_target(compile_shaders ALL DEPENDS ${COMPILED_SHADERS})
 
 # --- Main Application ---
+set(ATELIER_RC_SOURCES "")
+if(WIN32)
+    set(ATELIER_ICON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/atelier.ico")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/atelier.rc.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/atelier.rc" @ONLY)
+    list(APPEND ATELIER_RC_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/atelier.rc")
+endif()
 add_executable(infinite_canvas WIN32
     src/main.cpp
     src/gpu/gpu_renderer.cpp
     src/ui/atelier_logo.cpp
     src/ui/studio_ui.cpp
+    ${ATELIER_RC_SOURCES}
 )
 add_dependencies(infinite_canvas compile_shaders)
 

@@ -22,6 +22,7 @@ enum class StudioIcon {
     Pen,
     Pencil,
     Brush,
+    CustomBrush,
     Eraser,
     Eyedropper,
     Bucket,
@@ -68,6 +69,7 @@ inline const char* lucideGlyphUtf8(StudioIcon icon) noexcept {
         case StudioIcon::Pen:         return "\xEE\x84\xB1"; // U+E131 pen-tool
         case StudioIcon::Pencil:      return "\xEE\x87\xB9"; // U+E1F9 pencil
         case StudioIcon::Brush:       return "\xEE\x8B\xA7"; // U+E2E7 paintbrush
+        case StudioIcon::CustomBrush: return "\xEE\x90\x92"; // U+E412 sparkles
         case StudioIcon::Eraser:      return "\xEE\x8A\x8F"; // U+E28F eraser
         case StudioIcon::Eyedropper:  return "\xEE\x84\xBB"; // U+E13B pipette
         case StudioIcon::Bucket:      return "\xEE\x8B\xA6"; // U+E2E6 paint-bucket
