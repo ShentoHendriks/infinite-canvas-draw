@@ -188,6 +188,28 @@ int main() {
         CHECK(importImageAsLayer(loaded, p8, 0, 0), "PNG import as layer");
         CHECK(importImageAsLayer(loaded, webp, 0, 0), "WebP import as layer");
 
+        // Regression: image layers must keep movable source/metadata across save + reopen
+        {
+            std::string imgProjPath = (tmpDir / "image_layer.icdraw").string();
+            CHECK(saveProjectICDraw(loaded, loadedCam, imgProjPath), "Save project containing image layers");
+            Document imgReloaded;
+            Camera imgCam;
+            CHECK(loadProjectICDraw(imgReloaded, imgCam, imgProjPath), "Reopen project containing image layers");
+            CHECK(!imgReloaded.layers().empty() && imgReloaded.layers().back()->imageData.isImageLayer,
+                  "Image layer stays an image layer after reopen");
+            auto& imgLayer = *imgReloaded.layers().back();
+            CHECK(imgLayer.imageData.srcW > 0 && imgLayer.imageData.srcH > 0 &&
+                  imgLayer.imageData.srcRGBA.size() ==
+                      static_cast<size_t>(imgLayer.imageData.srcW) * static_cast<size_t>(imgLayer.imageData.srcH) * 4u,
+                  "Reopened image layer keeps source pixels");
+            CHECK(imgLayer.imageData.width > 0.0f && imgLayer.imageData.height > 0.0f,
+                  "Reopened image layer keeps its transform box");
+            imgLayer.imageData.width *= 0.5f;
+            imgLayer.imageData.height *= 0.5f;
+            rasterizeImageLayer(imgLayer);
+            CHECK(imgLayer.grid.tileCount() > 0, "Reopened image layer can still be transformed and rasterized");
+        }
+
         // Regression F1: compositeGrid monotonic version after markAllCompositeDirty()
         uint64_t v1 = loaded.compositeGrid().getTile({0, 0})->version;
         loaded.activeLayer().opacity = 0.5f;

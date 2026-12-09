@@ -31,9 +31,10 @@ namespace {
 constexpr char kMagic[4] = {'I', 'C', 'D', 'R'};
 constexpr uint32_t kFormatVersionV1 = 1;
 constexpr uint32_t kFormatVersionV2 = 2;
-constexpr uint32_t kFormatVersion = 3;
+constexpr uint32_t kFormatVersionV3 = 3;
 constexpr uint32_t kFormatVersionV4 = 4;
 constexpr uint32_t kFormatVersionV5 = 5;
+constexpr uint32_t kFormatVersion = 6; // v6 adds persistent image-layer source data
 
 void writeU32(std::ofstream& out, uint32_t v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -418,6 +419,15 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
             lj["textColor"] = {l->textData.colorSRGB[0], l->textData.colorSRGB[1], l->textData.colorSRGB[2]};
             lj["fontPath"] = l->textData.fontPath;
         }
+        lj["isImageLayer"] = l->imageData.isImageLayer;
+        if (l->imageData.isImageLayer) {
+            lj["imageX"] = l->imageData.x;
+            lj["imageY"] = l->imageData.y;
+            lj["imageWidth"] = l->imageData.width;
+            lj["imageHeight"] = l->imageData.height;
+            lj["imageSrcW"] = l->imageData.srcW;
+            lj["imageSrcH"] = l->imageData.srcH;
+        }
         layersJson.push_back(lj);
         totalTiles += static_cast<uint32_t>(l->grid.tileCount());
     }
@@ -544,6 +554,38 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
         layerImages.push_back(std::move(lw));
     }
 
+    // v6: keep the original RGBA source of image layers so they stay movable/resizable after reload.
+    struct ImageSourceWebP {
+        uint64_t layerId = 0;
+        uint32_t w = 0;
+        uint32_t h = 0;
+        std::vector<uint8_t> webp;
+    };
+    std::vector<ImageSourceWebP> imageSources;
+    for (const auto& l : doc.layers()) {
+        const auto& img = l->imageData;
+        if (!img.isImageLayer || img.srcW <= 0 || img.srcH <= 0 ||
+            img.srcRGBA.size() != static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
+            continue;
+        }
+        // WebP caps each side at 16383; larger sources stay raster-only instead of failing the save.
+        if (img.srcW > 16383 || img.srcH > 16383) continue;
+        uint8_t* webpOut = nullptr;
+        size_t webpSz = WebPEncodeLosslessRGBA(img.srcRGBA.data(), img.srcW, img.srcH,
+                                               img.srcW * 4, &webpOut);
+        if (webpSz == 0 || !webpOut) {
+            if (webpOut) WebPFree(webpOut);
+            continue;
+        }
+        ImageSourceWebP is;
+        is.layerId = l->id;
+        is.w = static_cast<uint32_t>(img.srcW);
+        is.h = static_cast<uint32_t>(img.srcH);
+        is.webp.assign(webpOut, webpOut + webpSz);
+        WebPFree(webpOut);
+        imageSources.push_back(std::move(is));
+    }
+
     std::ofstream out(path, std::ios::binary);
     if (!out) return false;
 
@@ -565,6 +607,16 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
         out.write(reinterpret_cast<const char*>(lw.webp.data()),
                   static_cast<std::streamsize>(lw.webp.size()));
     }
+
+    writeU32(out, static_cast<uint32_t>(imageSources.size()));
+    for (const auto& is : imageSources) {
+        writeU64(out, is.layerId);
+        writeU32(out, is.w);
+        writeU32(out, is.h);
+        writeU32(out, static_cast<uint32_t>(is.webp.size()));
+        out.write(reinterpret_cast<const char*>(is.webp.data()),
+                  static_cast<std::streamsize>(is.webp.size()));
+    }
     return static_cast<bool>(out);
 }
 
@@ -578,8 +630,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
     uint32_t version = 0, rawManifestSz = 0, compManifestSz = 0;
     if (!readU32(in, version) ||
         (version != kFormatVersionV1 && version != kFormatVersionV2 &&
-         version != kFormatVersion && version != kFormatVersionV4 &&
-         version != kFormatVersionV5)) {
+         version != kFormatVersionV3 && version != kFormatVersion &&
+         version != kFormatVersionV4 && version != kFormatVersionV5)) {
         return false;
     }
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
@@ -644,6 +696,15 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                         layer->textData.colorSRGB[2] = lj["textColor"][2].get<float>();
                     }
                     layer->textData.fontPath = lj.value("fontPath", "");
+                }
+                layer->imageData.isImageLayer = lj.value("isImageLayer", false);
+                if (layer->imageData.isImageLayer) {
+                    layer->imageData.x = lj.value("imageX", 0.0f);
+                    layer->imageData.y = lj.value("imageY", 0.0f);
+                    layer->imageData.width = lj.value("imageWidth", 0.0f);
+                    layer->imageData.height = lj.value("imageHeight", 0.0f);
+                    layer->imageData.srcW = lj.value("imageSrcW", 0);
+                    layer->imageData.srcH = lj.value("imageSrcH", 0);
                 }
                 idMap[id] = layer.get();
                 stagedDoc.layers().push_back(std::move(layer));
@@ -788,7 +849,7 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                 WebPFree(decoded);
             }
         }
-    } else if (version == kFormatVersion) {
+    } else if (version == kFormatVersion || version == kFormatVersionV3) {
         uint32_t layerImgCount = 0;
         if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
         for (uint32_t i = 0; i < layerImgCount; ++i) {
@@ -827,6 +888,54 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                 }
             }
             WebPFree(decoded);
+        }
+
+        // v6: restore original image-layer RGBA sources so the layer stays movable/resizable.
+        if (version == kFormatVersion) {
+            uint32_t imageSourceCount = 0;
+            if (!readU32(in, imageSourceCount) || imageSourceCount > 4096u) return false;
+            for (uint32_t i = 0; i < imageSourceCount; ++i) {
+                uint64_t layerId = 0;
+                uint32_t w = 0, h = 0, webpSz = 0;
+                if (!readU64(in, layerId) || !readU32(in, w) || !readU32(in, h) || !readU32(in, webpSz)) {
+                    return false;
+                }
+                if (w == 0 || h == 0 || w > 32768u || h > 32768u || webpSz == 0 || webpSz > 256u * 1024u * 1024u) {
+                    return false;
+                }
+                std::vector<uint8_t> webpBuf(webpSz);
+                if (!in.read(reinterpret_cast<char*>(webpBuf.data()), webpSz)) return false;
+                auto it = idMap.find(layerId);
+                if (it == idMap.end()) continue;
+                Layer* layer = it->second;
+                if (!layer->imageData.isImageLayer) continue;
+
+                int decW = 0, decH = 0;
+                uint8_t* decoded = WebPDecodeRGBA(webpBuf.data(), webpSz, &decW, &decH);
+                if (!decoded || decW != static_cast<int>(w) || decH != static_cast<int>(h)) {
+                    if (decoded) WebPFree(decoded);
+                    layer->imageData.isImageLayer = false;
+                    layer->imageData.srcRGBA.clear();
+                    continue;
+                }
+                layer->imageData.srcW = decW;
+                layer->imageData.srcH = decH;
+                layer->imageData.srcRGBA.assign(decoded, decoded + static_cast<size_t>(decW) * static_cast<size_t>(decH) * 4u);
+                if (layer->imageData.width <= 0.0f || layer->imageData.height <= 0.0f) {
+                    layer->imageData.width = static_cast<float>(decW);
+                    layer->imageData.height = static_cast<float>(decH);
+                }
+                WebPFree(decoded);
+            }
+
+            // Any image layer whose payload was missing or invalid falls back to a plain raster layer.
+            for (auto& l : stagedDoc.layers()) {
+                if (!l->imageData.isImageLayer) continue;
+                if (l->imageData.srcW <= 0 || l->imageData.srcH <= 0 ||
+                    l->imageData.srcRGBA.size() != static_cast<size_t>(l->imageData.srcW) * static_cast<size_t>(l->imageData.srcH) * 4u) {
+                    l->imageData = ImageLayerData{};
+                }
+            }
         }
     } else {
         uint32_t totalTiles = 0;

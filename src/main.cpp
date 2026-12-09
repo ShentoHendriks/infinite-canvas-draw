@@ -576,7 +576,17 @@ int main(int argc, char** argv) {
         } else if (isMiddleButton || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
             isPanning = true;
         } else if (isLeftOrPen) {
-            if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
+            const bool activeLayerIsImage = !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer;
+            const bool isPaintTool = state.activeTool == canvas::ToolKind::Brush ||
+                                     state.activeTool == canvas::ToolKind::Eraser ||
+                                     state.activeTool == canvas::ToolKind::Fill ||
+                                     state.activeTool == canvas::ToolKind::Line ||
+                                     state.activeTool == canvas::ToolKind::Rect ||
+                                     state.activeTool == canvas::ToolKind::Ellipse;
+            if (activeLayerIsImage && isPaintTool) {
+                // Image layers keep their source pixels for move/scale, so painting into them is disabled.
+                state.showToast("Image layer: use Select (V) to move it, or add a layer to draw");
+            } else if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
                 isPainting = true;
                 bool effEraser = state.brush.eraser || penEraserTipActive;
                 doc.beginTransaction(effEraser ? "Erase" : "Brush Stroke");
