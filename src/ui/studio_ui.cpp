@@ -88,6 +88,13 @@ uint64_t hashBrushPreviewKey(const BrushSettings& b, int w, int h) noexcept {
     k = mix(k, static_cast<uint32_t>(std::round(b.flow * 100.0f)));
     k = mix(k, static_cast<uint32_t>(std::round(b.spacing * 100.0f)));
     k = mix(k, static_cast<uint32_t>(std::round(b.scatter * 100.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.randomRotation * 1000.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.sizeJitter * 1000.0f)));
+    k = mix(k, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(b.customTip.get()) & 0xFFFFFFFFu));
+    k = mix(k, static_cast<uint32_t>(b.customTips.size()));
+    for (const auto& t : b.customTips) {
+        k = mix(k, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(t.get()) & 0xFFFFFFFFu));
+    }
     k = mix(k, static_cast<uint32_t>(w));
     k = mix(k, static_cast<uint32_t>(h));
     return k;

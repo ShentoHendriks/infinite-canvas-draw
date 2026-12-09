@@ -149,7 +149,43 @@ inline std::shared_ptr<BrushTipBitmap> decodePngTip(const uint8_t* data, size_t 
     return tip;
 }
 
-inline BrushSettings importedTipSettings(const std::shared_ptr<BrushTipBitmap>& tip) {
+inline std::shared_ptr<BrushTipBitmap> blurTipAlpha(
+    const std::shared_ptr<BrushTipBitmap>& src, int radius) {
+    if (!src || !src->valid() || radius <= 0) return src;
+    const int w = src->width;
+    const int h = src->height;
+    auto out = std::make_shared<BrushTipBitmap>();
+    out->width = w;
+    out->height = h;
+    out->alpha.resize(src->alpha.size());
+    std::vector<uint16_t> tmp(src->alpha.size(), 0);
+    std::vector<uint32_t> prefix(static_cast<size_t>(std::max(w, h)) + 1, 0);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = &src->alpha[static_cast<size_t>(y) * w];
+        for (int x = 0; x < w; ++x) prefix[static_cast<size_t>(x) + 1] = prefix[static_cast<size_t>(x)] + row[x];
+        for (int x = 0; x < w; ++x) {
+            const int lo = std::max(0, x - radius);
+            const int hi = std::min(w - 1, x + radius);
+            const uint32_t s = prefix[static_cast<size_t>(hi) + 1] - prefix[static_cast<size_t>(lo)];
+            tmp[static_cast<size_t>(y) * w + x] = static_cast<uint16_t>(s / static_cast<uint32_t>(hi - lo + 1));
+        }
+    }
+    for (int x = 0; x < w; ++x) {
+        prefix[0] = 0;
+        for (int y = 0; y < h; ++y) {
+            prefix[static_cast<size_t>(y) + 1] = prefix[static_cast<size_t>(y)] + tmp[static_cast<size_t>(y) * w + x];
+        }
+        for (int y = 0; y < h; ++y) {
+            const int lo = std::max(0, y - radius);
+            const int hi = std::min(h - 1, y + radius);
+            const uint32_t s = prefix[static_cast<size_t>(hi) + 1] - prefix[static_cast<size_t>(lo)];
+            out->alpha[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>(s / static_cast<uint32_t>(hi - lo + 1));
+        }
+    }
+    return out;
+}
+
+inline BrushSettings importedTipSettings(const std::shared_ptr<const BrushTipBitmap>& tip) {
     BrushSettings settings;
     settings.tip = BrushTipKind::SoftRound;
     settings.customTip = tip;
@@ -436,9 +472,13 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
     if (brushName.empty()) brushName = "Clip Studio Brush";
 
     double brushSize = 0.0, interval = 0.0, opacity = 1.0, flow = 1.0, hardness = 1.0;
+    double rotation = 0.0, rotationRandom = 0.0, blur = 0.0, thickness = 100.0;
+    int usePatternImage = 0;
     void* varStmt = nullptr;
-    if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness "
-                       "FROM Variant WHERE BrushSize IS NOT NULL LIMIT 1;",
+    if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness, "
+                       "BrushRotation, BrushRotationRandomScale, BrushBlur, BrushThickness, "
+                       "BrushUsePatternImage "
+                       "FROM Variant WHERE BrushSize IS NOT NULL ORDER BY _PW_ID LIMIT 1;",
                   -1, &varStmt, nullptr) == 0 && varStmt) {
         if (stepFn(varStmt) == 100) {
             brushSize = doubleFn(varStmt, 0);
@@ -446,13 +486,21 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             opacity = doubleFn(varStmt, 2) / 100.0;
             flow = doubleFn(varStmt, 3) / 100.0;
             hardness = doubleFn(varStmt, 4) / 100.0;
+            rotation = doubleFn(varStmt, 5);
+            rotationRandom = doubleFn(varStmt, 6) / 100.0;
+            blur = doubleFn(varStmt, 7);
+            thickness = doubleFn(varStmt, 8);
+            usePatternImage = static_cast<int>(doubleFn(varStmt, 9));
         }
         finalizeFn(varStmt);
     }
 
+    // Clip Studio pattern brushes store every pattern image as a separate MaterialFile row;
+    // collect them all so one imported brush can pick a random pattern per dab.
+    std::vector<std::shared_ptr<const BrushTipBitmap>> tips;
     void* fileStmt = nullptr;
-    if (prepareFn(db, "SELECT FileData FROM MaterialFile;", -1, &fileStmt, nullptr) == 0 && fileStmt) {
-        int brushIndex = 0;
+    if (prepareFn(db, "SELECT FileData FROM MaterialFile ORDER BY _PW_ID;", -1, &fileStmt, nullptr) == 0 &&
+        fileStmt) {
         while (stepFn(fileStmt) == 100) {
             const void* blob = blobFn(fileStmt, 0);
             const int blobBytes = bytesFn(fileStmt, 0);
@@ -460,26 +508,56 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             std::vector<uint8_t> tarBytes(static_cast<size_t>(blobBytes));
             std::memcpy(tarBytes.data(), blob, static_cast<size_t>(blobBytes));
             std::vector<uint8_t> pngBytes;
-            if (!tarLargestPng(tarBytes, pngBytes)) {
-                continue;
-            }
+            if (!tarLargestPng(tarBytes, pngBytes)) continue;
             auto tip = decodePngTip(pngBytes.data(), pngBytes.size());
-            if (!tip) {
-                continue;
+            if (!tip) continue;
+            // CSP's "blur" softens the pattern edges; scale it into the tip's resolution.
+            if (blur > 0.0) {
+                const int maxDim = std::max(tip->width, tip->height);
+                int radius = static_cast<int>(std::lround(blur * 0.01 * static_cast<double>(maxDim)));
+                radius = std::clamp(radius, 0, 32);
+                tip = blurTipAlpha(tip, radius);
             }
-            ImportedBrush brush;
-            brush.name = brushName;
-            if (brushIndex > 0) brush.name += " " + std::to_string(brushIndex + 1);
-            brush.settings = importedTipSettings(tip);
-            if (brushSize > 0.0) brush.settings.size = std::clamp(static_cast<float>(brushSize), 4.0f, 400.0f);
-            if (interval > 0.0) brush.settings.spacing = std::clamp(static_cast<float>(interval / 100.0), 0.02f, 1.0f);
-            brush.settings.opacity = std::clamp(static_cast<float>(opacity), 0.05f, 1.0f);
-            brush.settings.flow = std::clamp(static_cast<float>(flow), 0.05f, 1.0f);
-            brush.settings.hardness = std::clamp(static_cast<float>(hardness), 0.0f, 1.0f);
-            result.push_back(std::move(brush));
-            ++brushIndex;
+            tips.push_back(std::shared_ptr<const BrushTipBitmap>(std::move(tip)));
         }
         finalizeFn(fileStmt);
+    }
+
+    if (!tips.empty()) {
+        ImportedBrush brush;
+        brush.name = brushName;
+        brush.settings = importedTipSettings(tips.front());
+        brush.settings.customTip = tips.front();
+        brush.settings.customTips = tips;
+        if (tips.size() > 1) brush.settings.customTip.reset();
+        const float tipMax = static_cast<float>(std::max(tips.front()->width, tips.front()->height));
+        float defaultSize = static_cast<float>(brushSize);
+        if (usePatternImage != 0) {
+            // Pattern brushes are meant to show the whole pattern image. The embedded thumbnail
+            // is low resolution, so a 45 px brush would reduce a cloud to a featureless line.
+            defaultSize = std::max(defaultSize, tipMax * 0.75f);
+        }
+        if (defaultSize > 0.0f) {
+            brush.settings.size = std::clamp(defaultSize, 4.0f, 400.0f);
+        }
+        if (interval > 0.0) {
+            float spacing = static_cast<float>(interval / 100.0);
+            if (usePatternImage != 0) {
+                // CSP pattern tips are soft; the embedded thumbnail is a hard silhouette, so wider
+                // spacing keeps the individual cloud puffs visible instead of merging into a line.
+                spacing = std::max(spacing, 0.45f);
+            }
+            brush.settings.spacing = std::clamp(spacing, 0.02f, 1.0f);
+        }
+        brush.settings.opacity = std::clamp(static_cast<float>(opacity), 0.05f, 1.0f);
+        brush.settings.flow = std::clamp(static_cast<float>(flow), 0.05f, 1.0f);
+        brush.settings.hardness = std::clamp(static_cast<float>(hardness), 0.0f, 1.0f);
+        brush.settings.angleDeg = static_cast<float>(rotation);
+        brush.settings.randomRotation =
+            std::clamp(static_cast<float>(rotationRandom), 0.0f, 1.0f);
+        brush.settings.sizeJitter = std::min(0.30f, brush.settings.randomRotation * 0.30f);
+        brush.settings.roundness = std::clamp(static_cast<float>(thickness / 100.0), 0.1f, 1.0f);
+        result.push_back(std::move(brush));
     }
 
     closeFn(db);

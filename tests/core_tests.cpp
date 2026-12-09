@@ -338,6 +338,39 @@ int main() {
                   "SUT TAR thumbnail extraction returns the embedded PNG");
         }
 
+        // Pattern tips + per-dab random rotation (CSP brush-pattern behavior).
+        {
+            auto hardTip = std::make_shared<canvas::BrushTipBitmap>();
+            hardTip->width = 32;
+            hardTip->height = 32;
+            hardTip->alpha.assign(32u * 32u, 0);
+            for (int y = 8; y < 24; ++y) {
+                for (int x = 8; x < 24; ++x) hardTip->alpha[static_cast<size_t>(y) * 32 + x] = 255;
+            }
+            auto softTip = canvas::features::brush_import_detail::blurTipAlpha(hardTip, 6);
+            CHECK(softTip && softTip->width == 32 && softTip->height == 32,
+                  "blurTipAlpha preserves tip dimensions");
+            CHECK(softTip->alpha[static_cast<size_t>(8) * 32 + 16] < 255,
+                  "blurTipAlpha softens a hard tip edge");
+            CHECK(softTip->alpha[static_cast<size_t>(16) * 32 + 16] == 255,
+                  "blurTipAlpha keeps the solid tip core");
+
+            Document patternDoc;
+            BrushEngine patternEngine;
+            BrushSettings pbs;
+            pbs.tip = BrushTipKind::SoftRound;
+            pbs.customTips = {hardTip, softTip};
+            pbs.randomRotation = 1.0f;
+            pbs.size = 24.0f;
+            pbs.opacity = 1.0f;
+            pbs.flow = 1.0f;
+            patternEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+            patternEngine.stampDab(patternDoc.activeLayer().grid, pbs, 16.0f, 16.0f, 1.0f,
+                                   0.0f, 0.0f, false, ClipRect{});
+            CHECK(patternDoc.activeLayer().grid.getPixel(16, 16).a != 0,
+                  "Pattern-tip brush with random rotation stamps pixels");
+        }
+
         // Imported tip actually paints through the brush engine.
         Document brushDoc;
         BrushEngine brushEngine;

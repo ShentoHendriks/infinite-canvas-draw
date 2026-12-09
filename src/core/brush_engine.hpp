@@ -57,6 +57,14 @@ struct BrushSettings {
     BrushTipKind tip = BrushTipKind::GraphitePencil;
     std::shared_ptr<const BrushTipBitmap> customTip;
 
+    // CSP "brush pattern image" support.
+    // Random per-dab rotation as a fraction of a full turn (BrushRotationRandomScale / 100).
+    float randomRotation = 0.0f;
+    // Random per-dab size variation as a fraction of the diameter.
+    float sizeJitter = 0.0f;
+    // Multiple pattern tips; when present, one is picked at random for each dab.
+    std::vector<std::shared_ptr<const BrushTipBitmap>> customTips;
+
     // Linear RGB color (darker CSP-matched graphite #141519)
     float colorR = srgbToLinear(0.08f);
     float colorG = srgbToLinear(0.085f);
@@ -135,8 +143,22 @@ public:
         if (isGraphiteTip(b.tip) && tiltMag > 0.15f) {
             effSize *= (1.0f + 1.4f * (tiltMag - 0.15f) / 0.85f);
         }
+        if (b.sizeJitter > 0.0001f) {
+            effSize *= std::max(0.25f, 1.0f + (nextRand01() * 2.0f - 1.0f) * b.sizeJitter);
+        }
+        const BrushTipBitmap* dabTip = nullptr;
+        if (b.customTips.size() > 1) {
+            size_t idx = static_cast<size_t>(nextRand01() * static_cast<float>(b.customTips.size()));
+            if (idx >= b.customTips.size()) idx = b.customTips.size() - 1;
+            dabTip = b.customTips[idx].get();
+        } else if (!b.customTips.empty()) {
+            dabTip = b.customTips[0].get();
+        }
+        if ((!dabTip || !dabTip->valid()) && b.customTip && b.customTip->valid()) {
+            dabTip = b.customTip.get();
+        }
+        const bool hasCustomTip = dabTip != nullptr && dabTip->valid();
         float radius = std::max(0.5f, effSize * 0.5f);
-        const bool hasCustomTip = b.customTip && b.customTip->valid();
         float effAlpha = 0.0f;
         if (isGraphiteTip(b.tip)) {
             float pDark = b.pressureOpacity ? (0.16f + 0.84f * std::pow(pCurved, 0.95f)) : 0.92f;
@@ -166,6 +188,10 @@ public:
         } else if (b.tip == BrushTipKind::GraphitePencil || b.tip == BrushTipKind::Graphite6B) {
             // Organic nib rotation jitter so the rocky silhouette never repeats uniformly
             angleRad += nextRand01() * 6.2831853f;
+        }
+        if (b.randomRotation > 0.0001f) {
+            // CSP "rotation: random" brushes rotate every dab so patterns never line up
+            angleRad += nextRand01() * 6.2831853f * b.randomRotation;
         }
         float cosA = std::cos(-angleRad);
         float sinA = std::sin(-angleRad);
@@ -234,7 +260,7 @@ public:
                         if (hasCustomTip) {
                             const float u = std::clamp(rx * 0.5f + 0.5f, 0.0f, 1.0f);
                             const float v = std::clamp(ry * 0.5f + 0.5f, 0.0f, 1.0f);
-                            const auto& tip = *b.customTip;
+                            const auto& tip = *dabTip;
                             const float fx = u * static_cast<float>(tip.width - 1);
                             const float fy = v * static_cast<float>(tip.height - 1);
                             const int32_t x0 = static_cast<int32_t>(std::floor(fx));
