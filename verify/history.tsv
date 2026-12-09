@@ -43,3 +43,7 @@ ts	id	event	commit	hash	note	result
 2026-12-09T11:27:18Z	tile-bijection-lru	sync	e9a2350	ba7ca64ecacad291	CSP physical-pixel 1:1 zoom logic with 35% supersampled default	holds
 2026-12-09T11:27:18Z	compositor-undo-io	run	e9a2350	0421fb5441563a8a	exit 0, 0.1 s	holds
 2026-12-09T11:27:18Z	compositor-undo-io	sync	e9a2350	0421fb5441563a8a	CSP physical-pixel 1:1 zoom logic with 35% supersampled default	holds
+2026-12-09T11:30:42Z	tile-bijection-lru	run	c26a2f7	0b735b935da4aaf0	exit 0, 0.1 s	holds
+2026-12-09T11:30:42Z	tile-bijection-lru	sync	c26a2f7	0b735b935da4aaf0	Rebased Camera kBaseScale=0.55 so old 55% is 100% reference zoom	holds
+2026-12-09T11:30:43Z	compositor-undo-io	run	c26a2f7	0421fb5441563a8a	exit 0, 0.1 s	holds
+2026-12-09T11:30:43Z	compositor-undo-io	sync	c26a2f7	0421fb5441563a8a	Rebased Camera kBaseScale=0.55 so old 55% is 100% reference zoom	holds

@@ -54,15 +54,18 @@ int main() {
 
     // 4. Camera screen <-> canvas round-trip with rotation + flip + zoom
     Camera cam;
-    CHECK(std::abs(cam.zoom - Camera::kDefaultZoom) < 0.001f && std::abs(cam.zoom - 0.35f) < 0.001f,
-          "Camera initializes at 35% (CSP Fit-to-Screen) default zoom");
+    CHECK(std::abs(cam.zoom - Camera::kDefaultZoom) < 0.001f &&
+          std::abs(cam.zoom - 1.0f) < 0.001f &&
+          std::abs(cam.physicalScale() - 0.55f) < 0.001f,
+          "Camera initializes at 100% display zoom (0.55 physical scale)");
     cam.x = -120.5f; cam.y = 340.25f; cam.zoom = 2.35f; cam.rotation = 0.72f; cam.flipX = true;
     Vec2 vp{1440.0f, 900.0f};
     Vec2 sp{512.0f, 333.0f};
     Vec2 sp2 = cam.canvasToScreen(cam.screenToCanvas(sp, vp), vp);
     CHECK(std::abs(sp2.x - sp.x) < 0.01f && std::abs(sp2.y - sp.y) < 0.01f, "Camera round-trip");
     cam.reset();
-    CHECK(std::abs(cam.zoom - Camera::kDefaultZoom) < 0.001f, "Camera::reset restores 35% default zoom");
+    CHECK(std::abs(cam.zoom - 1.0f) < 0.001f && std::abs(cam.physicalScale() - 0.55f) < 0.001f,
+          "Camera::reset restores 100% default zoom (0.55 physical scale)");
 
     // 5. HSV & OKLCH color space conversions
     HSV hsv{210.0f, 0.75f, 0.85f};

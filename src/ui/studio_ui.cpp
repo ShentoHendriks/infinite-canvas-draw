@@ -32,7 +32,7 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
     // 1. Infinite Grid / Perspective Guides (adaptive contrast for white vs dark paper)
     if (state.guideMode == GuideOverlayMode::DotGrid || state.guideMode == GuideOverlayMode::SquareGrid) {
         float spacing = 64.0f;
-        const float logicalZoom = cam.zoom / fbScale;
+        const float logicalZoom = cam.physicalScale() / fbScale;
         while (spacing * logicalZoom < 24.0f) spacing *= 2.0f;
         while (spacing * logicalZoom > 128.0f) spacing *= 0.5f;
 
@@ -350,7 +350,7 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
 
     // 3. Brush / Eraser Tool: Razor-thin 1px CSP Precision Crosshair (< 1.5px radius) or 1px Nib Outline
     if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
-        const float rPx = (state.brush.size * 0.5f * state.camera.zoom) / dpiScale;
+        const float rPx = (state.brush.size * 0.5f * state.camera.physicalScale()) / dpiScale;
         if (rPx < 1.5f) {
             // Exact 1-physical-pixel axis-aligned 4-tick CSP crosshair + 1px center dot
             const float halfH = 0.5f * hair;

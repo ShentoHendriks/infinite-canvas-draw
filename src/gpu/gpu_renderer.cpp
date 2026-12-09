@@ -504,7 +504,7 @@ bool GPURenderer::renderFrame(SDL_Window* window,
             vu.viewportSize[1] = vpH;
             vu.camPos[0] = cam.x;
             vu.camPos[1] = cam.y;
-            vu.zoom = cam.zoom;
+            vu.zoom = cam.physicalScale();
             vu.cosRot = cosR;
             vu.sinRot = sinR;
             vu.flipX = cam.flipX ? -1.0f : 1.0f;

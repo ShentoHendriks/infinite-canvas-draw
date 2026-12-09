@@ -10,16 +10,21 @@ struct Vec2 {
 };
 
 struct Camera {
-    static constexpr float kDefaultZoom = 0.35f; // CSP 300-DPI Fit-to-Screen supersampled default (1.0f = 1:1 physical pixels)
-    static constexpr float kMinZoom = 0.02f;
-    static constexpr float kMaxZoom = 64.0f;
+    static constexpr float kBaseScale = 0.55f;  // 100% display zoom equals 0.55 physical px per canvas unit
+    static constexpr float kDefaultZoom = 1.0f; // 100% default reference zoom
+    static constexpr float kMinZoom = 0.04f;
+    static constexpr float kMaxZoom = 100.0f;
 
     float x = 0.0f;                 // Canvas center X
     float y = 0.0f;                 // Canvas center Y
-    float zoom = kDefaultZoom;      // Pixels per canvas unit
+    float zoom = kDefaultZoom;      // Display zoom (1.0f = 100% = kBaseScale physical px/unit)
     float rotation = 0.0f;          // Radians
     bool flipX = false;
     bool flipY = false;
+
+    float physicalScale() const noexcept {
+        return zoom * kBaseScale;
+    }
 
     void setZoom(float z) noexcept {
         zoom = std::clamp(z, kMinZoom, kMaxZoom);
@@ -34,10 +39,11 @@ struct Camera {
     }
 
     void panByScreenDelta(Vec2 screenDelta) noexcept {
+        float sc = physicalScale();
         float c = std::cos(-rotation);
         float s = std::sin(-rotation);
-        float dx = screenDelta.x / zoom;
-        float dy = screenDelta.y / zoom;
+        float dx = screenDelta.x / sc;
+        float dy = screenDelta.y / sc;
         float rx = dx * c - dy * s;
         float ry = dx * s + dy * c;
         if (flipX) rx = -rx;
@@ -47,8 +53,9 @@ struct Camera {
     }
 
     Vec2 screenToCanvas(Vec2 screenPt, Vec2 viewportSize) const noexcept {
-        float dx = (screenPt.x - viewportSize.x * 0.5f) / zoom;
-        float dy = (screenPt.y - viewportSize.y * 0.5f) / zoom;
+        float sc = physicalScale();
+        float dx = (screenPt.x - viewportSize.x * 0.5f) / sc;
+        float dy = (screenPt.y - viewportSize.y * 0.5f) / sc;
         float c = std::cos(-rotation);
         float s = std::sin(-rotation);
         float rx = dx * c - dy * s;
@@ -59,6 +66,7 @@ struct Camera {
     }
 
     Vec2 canvasToScreen(Vec2 canvasPt, Vec2 viewportSize) const noexcept {
+        float sc = physicalScale();
         float rx = canvasPt.x - x;
         float ry = canvasPt.y - y;
         if (flipX) rx = -rx;
@@ -67,7 +75,7 @@ struct Camera {
         float s = std::sin(rotation);
         float dx = rx * c - ry * s;
         float dy = rx * s + ry * c;
-        return {dx * zoom + viewportSize.x * 0.5f, dy * zoom + viewportSize.y * 0.5f};
+        return {dx * sc + viewportSize.x * 0.5f, dy * sc + viewportSize.y * 0.5f};
     }
 
     void reset() noexcept {
