@@ -415,6 +415,52 @@ inline bool tarLargestPng(const std::vector<uint8_t>& blob, std::vector<uint8_t>
     return bestSize > 0;
 }
 
+inline uint32_t readBe32(const std::vector<uint8_t>& d, size_t off) {
+    if (off + 4 > d.size()) return 0;
+    return (static_cast<uint32_t>(d[off]) << 24) |
+           (static_cast<uint32_t>(d[off + 1]) << 16) |
+           (static_cast<uint32_t>(d[off + 2]) << 8) |
+           static_cast<uint32_t>(d[off + 3]);
+}
+
+// BrushPatternImageArray layout: {u32 header, u32 count, repeated
+// {u32 entryLen, u32 pathLen, UTF-16LE path, u32, u32 nameLen, UTF-16LE name,
+//  u32, u32 path2Len, UTF-16LE path2, u32}}. Returns the material UUID (last 36 chars
+// of path2) of every active pattern, in order, keeping duplicates (they act as weights).
+inline std::vector<std::string> sutPatternUuids(const std::vector<uint8_t>& blob) {
+    std::vector<std::string> uuids;
+    if (blob.size() < 8) return uuids;
+    const uint32_t count = readBe32(blob, 4);
+    if (count == 0 || count > 128) return uuids;
+    size_t off = 8;
+    for (uint32_t e = 0; e < count; ++e) {
+        const size_t entryStart = off;
+        const uint32_t entryLen = readBe32(blob, off); off += 4;
+        if (entryLen < 16 || entryStart + entryLen > blob.size()) break;
+        const uint32_t pathLen = readBe32(blob, off); off += 4;
+        off += pathLen;
+        off += 4; // material type (2 = material_0.layer)
+        const uint32_t nameLen = readBe32(blob, off); off += 4;
+        off += nameLen;
+        off += 4; // value
+        const uint32_t path2Len = readBe32(blob, off); off += 4;
+        const size_t textEnd = std::min(off + path2Len, blob.size());
+        std::string path2;
+        path2.reserve(path2Len / 2);
+        for (size_t i = off; i + 1 < textEnd; i += 2) {
+            const uint16_t ch = static_cast<uint16_t>(blob[i]) |
+                                (static_cast<uint16_t>(blob[i + 1]) << 8);
+            if (ch == 0) continue;
+            if (ch < 0x80) path2.push_back(static_cast<char>(ch));
+        }
+        if (path2.size() >= 36) uuids.push_back(path2.substr(path2.size() - 36));
+        const size_t next = entryStart + entryLen;
+        if (next <= entryStart) break;
+        off = next;
+    }
+    return uuids;
+}
+
 #ifdef _WIN32
 inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
     std::vector<ImportedBrush> result;
@@ -473,11 +519,15 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
 
     double brushSize = 0.0, interval = 0.0, opacity = 1.0, flow = 1.0, hardness = 1.0;
     double rotation = 0.0, rotationRandom = 0.0, blur = 0.0, thickness = 100.0;
-    int usePatternImage = 0;
+    int usePatternImage = 0, blendByDarken = 0;
+    std::vector<uint8_t> patternArray;
+    float pressureSizeMin = 0.18f, pressureSizeMax = 1.0f;
+    float pressureOpacityMin = 0.08f, pressureOpacityMax = 1.0f;
     void* varStmt = nullptr;
     if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness, "
                        "BrushRotation, BrushRotationRandomScale, BrushBlur, BrushThickness, "
-                       "BrushUsePatternImage "
+                       "BrushUsePatternImage, BrushPatternImageArray, BrushBlendPatternByDarken, "
+                       "BrushSizeEffector, BrushOpacityEffector "
                        "FROM Variant WHERE BrushSize IS NOT NULL ORDER BY _PW_ID LIMIT 1;",
                   -1, &varStmt, nullptr) == 0 && varStmt) {
         if (stepFn(varStmt) == 100) {
@@ -491,16 +541,51 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             blur = doubleFn(varStmt, 7);
             thickness = doubleFn(varStmt, 8);
             usePatternImage = static_cast<int>(doubleFn(varStmt, 9));
+            if (const void* pa = blobFn(varStmt, 10)) {
+                const int n = bytesFn(varStmt, 10);
+                if (n > 0) {
+                    patternArray.resize(static_cast<size_t>(n));
+                    std::memcpy(patternArray.data(), pa, static_cast<size_t>(n));
+                }
+            }
+            blendByDarken = static_cast<int>(doubleFn(varStmt, 11));
+            // Effector blobs store the pressure min/max as two big-endian i32 after a
+            // 4-byte length and 8-byte flag block.
+            auto readRange = [&](int col, float& lo, float& hi) {
+                const void* p = blobFn(varStmt, col);
+                const int n = bytesFn(varStmt, col);
+                if (!p || n < 20) return;
+                const uint8_t* q = static_cast<const uint8_t*>(p);
+                auto be = [&](int idx) -> int32_t {
+                    const size_t o = 12 + static_cast<size_t>(idx) * 4;
+                    if (o + 4 > static_cast<size_t>(n)) return -1;
+                    const uint32_t v = (static_cast<uint32_t>(q[o]) << 24) |
+                                       (static_cast<uint32_t>(q[o + 1]) << 16) |
+                                       (static_cast<uint32_t>(q[o + 2]) << 8) |
+                                       static_cast<uint32_t>(q[o + 3]);
+                    return static_cast<int32_t>(v);
+                };
+                const int32_t a = be(0), b = be(1);
+                if (a < 0 || b < 0 || a > 100 || b > 100 || b <= a) return;
+                lo = std::clamp(static_cast<float>(a) / 100.0f, 0.01f, 1.0f);
+                hi = std::clamp(static_cast<float>(b) / 100.0f, lo, 1.0f);
+            };
+            readRange(12, pressureSizeMin, pressureSizeMax);
+            readRange(13, pressureOpacityMin, pressureOpacityMax);
         }
         finalizeFn(varStmt);
     }
 
     // Clip Studio pattern brushes store every pattern image as a separate MaterialFile row;
-    // collect them all so one imported brush can pick a random pattern per dab.
-    std::vector<std::shared_ptr<const BrushTipBitmap>> tips;
+    // follow BrushPatternImageArray so duplicate entries weight patterns exactly like CSP.
+    struct TipEntry {
+        std::string uuid;
+        std::shared_ptr<const BrushTipBitmap> tip;
+    };
+    std::vector<TipEntry> entries;
     void* fileStmt = nullptr;
-    if (prepareFn(db, "SELECT FileData FROM MaterialFile ORDER BY _PW_ID;", -1, &fileStmt, nullptr) == 0 &&
-        fileStmt) {
+    if (prepareFn(db, "SELECT FileData, CatalogPath FROM MaterialFile ORDER BY _PW_ID;",
+                  -1, &fileStmt, nullptr) == 0 && fileStmt) {
         while (stepFn(fileStmt) == 100) {
             const void* blob = blobFn(fileStmt, 0);
             const int blobBytes = bytesFn(fileStmt, 0);
@@ -518,24 +603,43 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
                 radius = std::clamp(radius, 0, 32);
                 tip = blurTipAlpha(tip, radius);
             }
-            tips.push_back(std::shared_ptr<const BrushTipBitmap>(std::move(tip)));
+            std::string catalog;
+            if (const unsigned char* txt = textFn(fileStmt, 1)) {
+                catalog = reinterpret_cast<const char*>(txt);
+            }
+            const std::string uuid =
+                catalog.size() >= 36 ? catalog.substr(catalog.size() - 36) : std::string();
+            entries.push_back({uuid, std::shared_ptr<const BrushTipBitmap>(std::move(tip))});
         }
         finalizeFn(fileStmt);
     }
 
-    if (!tips.empty()) {
+    std::vector<std::shared_ptr<const BrushTipBitmap>> patternSequence;
+    for (const auto& uuid : sutPatternUuids(patternArray)) {
+        for (const auto& entry : entries) {
+            if (!uuid.empty() && entry.uuid == uuid) {
+                patternSequence.push_back(entry.tip);
+                break;
+            }
+        }
+    }
+    if (patternSequence.empty()) {
+        for (const auto& entry : entries) patternSequence.push_back(entry.tip);
+    }
+
+    if (!patternSequence.empty()) {
         ImportedBrush brush;
         brush.name = brushName;
-        brush.settings = importedTipSettings(tips.front());
-        brush.settings.customTip = tips.front();
-        brush.settings.customTips = tips;
-        if (tips.size() > 1) brush.settings.customTip.reset();
-        const float tipMax = static_cast<float>(std::max(tips.front()->width, tips.front()->height));
+        brush.settings = importedTipSettings(patternSequence.front());
+        brush.settings.customTip = patternSequence.front();
+        brush.settings.customTips = patternSequence;
+        if (patternSequence.size() > 1) brush.settings.customTip.reset();
         float defaultSize = static_cast<float>(brushSize);
         if (usePatternImage != 0) {
-            // Pattern brushes are meant to show the whole pattern image. The embedded thumbnail
-            // is low resolution, so a 45 px brush would reduce a cloud to a featureless line.
-            defaultSize = std::max(defaultSize, tipMax * 0.75f);
+            // The authored size is in CSP display units and the embedded thumbnail is low
+            // resolution, so scale it up into canvas pixels and keep a floor that preserves
+            // the cloud silhouette (Spash/Tail are authored much smaller than Soft/Random).
+            defaultSize = std::clamp(defaultSize * 4.0f, 120.0f, 300.0f);
         }
         if (defaultSize > 0.0f) {
             brush.settings.size = std::clamp(defaultSize, 4.0f, 400.0f);
@@ -557,6 +661,11 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             std::clamp(static_cast<float>(rotationRandom), 0.0f, 1.0f);
         brush.settings.sizeJitter = std::min(0.30f, brush.settings.randomRotation * 0.30f);
         brush.settings.roundness = std::clamp(static_cast<float>(thickness / 100.0), 0.1f, 1.0f);
+        brush.settings.pressureSizeMin = pressureSizeMin;
+        brush.settings.pressureSizeMax = pressureSizeMax;
+        brush.settings.pressureOpacityMin = pressureOpacityMin;
+        brush.settings.pressureOpacityMax = pressureOpacityMax;
+        brush.settings.blendByDarken = (blendByDarken != 0);
         result.push_back(std::move(brush));
     }
 

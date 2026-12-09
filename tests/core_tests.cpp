@@ -371,6 +371,82 @@ int main() {
                   "Pattern-tip brush with random rotation stamps pixels");
         }
 
+        // BrushPatternImageArray order/weights and the remaining CSP brush parameters.
+        {
+            auto put32 = [](std::vector<uint8_t>& b, uint32_t v) {
+                b.push_back(static_cast<uint8_t>(v >> 24));
+                b.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+                b.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+                b.push_back(static_cast<uint8_t>(v & 0xFF));
+            };
+            auto putText = [&](std::vector<uint8_t>& b, const std::string& s) {
+                put32(b, static_cast<uint32_t>(s.size() * 2));
+                for (char c : s) {
+                    b.push_back(static_cast<uint8_t>(c));
+                    b.push_back(0);
+                }
+            };
+            auto makeEntry = [&](const std::string& name, const std::string& uuid) {
+                std::vector<uint8_t> e;
+                put32(e, 0); // entry length placeholder
+                putText(e, ".:00:00:" + uuid + ":data:material_0.layer");
+                put32(e, 2);
+                putText(e, name);
+                put32(e, 1);
+                putText(e, ".:00:00:" + uuid);
+                put32(e, 0);
+                const uint32_t len = static_cast<uint32_t>(e.size());
+                e[0] = static_cast<uint8_t>(len >> 24);
+                e[1] = static_cast<uint8_t>((len >> 16) & 0xFF);
+                e[2] = static_cast<uint8_t>((len >> 8) & 0xFF);
+                e[3] = static_cast<uint8_t>(len & 0xFF);
+                return e;
+            };
+            const std::string uuidA = "aaaaaaaa-1111-2222-3333-444444444444";
+            const std::string uuidB = "bbbbbbbb-5555-6666-7777-888888888888";
+            std::vector<uint8_t> arr;
+            put32(arr, 8);
+            put32(arr, 3);
+            for (const auto& e : {makeEntry("stretch", uuidA),
+                                  makeEntry("puff", uuidB),
+                                  makeEntry("stretch", uuidA)}) {
+                arr.insert(arr.end(), e.begin(), e.end());
+            }
+            auto uuids = canvas::features::brush_import_detail::sutPatternUuids(arr);
+            CHECK(uuids.size() == 3 && uuids[0] == uuidA && uuids[1] == uuidB &&
+                  uuids[2] == uuidA,
+                  "BrushPatternImageArray preserves order and duplicate pattern weights");
+
+            BrushSettings pb;
+            pb.tip = BrushTipKind::SoftRound;
+            pb.size = 100.0f;
+            pb.pressureSize = true;
+            pb.pressureSizeMin = 0.5f;
+            pb.pressureSizeMax = 1.0f;
+            CHECK(std::abs(BrushEngine::effectiveBrushSize(pb, 0.0f) - 50.0f) < 0.5f,
+                  "Pressure size minimum is honored");
+            CHECK(std::abs(BrushEngine::effectiveBrushSize(pb, 1.0f) - 100.0f) < 0.5f,
+                  "Pressure size maximum is honored");
+
+            auto centerAlpha = [](bool darken) {
+                Document d;
+                BrushEngine e;
+                BrushSettings bs;
+                bs.tip = BrushTipKind::SoftRound;
+                bs.size = 40.0f;
+                bs.spacing = 0.1f;
+                bs.opacity = 1.0f;
+                bs.flow = 1.0f;
+                bs.blendByDarken = darken;
+                e.beginStroke({20.0f, 20.0f, 1.0f, 0.0f, 0.0f});
+                e.stampDab(d.activeLayer().grid, bs, 20.0f, 20.0f, 1.0f, 0.0f, 0.0f, false,
+                           ClipRect{});
+                return halfToFloat(d.activeLayer().grid.getPixel(20, 20).a);
+            };
+            CHECK(centerAlpha(true) < centerAlpha(false),
+                  "Blend tips with darken avoids per-dab opacity buildup");
+        }
+
         // Imported tip actually paints through the brush engine.
         Document brushDoc;
         BrushEngine brushEngine;

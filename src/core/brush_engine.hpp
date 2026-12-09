@@ -64,6 +64,13 @@ struct BrushSettings {
     float sizeJitter = 0.0f;
     // Multiple pattern tips; when present, one is picked at random for each dab.
     std::vector<std::shared_ptr<const BrushTipBitmap>> customTips;
+    // Pressure response ranges from the CSP effectors (defaults match the old curve).
+    float pressureSizeMin = 0.18f;
+    float pressureSizeMax = 1.0f;
+    float pressureOpacityMin = 0.08f;
+    float pressureOpacityMax = 1.0f;
+    // CSP "Blend brush tips with Darken": overlapping tips do not multiply opacity.
+    bool blendByDarken = false;
 
     // Linear RGB color (darker CSP-matched graphite #141519)
     float colorR = srgbToLinear(0.08f);
@@ -124,7 +131,9 @@ public:
         if (isGraphiteTip(b.tip)) {
             return b.size * (0.28f + 0.72f * std::pow(pCurved, 0.85f));
         }
-        return b.size * (0.18f + 0.82f * std::pow(pCurved, 0.85f));
+        const float lo = std::clamp(b.pressureSizeMin, 0.01f, 1.0f);
+        const float hi = std::clamp(b.pressureSizeMax, lo, 1.0f);
+        return b.size * (lo + (hi - lo) * std::pow(pCurved, 0.85f));
     }
 
     // Stamp a single dab at (cx, cy) onto grid
@@ -168,8 +177,21 @@ public:
             float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
             effAlpha = 1.0f - std::pow(1.0f - std::clamp(targetLinear, 0.0f, 0.995f), 1.0f / overlapCount);
         } else {
-            float pAlpha = b.pressureOpacity ? (0.08f + 0.92f * pCurved) : 1.0f;
-            effAlpha = b.opacity * b.flow * pAlpha;
+            const float pAlpha = b.pressureOpacity
+                ? (std::clamp(b.pressureOpacityMin, 0.0f, 1.0f) +
+                   (std::clamp(b.pressureOpacityMax, b.pressureOpacityMin, 1.0f) -
+                    std::clamp(b.pressureOpacityMin, 0.0f, 1.0f)) * pCurved)
+                : 1.0f;
+            const float target = std::clamp(b.opacity * b.flow * pAlpha, 0.0f, 0.995f);
+            if (b.blendByDarken) {
+                // CSP "Blend brush tips with Darken": overlapping dabs keep the strongest
+                // tip alpha instead of multiplying, so a soft tip stays soft.
+                const float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
+                const float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
+                effAlpha = 1.0f - std::pow(1.0f - target, 1.0f / overlapCount);
+            } else {
+                effAlpha = target;
+            }
         }
         if (effAlpha <= 0.0005f) return;
 
