@@ -13,6 +13,14 @@ struct GPULayerView {
     const SparseTileGrid* grid = nullptr;
     float opacity = 1.0f;
     bool visible = true;
+    // Optional live canvas-space transform used while dragging an image layer.
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    float pivotX = 0.0f;
+    float pivotY = 0.0f;
+    float offsetX = 0.0f;
+    float offsetY = 0.0f;
+    int blendMode = 0; // canvas::BlendMode; fast path currently draws Normal layers
 };
 
 struct GPUTileKey {
@@ -52,7 +60,8 @@ public:
                      const Camera& cam,
                      const std::vector<GPULayerView>& layers,
                      const float bgRGBA[4],
-                     const std::string& captureBMPPath = "");
+                     const std::string& captureBMPPath = "",
+                     const std::vector<GPULayerView>* uploadOnlyLayers = nullptr);
 
     void releaseLayerTiles(uint64_t layerId);
     void clearAllTileTextures();

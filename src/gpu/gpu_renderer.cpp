@@ -428,7 +428,8 @@ bool GPURenderer::renderFrame(SDL_Window* window,
                               const Camera& cam,
                               const std::vector<GPULayerView>& layers,
                               const float bgRGBA[4],
-                              const std::string& captureBMPPath) {
+                              const std::string& captureBMPPath,
+                              const std::vector<GPULayerView>* uploadOnlyLayers) {
     ImDrawData* drawData = ImGui::GetDrawData();
     SDL_GPUCommandBuffer* cmdBuf = SDL_AcquireGPUCommandBuffer(device_);
     if (!cmdBuf) return false;
@@ -444,8 +445,14 @@ bool GPURenderer::renderFrame(SDL_Window* window,
         return true;
     }
 
-    // Upload dirty tiles before render pass
-    uploadDirtyTiles(cmdBuf, layers);
+    // Upload dirty tiles before render pass (including offscreen layer caches used for drag previews)
+    if (uploadOnlyLayers) {
+        std::vector<GPULayerView> uploadSet = layers;
+        uploadSet.insert(uploadSet.end(), uploadOnlyLayers->begin(), uploadOnlyLayers->end());
+        uploadDirtyTiles(cmdBuf, uploadSet);
+    } else {
+        uploadDirtyTiles(cmdBuf, layers);
+    }
 
     // Prepare ImGui draw data before render pass
     if (drawData) {
@@ -511,10 +518,12 @@ bool GPURenderer::renderFrame(SDL_Window* window,
             vu.flipX = cam.flipX ? -1.0f : 1.0f;
             vu.flipY = cam.flipY ? -1.0f : 1.0f;
             vu.opacity = lv.opacity;
-            vu.tileOrigin[0] = static_cast<float>(tk.tx * kTileSize);
-            vu.tileOrigin[1] = static_cast<float>(tk.ty * kTileSize);
-            vu.tileSize[0] = static_cast<float>(kTileSize);
-            vu.tileSize[1] = static_cast<float>(kTileSize);
+            const float baseX = static_cast<float>(tk.tx * kTileSize);
+            const float baseY = static_cast<float>(tk.ty * kTileSize);
+            vu.tileOrigin[0] = lv.pivotX + (baseX - lv.pivotX) * lv.scaleX + lv.offsetX;
+            vu.tileOrigin[1] = lv.pivotY + (baseY - lv.pivotY) * lv.scaleY + lv.offsetY;
+            vu.tileSize[0] = static_cast<float>(kTileSize) * lv.scaleX;
+            vu.tileSize[1] = static_cast<float>(kTileSize) * lv.scaleY;
             SDL_PushGPUVertexUniformData(cmdBuf, 0, &vu, sizeof(vu));
 
             SDL_GPUTextureSamplerBinding tsBind{};

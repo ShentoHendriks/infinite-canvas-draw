@@ -520,6 +520,9 @@ int main(int argc, char** argv) {
     bool imagePreviewDirty = false;
     int32_t imagePendingShiftX = 0;
     int32_t imagePendingShiftY = 0;
+    bool imageGpuPreview = false;
+    float imageGpuBaseX = 0.0f, imageGpuBaseY = 0.0f;
+    float imageGpuBaseW = 1.0f, imageGpuBaseH = 1.0f;
     std::vector<uint64_t> hiddenFramePreviewLayers;
     bool selectionBeforeActive = false;
     int32_t selectionBeforeRect[4] = {0, 0, 0, 0};
@@ -823,6 +826,7 @@ int main(int argc, char** argv) {
             }
         }
         xformImageLayerId = 0;
+        imageGpuPreview = false;
         imagePreviewDirty = false;
         imagePendingShiftX = 0;
         imagePendingShiftY = 0;
@@ -858,6 +862,14 @@ int main(int argc, char** argv) {
                 doc.markTileDirty({tx, ty});
             }
         }
+    };
+
+    auto beginImageGpuPreview = [&](const canvas::ImageLayerData& img) {
+        imageGpuPreview = true;
+        imageGpuBaseX = img.x;
+        imageGpuBaseY = img.y;
+        imageGpuBaseW = std::max(1.0f, img.width);
+        imageGpuBaseH = std::max(1.0f, img.height);
     };
 
     struct SelectionSnapshot {
@@ -1082,6 +1094,7 @@ int main(int argc, char** argv) {
                                 xformImageLayerId = imgLayer->id;
                                 xformImgBeforeX = img.x; xformImgBeforeY = img.y;
                                 xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                                beginImageGpuPreview(img);
                             }
                             break;
                         }
@@ -1109,6 +1122,7 @@ int main(int argc, char** argv) {
                             xformImageLayerId = l->id;
                             xformImgBeforeX = img.x; xformImgBeforeY = img.y;
                             xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                            beginImageGpuPreview(img);
                             state.showRightDock = true;
                             break;
                         }
@@ -1134,6 +1148,7 @@ int main(int argc, char** argv) {
                         xformImageLayerId = imgLayer->id;
                         xformImgBeforeX = img.x; xformImgBeforeY = img.y;
                         xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                        beginImageGpuPreview(img);
                     }
                 }
 
@@ -1367,22 +1382,10 @@ int main(int argc, char** argv) {
                 }
             } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
                 auto& img = imgLayer->imageData;
-                const bool resizing = std::abs(nw - img.width) > 0.01f || std::abs(nh - img.height) > 0.01f;
-                markCanvasRectDirty(img.x, img.y, img.width, img.height);
-                if (!resizing) {
-                    const int32_t shiftX = static_cast<int32_t>(std::lround(nx)) -
-                                           static_cast<int32_t>(std::lround(img.x));
-                    const int32_t shiftY = static_cast<int32_t>(std::lround(ny)) -
-                                           static_cast<int32_t>(std::lround(img.y));
-                    imagePendingShiftX += shiftX;
-                    imagePendingShiftY += shiftY;
-                }
                 img.x = nx;
                 img.y = ny;
                 img.width = nw;
                 img.height = nh;
-                if (resizing) imagePreviewDirty = true;
-                markCanvasRectDirty(nx, ny, nw, nh);
                 doc.markModified();
             }
         } else if (isMovingSelection) {
@@ -1522,10 +1525,23 @@ int main(int argc, char** argv) {
                 if (!selectTargetIsFrame && xformImageLayerId != 0 &&
                     selectedImageLayer() && selectedImageLayer()->id == xformImageLayerId) {
                     auto& layer = *selectedImageLayer();
+                    const bool resized = std::abs(layer.imageData.width - xformImgBeforeW) > 0.01f ||
+                                         std::abs(layer.imageData.height - xformImgBeforeH) > 0.01f;
                     markCanvasRectDirty(xformImgBeforeX, xformImgBeforeY, xformImgBeforeW, xformImgBeforeH);
+                    if (resized) {
+                        canvas::rasterizeImageLayer(layer, false);
+                    } else {
+                        const int32_t shiftX = static_cast<int32_t>(std::lround(layer.imageData.x)) -
+                                               static_cast<int32_t>(std::lround(xformImgBeforeX));
+                        const int32_t shiftY = static_cast<int32_t>(std::lround(layer.imageData.y)) -
+                                               static_cast<int32_t>(std::lround(xformImgBeforeY));
+                        if (shiftX != 0 || shiftY != 0) {
+                            canvas::translateLayerGrid(layer, shiftX, shiftY);
+                        }
+                    }
                     markCanvasRectDirty(layer.imageData.x, layer.imageData.y,
                                         layer.imageData.width, layer.imageData.height);
-                    canvas::rasterizeImageLayer(layer, false);
+                    imageGpuPreview = false;
                     imagePreviewDirty = false;
                     imagePendingShiftX = 0;
                     imagePendingShiftY = 0;
@@ -1885,25 +1901,6 @@ int main(int argc, char** argv) {
                                     isScalingSelection ? state.transformScale : 1.0f);
             selectionPreviewDirty = false;
         }
-        if (imagePendingShiftX != 0 || imagePendingShiftY != 0) {
-            for (auto& l : doc.layers()) {
-                if (l && l->id == xformImageLayerId) {
-                    canvas::translateLayerGrid(*l, imagePendingShiftX, imagePendingShiftY);
-                    break;
-                }
-            }
-            imagePendingShiftX = 0;
-            imagePendingShiftY = 0;
-        }
-        if (imagePreviewDirty) {
-            for (auto& l : doc.layers()) {
-                if (l && l->id == xformImageLayerId) {
-                    canvas::rasterizeImageLayer(*l, true, true);
-                    break;
-                }
-            }
-            imagePreviewDirty = false;
-        }
 
         ImGui_ImplSDLGPU3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
@@ -2191,10 +2188,57 @@ int main(int argc, char** argv) {
             captureFrame++;
         }
 
-        const canvas::SparseTileGrid& composited = doc.compositeGrid();
         const float bgRGBA[4] = {state.canvasBgSRGB[0], state.canvasBgSRGB[1], state.canvasBgSRGB[2], 1.0f};
-        std::vector<canvas::GPULayerView> layers = {{999999ULL, &composited, 1.0f, true}};
-        renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath);
+        const canvas::SparseTileGrid* composited = nullptr;
+        if (!imageGpuPreview) {
+            composited = &doc.compositeGrid();
+        }
+        std::vector<canvas::GPULayerView> layers;
+        bool usedGpuImagePreview = false;
+        if (imageGpuPreview && xformImageLayerId != 0) {
+            // Render every layer individually in stacking order and apply the drag transform to
+            // the image layer on the GPU. This avoids any CPU rasterization/compositing per frame.
+            for (const auto& l : doc.layers()) {
+                if (!l || !l->visible || l->opacity <= 0.001f || l->grid.tileCount() == 0) continue;
+                canvas::GPULayerView view;
+                view.layerId = l->id;
+                view.grid = &l->grid;
+                view.opacity = l->opacity;
+                view.visible = true;
+                if (l->id == xformImageLayerId) {
+                    view.pivotX = imageGpuBaseX;
+                    view.pivotY = imageGpuBaseY;
+                    view.scaleX = std::max(0.01f, l->imageData.width / imageGpuBaseW);
+                    view.scaleY = std::max(0.01f, l->imageData.height / imageGpuBaseH);
+                    view.offsetX = l->imageData.x - imageGpuBaseX;
+                    view.offsetY = l->imageData.y - imageGpuBaseY;
+                    usedGpuImagePreview = true;
+                }
+                layers.push_back(view);
+            }
+        }
+        if (!usedGpuImagePreview) {
+            if (!composited) composited = &doc.compositeGrid();
+            layers.push_back({999999ULL, composited, 1.0f, true});
+        }
+
+        // Keep per-layer GPU tiles warm while compositing, so the first frame of an image drag
+        // never has to upload every tile at once.
+        std::vector<canvas::GPULayerView> uploadLayers;
+        const std::vector<canvas::GPULayerView>* uploadPtr = nullptr;
+        if (!usedGpuImagePreview) {
+            for (const auto& l : doc.layers()) {
+                if (!l || !l->visible || l->opacity <= 0.001f || l->grid.tileCount() == 0) continue;
+                canvas::GPULayerView view;
+                view.layerId = l->id;
+                view.grid = &l->grid;
+                view.opacity = l->opacity;
+                view.visible = true;
+                uploadLayers.push_back(view);
+            }
+            uploadPtr = &uploadLayers;
+        }
+        renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath, uploadPtr);
     }
 
     if (captureDir.empty()) {
