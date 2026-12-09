@@ -10,15 +10,16 @@ struct Vec2 {
 };
 
 struct Camera {
-    float x = 0.0f;         // Canvas center X
-    float y = 0.0f;         // Canvas center Y
-    float zoom = 1.0f;      // Pixels per canvas unit
-    float rotation = 0.0f;  // Radians
+    static constexpr float kDefaultZoom = 0.35f; // ~300 DPI print scale on standard ~100-110 PPI displays
+    static constexpr float kMinZoom = 0.02f;
+    static constexpr float kMaxZoom = 64.0f;
+
+    float x = 0.0f;                 // Canvas center X
+    float y = 0.0f;                 // Canvas center Y
+    float zoom = kDefaultZoom;      // Pixels per canvas unit
+    float rotation = 0.0f;          // Radians
     bool flipX = false;
     bool flipY = false;
-
-    static constexpr float kMinZoom = 0.05f;
-    static constexpr float kMaxZoom = 64.0f;
 
     void setZoom(float z) noexcept {
         zoom = std::clamp(z, kMinZoom, kMaxZoom);
@@ -72,7 +73,7 @@ struct Camera {
     void reset() noexcept {
         x = 0.0f;
         y = 0.0f;
-        zoom = 1.0f;
+        zoom = kDefaultZoom;
         rotation = 0.0f;
         flipX = false;
         flipY = false;

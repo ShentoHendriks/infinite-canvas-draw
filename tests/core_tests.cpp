@@ -54,11 +54,15 @@ int main() {
 
     // 4. Camera screen <-> canvas round-trip with rotation + flip + zoom
     Camera cam;
+    CHECK(std::abs(cam.zoom - Camera::kDefaultZoom) < 0.001f && std::abs(cam.zoom - 0.35f) < 0.001f,
+          "Camera initializes at 35% (300-DPI) default zoom");
     cam.x = -120.5f; cam.y = 340.25f; cam.zoom = 2.35f; cam.rotation = 0.72f; cam.flipX = true;
     Vec2 vp{1440.0f, 900.0f};
     Vec2 sp{512.0f, 333.0f};
     Vec2 sp2 = cam.canvasToScreen(cam.screenToCanvas(sp, vp), vp);
     CHECK(std::abs(sp2.x - sp.x) < 0.01f && std::abs(sp2.y - sp.y) < 0.01f, "Camera round-trip");
+    cam.reset();
+    CHECK(std::abs(cam.zoom - Camera::kDefaultZoom) < 0.001f, "Camera::reset restores 35% default zoom");
 
     // 5. HSV & OKLCH color space conversions
     HSV hsv{210.0f, 0.75f, 0.85f};
@@ -300,21 +304,37 @@ int main() {
             CHECK(hasVariation, "GraphitePencil shows non-uniform world-space paper tooth");
             CHECK(sumHeavy > sumLight * 1.5, "GraphitePencil density increases significantly with pressure");
 
-            // Light-pressure continuous HB Sketch stroke visibility check
-            SparseTileGrid strokeGrid(8);
-            BrushEngine se;
-            BrushSettings hb; // Default HB Sketch
-            se.beginStroke({0.0f, 0.0f, 0.25f, 0.0f, 0.0f});
-            se.stampDab(strokeGrid, hb, 0.0f, 0.0f, 0.25f, 0.0f, 0.0f, false, ClipRect{});
-            se.strokeTo(strokeGrid, hb, {80.0f, 0.0f, 0.25f, 0.0f, 0.0f}, false, ClipRect{});
-            se.endStroke();
-            float maxCenterA = 0.0f;
-            for (int x = 10; x <= 70; ++x) {
-                float r, g, b, a;
-                strokeGrid.getPixel(x, 0).toLinear(r, g, b, a);
-                maxCenterA = std::max(maxCenterA, a);
-            }
-            CHECK(maxCenterA >= 0.45f, "Light-pressure (0.25) HB Sketch stroke is clearly visible");
+            // 3-level tonal sensitivity test on continuous HB Sketch strokes (p = 0.12, 0.45, 0.95)
+            auto measureStrokeCenter = [&](float p, float& outAvg, float& outMax) {
+                SparseTileGrid strokeGrid(8);
+                BrushEngine se;
+                BrushSettings hb; // Default 300-DPI HB Sketch
+                se.beginStroke({0.0f, 0.0f, p, 0.0f, 0.0f});
+                se.stampDab(strokeGrid, hb, 0.0f, 0.0f, p, 0.0f, 0.0f, false, ClipRect{});
+                se.strokeTo(strokeGrid, hb, {80.0f, 0.0f, p, 0.0f, 0.0f}, false, ClipRect{});
+                se.endStroke();
+                double sum = 0.0;
+                outMax = 0.0f;
+                int count = 0;
+                for (int x = 10; x <= 70; ++x) {
+                    float r, g, b, a;
+                    strokeGrid.getPixel(x, 0).toLinear(r, g, b, a);
+                    sum += a;
+                    outMax = std::max(outMax, a);
+                    count++;
+                }
+                outAvg = static_cast<float>(sum / std::max(1, count));
+            };
+
+            float avgLight = 0.0f, maxLight = 0.0f;
+            float avgMed = 0.0f,   maxMed = 0.0f;
+            float avgHeavy = 0.0f, maxHeavy = 0.0f;
+            measureStrokeCenter(0.12f, avgLight, maxLight);
+            measureStrokeCenter(0.45f, avgMed,   maxMed);
+            measureStrokeCenter(0.95f, avgHeavy, maxHeavy);
+            CHECK(avgLight >= 0.06f && avgLight <= 0.45f, "Light (0.12) HB Sketch stroke is visible yet subtle");
+            CHECK(avgMed > avgLight * 1.4f && avgMed < 0.88f, "Medium (0.45) HB Sketch stroke is distinct mid-tone");
+            CHECK(avgHeavy > avgMed * 1.15f && maxHeavy >= 0.82f, "Heavy (0.95) HB Sketch stroke reaches rich dark");
         }
 
         // Ctrl+Space scrubby zoom anchor preservation check

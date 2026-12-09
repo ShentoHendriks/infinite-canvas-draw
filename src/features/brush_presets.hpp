@@ -16,18 +16,19 @@ struct BrushPreset {
     float scatter;
     float stabilizer;
     bool eraser;
+    float pressureGamma;
 };
 
 inline const std::array<BrushPreset, 8>& studioBrushPresets() noexcept {
     static const std::array<BrushPreset, 8> kPresets = {{
-        {"HB Sketch",   BrushTipKind::GraphitePencil,  16.0f, 0.62f, 0.98f, 0.86f, 0.06f, 0.00f, 0.18f, false},
-        {"6B Soft",     BrushTipKind::GraphitePencil,  28.0f, 0.38f, 0.96f, 0.80f, 0.05f, 0.03f, 0.20f, false},
-        {"0.5 Mech",    BrushTipKind::GraphitePencil,   7.0f, 0.82f, 1.00f, 0.92f, 0.05f, 0.00f, 0.28f, false},
-        {"Inker",       BrushTipKind::HardRound,       10.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.45f, false},
-        {"Airbrush",    BrushTipKind::SoftRound,       72.0f, 0.08f, 0.55f, 0.35f, 0.10f, 0.00f, 0.20f, false},
-        {"Charcoal",    BrushTipKind::Charcoal,        34.0f, 0.65f, 0.92f, 0.75f, 0.12f, 0.08f, 0.25f, false},
-        {"Calligraphy", BrushTipKind::FlatCalligraphy, 24.0f, 0.88f, 1.00f, 0.95f, 0.08f, 0.00f, 0.40f, false},
-        {"Soft Eraser", BrushTipKind::SoftRound,       44.0f, 0.25f, 0.88f, 0.72f, 0.10f, 0.00f, 0.15f, true},
+        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.95f, 0.85f, 0.08f, 0.00f, 0.16f, false, 1.15f},
+        {"6B Soft",     BrushTipKind::GraphitePencil,  22.0f, 0.32f, 0.94f, 0.78f, 0.08f, 0.02f, 0.18f, false, 1.05f},
+        {"0.5 Mech",    BrushTipKind::GraphitePencil,   5.0f, 0.80f, 0.98f, 0.90f, 0.08f, 0.00f, 0.24f, false, 1.15f},
+        {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.40f, false, 1.00f},
+        {"Airbrush",    BrushTipKind::SoftRound,      110.0f, 0.08f, 0.55f, 0.35f, 0.10f, 0.00f, 0.20f, false, 1.00f},
+        {"Charcoal",    BrushTipKind::Charcoal,        42.0f, 0.65f, 0.92f, 0.75f, 0.12f, 0.08f, 0.25f, false, 1.10f},
+        {"Calligraphy", BrushTipKind::FlatCalligraphy, 28.0f, 0.88f, 1.00f, 0.95f, 0.08f, 0.00f, 0.35f, false, 1.00f},
+        {"Soft Eraser", BrushTipKind::SoftRound,       64.0f, 0.25f, 0.88f, 0.72f, 0.10f, 0.00f, 0.15f, true,  1.00f},
     }};
     return kPresets;
 }
@@ -54,6 +55,7 @@ inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, in
             brush.scatter = presets[i].scatter;
             brush.stabilizer = presets[i].stabilizer;
             brush.eraser = presets[i].eraser;
+            brush.pressureGamma = presets[i].pressureGamma;
             isEraserTool = presets[i].eraser;
             activePresetIdx = static_cast<int>(i);
         }

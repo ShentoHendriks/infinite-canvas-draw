@@ -130,11 +130,17 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     tileTbInfo.size = static_cast<Uint32>(kTilePixelCount * sizeof(RGBA16F));
     tileUploadTransfer_ = SDL_CreateGPUTransferBuffer(device_, &tileTbInfo);
 
-    // Sampler for RGBA16F tiles (linear filtering)
+    // Sampler for RGBA16F tiles (trilinear mipmapped filtering when supported for crisp downsampling at 35% zoom)
+    supportsTileMipmaps_ = SDL_GPUTextureSupportsFormat(
+        device_, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+        SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+
     SDL_GPUSamplerCreateInfo sampInfo{};
     sampInfo.min_filter = SDL_GPU_FILTER_LINEAR;
     sampInfo.mag_filter = SDL_GPU_FILTER_LINEAR;
-    sampInfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    sampInfo.mipmap_mode = supportsTileMipmaps_ ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    sampInfo.min_lod = 0.0f;
+    sampInfo.max_lod = supportsTileMipmaps_ ? 4.0f : 0.0f;
     sampInfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sampInfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sampInfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
@@ -323,11 +329,13 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
                 SDL_GPUTextureCreateInfo texInfo{};
                 texInfo.type = SDL_GPU_TEXTURETYPE_2D;
                 texInfo.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-                texInfo.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+                texInfo.usage = supportsTileMipmaps_
+                    ? (SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+                    : SDL_GPU_TEXTUREUSAGE_SAMPLER;
                 texInfo.width = static_cast<Uint32>(kTileSize);
                 texInfo.height = static_cast<Uint32>(kTileSize);
                 texInfo.layer_count_or_depth = 1;
-                texInfo.num_levels = 1;
+                texInfo.num_levels = supportsTileMipmaps_ ? 5u : 1u;
                 entry.texture = SDL_CreateGPUTexture(device_, &texInfo);
                 entry.uploadedVersion = 0;
             }
@@ -360,6 +368,10 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
 
                 SDL_UploadToGPUTexture(copyPass, &src, &dst, false);
                 SDL_EndGPUCopyPass(copyPass);
+
+                if (supportsTileMipmaps_) {
+                    SDL_GenerateMipmapsForGPUTexture(cmdBuf, entry.texture);
+                }
 
                 entry.uploadedVersion = tilePtr->version;
                 tilePtr->dirtyGPU = false;

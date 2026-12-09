@@ -570,7 +570,7 @@ void renderStudioUI(StudioState& state,
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 8.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 5.0f));
     if (ImGui::Begin("##ProcreateSliders", nullptr, railFlags)) {
-        verticalProcreateSlider("ProSize", &state.brush.size, 1.0f, 180.0f, ImVec2(26, 108), "Size: %.0f px", true);
+        verticalProcreateSlider("ProSize", &state.brush.size, 1.0f, 240.0f, ImVec2(26, 108), "Size: %.1f px", true);
         if (ui::studioIconButton("ProPick", ui::StudioIcon::Eyedropper, ImVec2(26, 24),
                                  state.activeTool == ToolKind::Eyedropper, "Eyedropper [I]", false, 14.0f)) {
             state.activeTool = ToolKind::Eyedropper;
@@ -657,7 +657,7 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::Combo("Tip", &tipIdx, kTipNames, IM_ARRAYSIZE(kTipNames))) {
                     state.brush.tip = static_cast<BrushTipKind>(tipIdx);
                 }
-                ImGui::SliderFloat("Size", &state.brush.size, 1.0f, 180.0f, "%.0f px");
+                ImGui::SliderFloat("Size", &state.brush.size, 1.0f, 240.0f, "%.1f px");
                 ImGui::SliderFloat("Hardness", &state.brush.hardness, 0.0f, 1.0f, "%.2f");
                 ImGui::SliderFloat("Opacity", &state.brush.opacity, 0.05f, 1.0f, "%.2f");
                 ImGui::SliderFloat("Flow", &state.brush.flow, 0.05f, 1.0f, "%.2f");
@@ -665,6 +665,10 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::TreeNodeEx("Dynamics", ImGuiTreeNodeFlags_DefaultOpen)) {
                     ImGui::SliderFloat("Scatter", &state.brush.scatter, 0.0f, 1.5f, "%.2f");
                     ImGui::SliderFloat("Stabilizer", &state.brush.stabilizer, 0.0f, 0.9f, "%.2f");
+                    ImGui::SliderFloat("Sensitivity", &state.brush.pressureGamma, 0.40f, 2.40f, "%.2f");
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        ImGui::SetTooltip("<1.0 softer touch, >1.0 firmer control");
+                    }
                     ImGui::SliderFloat("Angle", &state.brush.angleDeg, -180.0f, 180.0f, "%.0f deg");
                     ImGui::SliderFloat("Roundness", &state.brush.roundness, 0.1f, 1.0f, "%.2f");
                     ImGui::Checkbox("Pressure -> Size", &state.brush.pressureSize);
