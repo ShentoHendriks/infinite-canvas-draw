@@ -670,7 +670,10 @@ int main(int argc, char** argv) {
 
                 float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
                 bool isFrame = false;
-                if (getSelectedBox(bx, by, bw, bh, isFrame)) {
+                const bool hasBox = getSelectedBox(bx, by, bw, bh, isFrame);
+
+                // 1. Handles of the current selection always win, so resizing never accidentally selects something else.
+                if (hasBox) {
                     const canvas::Vec2 vp = vpPhys();
                     auto c2sScreen = [&](float cx, float cy) -> canvas::Vec2 {
                         canvas::Vec2 p = state.camera.canvasToScreen({cx, cy}, vp);
@@ -709,55 +712,58 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
-                    if (selectDragMode == SelectDragMode::None) {
-                        // Topmost image layer wins over the frame interior so images inside frames stay selectable.
-                        for (size_t i = doc.layers().size(); i > 0; --i) {
-                            const auto& l = doc.layers()[i - 1];
-                            if (!l->visible || !l->imageData.isImageLayer) continue;
-                            const auto& img = l->imageData;
-                            if (cp.x >= img.x && cp.x <= img.x + img.width &&
-                                cp.y >= img.y && cp.y <= img.y + img.height) {
-                                doc.setActiveArtboardIndex(-1);
-                                doc.setActiveLayerIndex(i - 1);
-                                state.selectedImageLayerId = l->id;
-                                selectDragMode = SelectDragMode::Move;
-                                selectTargetIsFrame = false;
-                                selectDragOriginCanvas = cp;
-                                selectOrigX = img.x; selectOrigY = img.y;
-                                selectOrigW = img.width; selectOrigH = img.height;
-                                xformImageLayerId = l->id;
-                                xformImgBeforeX = img.x; xformImgBeforeY = img.y;
-                                xformImgBeforeW = img.width; xformImgBeforeH = img.height;
-                                state.showRightDock = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (selectDragMode == SelectDragMode::None &&
-                        cp.x >= bx && cp.x <= bx + bw && cp.y >= by && cp.y <= by + bh) {
-                        selectDragMode = SelectDragMode::Move;
-                        selectTargetIsFrame = isFrame;
-                        selectDragOriginCanvas = cp;
-                        selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
-                        if (isFrame) {
-                            const int abIdx = doc.activeArtboardIndex();
-                            if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
-                                xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
-                                xformFrameId = xformFrameBefore.id;
-                                state.selectedImageLayerId = 0;
-                            }
-                        } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
-                            const auto& img = imgLayer->imageData;
-                            xformImageLayerId = imgLayer->id;
+                }
+
+                // 2. Images are hit-tested regardless of the active layer or frame, so they are always selectable.
+                if (selectDragMode == SelectDragMode::None) {
+                    for (size_t i = doc.layers().size(); i > 0; --i) {
+                        const auto& l = doc.layers()[i - 1];
+                        if (!l->visible || !l->imageData.isImageLayer) continue;
+                        const auto& img = l->imageData;
+                        if (cp.x >= img.x && cp.x <= img.x + img.width &&
+                            cp.y >= img.y && cp.y <= img.y + img.height) {
+                            doc.setActiveArtboardIndex(-1);
+                            doc.setActiveLayerIndex(i - 1);
+                            state.selectedImageLayerId = l->id;
+                            selectDragMode = SelectDragMode::Move;
+                            selectTargetIsFrame = false;
+                            selectDragOriginCanvas = cp;
+                            selectOrigX = img.x; selectOrigY = img.y;
+                            selectOrigW = img.width; selectOrigH = img.height;
+                            xformImageLayerId = l->id;
                             xformImgBeforeX = img.x; xformImgBeforeY = img.y;
                             xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                            state.showRightDock = true;
+                            break;
                         }
                     }
                 }
 
+                // 3. Move the current frame/image when clicking inside its own box.
+                if (selectDragMode == SelectDragMode::None && hasBox &&
+                    cp.x >= bx && cp.x <= bx + bw && cp.y >= by && cp.y <= by + bh) {
+                    selectDragMode = SelectDragMode::Move;
+                    selectTargetIsFrame = isFrame;
+                    selectDragOriginCanvas = cp;
+                    selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
+                    if (isFrame) {
+                        const int abIdx = doc.activeArtboardIndex();
+                        if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                            xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
+                            xformFrameId = xformFrameBefore.id;
+                            state.selectedImageLayerId = 0;
+                        }
+                    } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
+                        const auto& img = imgLayer->imageData;
+                        xformImageLayerId = imgLayer->id;
+                        xformImgBeforeX = img.x; xformImgBeforeY = img.y;
+                        xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                    }
+                }
+
+                // 4. Frames are also hit-tested regardless of the active layer.
                 if (selectDragMode == SelectDragMode::None) {
                     bool hit = false;
-                    // Hit-test Frames top-to-bottom (images were already handled above)
                     for (size_t i = doc.artboards().size(); i > 0; --i) {
                         const auto& ab = doc.artboards()[i - 1];
                         if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
@@ -783,6 +789,7 @@ int main(int argc, char** argv) {
                         state.selectedImageLayerId = 0;
                     }
                 }
+
                 if (selectDragMode != SelectDragMode::None && !selectTargetIsFrame &&
                     selectedImageLayer()) {
                     auto& layer = *selectedImageLayer();
