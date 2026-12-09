@@ -355,22 +355,17 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
         return;
     }
 
-    // 3. Brush / Eraser Tool: CSP Precision Crosshair (< 4.5px radius) or True Nib Outline
+    // 3. Brush / Eraser Tool: CSP Precision Crosshair (< 1.5px radius) or True Nib Outline
     if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
         const float rPx = state.brush.size * 0.5f * state.camera.zoom;
-        if (rPx < 4.5f) {
-            // Clip Studio Paint precision 4-tick crosshair + center mark
+        if (rPx < 1.5f) {
+            // Clip Studio Paint precision 4-tick crosshair + center dot (only when brush is < 3px on screen)
             drawDualLine(ImVec2(cx, cy - 10.5f), ImVec2(cx, cy - 4.5f), 1.2f);
             drawDualLine(ImVec2(cx, cy + 4.5f),  ImVec2(cx, cy + 10.5f), 1.2f);
             drawDualLine(ImVec2(cx - 10.5f, cy), ImVec2(cx - 4.5f, cy), 1.2f);
             drawDualLine(ImVec2(cx + 4.5f, cy),  ImVec2(cx + 10.5f, cy), 1.2f);
-            if (rPx >= 1.6f) {
-                fg->AddCircle(ImVec2(cx, cy), rPx + 0.6f, haloCol, 20, 1.0f);
-                fg->AddCircle(ImVec2(cx, cy), rPx, darkCol, 20, 1.15f);
-            } else {
-                fg->AddRectFilled(ImVec2(cx - 1.5f, cy - 1.5f), ImVec2(cx + 1.5f, cy + 1.5f), haloCol);
-                fg->AddRectFilled(ImVec2(cx - 1.0f, cy - 1.0f), ImVec2(cx + 1.0f, cy + 1.0f), darkCol);
-            }
+            fg->AddRectFilled(ImVec2(cx - 1.5f, cy - 1.5f), ImVec2(cx + 1.5f, cy + 1.5f), haloCol);
+            fg->AddRectFilled(ImVec2(cx - 1.0f, cy - 1.0f), ImVec2(cx + 1.0f, cy + 1.0f), darkCol);
             return;
         }
 

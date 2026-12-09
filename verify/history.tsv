@@ -35,3 +35,7 @@ ts	id	event	commit	hash	note	result
 2026-12-09T11:13:39Z	compositor-undo-io	sync	ff90b3d	0421fb5441563a8a	CSP crisp magnification, darker unique pencil textures, hidden canvas cursor, dot-free canvas	holds
 2026-12-09T11:13:39Z	tile-bijection-lru	run	ff90b3d	2667434bd9ba06fe	exit 0, 0.1 s	holds
 2026-12-09T11:13:39Z	tile-bijection-lru	sync	ff90b3d	2667434bd9ba06fe	Updated core_tests with 3-pencil texture uniqueness	holds
+2026-12-09T11:21:54Z	tile-bijection-lru	run	006c6c7	a50c79f0f253a294	exit 0, 0.1 s	holds
+2026-12-09T11:21:54Z	tile-bijection-lru	sync	006c6c7	a50c79f0f253a294	100% default zoom and rPx < 1.5px crosshair threshold	holds
+2026-12-09T11:21:54Z	compositor-undo-io	run	006c6c7	0421fb5441563a8a	exit 0, 0.1 s	holds
+2026-12-09T11:21:54Z	compositor-undo-io	sync	006c6c7	0421fb5441563a8a	100% default zoom and rPx < 1.5px crosshair threshold	holds

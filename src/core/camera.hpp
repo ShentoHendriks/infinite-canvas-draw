@@ -10,7 +10,7 @@ struct Vec2 {
 };
 
 struct Camera {
-    static constexpr float kDefaultZoom = 0.35f; // ~300 DPI print scale on standard ~100-110 PPI displays
+    static constexpr float kDefaultZoom = 1.0f; // 100% default view (1:1 canvas pixels)
     static constexpr float kMinZoom = 0.02f;
     static constexpr float kMaxZoom = 64.0f;
 
