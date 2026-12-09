@@ -136,7 +136,7 @@ struct Artboard {
 };
 
 // Defined in project_io.cpp; declared here so undo can rebuild image-layer pixels.
-void rasterizeImageLayer(Layer& layer, bool fastPreview);
+void rasterizeImageLayer(Layer& layer, bool fastPreview = false, bool forceNearest = false);
 
 inline std::unique_ptr<Layer> cloneLayerDeep(const Layer& src) {
     auto dst = std::make_unique<Layer>(src.id, src.name, src.grid.maxResidentTiles());
@@ -333,7 +333,7 @@ public:
         markAllCompositeDirty();
     }
 
-    void translateFrameContents(uint64_t frameId, int32_t dx, int32_t dy) {
+    void translateFrameContents(uint64_t frameId, int32_t dx, int32_t dy, bool markCompositeDirty = true) {
         if (frameId == 0 || (dx == 0 && dy == 0)) return;
         for (auto& l : layers_) {
             if (!l || l->frameId != frameId) continue;
@@ -347,22 +347,11 @@ public:
             }
             if (l->grid.tileCount() > 0) {
                 SparseTileGrid shifted(maxResidentTiles_);
-                l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
-                    const int32_t tx0 = tk.tx * kTileSize;
-                    const int32_t ty0 = tk.ty * kTileSize;
-                    for (int32_t py = 0; py < kTileSize; ++py) {
-                        for (int32_t px = 0; px < kTileSize; ++px) {
-                            const RGBA16F& c = pixels[static_cast<size_t>(py) * kTileSize + static_cast<size_t>(px)];
-                            if (c.a != 0) {
-                                shifted.setPixel(tx0 + px + dx, ty0 + py + dy, c);
-                            }
-                        }
-                    }
-                });
+                l->grid.translateInto(shifted, dx, dy);
                 l->grid = std::move(shifted);
             }
         }
-        markAllCompositeDirty();
+        if (markCompositeDirty) markAllCompositeDirty();
     }
 
     void adoptOverlappingLayersToFrame(const Artboard& ab) {

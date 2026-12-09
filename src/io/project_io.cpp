@@ -1385,7 +1385,7 @@ bool exportViewportImage(const Document& doc, const Camera& cam,
     return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB, fmt, quality);
 }
 
-void rasterizeImageLayer(Layer& layer, bool fastPreview) {
+void rasterizeImageLayer(Layer& layer, bool fastPreview, bool forceNearest) {
     const auto& img = layer.imageData;
     if (!img.isImageLayer || img.srcW <= 0 || img.srcH <= 0 ||
         img.srcRGBA.size() != static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
@@ -1399,7 +1399,7 @@ void rasterizeImageLayer(Layer& layer, bool fastPreview) {
     layer.grid.clear();
     const float sxScale = static_cast<float>(img.srcW) / static_cast<float>(dstW);
     const float syScale = static_cast<float>(img.srcH) / static_cast<float>(dstH);
-    const bool useNearest = fastPreview && (static_cast<int64_t>(dstW) * dstH > 600000);
+    const bool useNearest = forceNearest || (fastPreview && (static_cast<int64_t>(dstW) * dstH > 600000));
     const bool exactCopy = (dstW == img.srcW && dstH == img.srcH);
 
     // Precompute horizontal sampling so the inner loop is a straight memory walk per tile.

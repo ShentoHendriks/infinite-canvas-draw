@@ -688,7 +688,7 @@ int main(int argc, char** argv) {
         };
 
         canvas::dropTransformedSelection(doc, *layer, state.selection, liftedSelectionPixels,
-                                         dx, dy, scale, 0.0f, captureBaseTile);
+                                         dx, dy, scale, 0.0f, true, captureBaseTile);
 
         for (const canvas::TileKey& key : selectionPreviewTiles) {
             doc.markTileDirty(key);
@@ -1305,6 +1305,8 @@ int main(int argc, char** argv) {
                     const int32_t newY = static_cast<int32_t>(std::round(ny));
                     const int32_t dx = newX - ab.x;
                     const int32_t dy = newY - ab.y;
+                    const int32_t oldX = ab.x;
+                    const int32_t oldY = ab.y;
                     ab.x = newX;
                     ab.y = newY;
                     ab.width = std::clamp(static_cast<int32_t>(std::round(nw)), 16, 16384);
@@ -1312,7 +1314,11 @@ int main(int argc, char** argv) {
                     if (dx != 0 || dy != 0) {
                         // Move the frame contents with the frame in real time so they render in
                         // their normal layer order instead of as a front overlay.
-                        doc.translateFrameContents(ab.id, dx, dy);
+                        markCanvasRectDirty(static_cast<float>(oldX), static_cast<float>(oldY),
+                                            static_cast<float>(ab.width), static_cast<float>(ab.height));
+                        doc.translateFrameContents(ab.id, dx, dy, false);
+                        markCanvasRectDirty(static_cast<float>(ab.x), static_cast<float>(ab.y),
+                                            static_cast<float>(ab.width), static_cast<float>(ab.height));
                         pendingFrameDx += dx;
                         pendingFrameDy += dy;
                     }
@@ -1320,12 +1326,22 @@ int main(int argc, char** argv) {
                 }
             } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
                 auto& img = imgLayer->imageData;
+                const bool resizing = std::abs(nw - img.width) > 0.01f || std::abs(nh - img.height) > 0.01f;
                 markCanvasRectDirty(img.x, img.y, img.width, img.height);
+                if (!resizing) {
+                    const int32_t shiftX = static_cast<int32_t>(std::lround(nx)) -
+                                           static_cast<int32_t>(std::lround(img.x));
+                    const int32_t shiftY = static_cast<int32_t>(std::lround(ny)) -
+                                           static_cast<int32_t>(std::lround(img.y));
+                    if (shiftX != 0 || shiftY != 0) {
+                        canvas::translateLayerGrid(*imgLayer, shiftX, shiftY);
+                    }
+                }
                 img.x = nx;
                 img.y = ny;
                 img.width = nw;
                 img.height = nh;
-                imagePreviewDirty = true;
+                if (resizing) imagePreviewDirty = true;
                 markCanvasRectDirty(nx, ny, nw, nh);
                 doc.markModified();
             }
@@ -1399,11 +1415,11 @@ int main(int argc, char** argv) {
                 }
 
                 if (hasLiftedSelection && target && changed) {
-                    // Apply the last pending preview frame, then commit it as the result.
-                    if (selectionPreviewDirty) {
-                        rebuildSelectionPreview(dx, dy, wasScaling ? scale : 1.0f);
-                        selectionPreviewDirty = false;
-                    }
+                    // Discard the fast preview and apply the final transform at full quality.
+                    restoreSelectionPreviewTiles();
+                    canvas::dropTransformedSelection(doc, *target, state.selection, liftedSelectionPixels,
+                                                     dx, dy, wasScaling ? scale : 1.0f, 0.0f, false);
+                    selectionPreviewDirty = false;
                     doc.commitTransaction();
                     if (target->textData.isTextLayer) target->textData = canvas::TextLayerData{};
 
@@ -1459,6 +1475,9 @@ int main(int argc, char** argv) {
                 pendingFrameTranslateId = 0;
                 pendingFrameDx = 0;
                 pendingFrameDy = 0;
+                if (xformFrameId != 0) {
+                    doc.markAllCompositeDirty();
+                }
 
                 if (!selectTargetIsFrame && xformImageLayerId != 0 &&
                     selectedImageLayer() && selectedImageLayer()->id == xformImageLayerId) {
@@ -1827,7 +1846,7 @@ int main(int argc, char** argv) {
         if (imagePreviewDirty) {
             for (auto& l : doc.layers()) {
                 if (l && l->id == xformImageLayerId) {
-                    canvas::rasterizeImageLayer(*l, true);
+                    canvas::rasterizeImageLayer(*l, true, true);
                     break;
                 }
             }

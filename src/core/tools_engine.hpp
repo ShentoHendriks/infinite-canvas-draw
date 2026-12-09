@@ -131,6 +131,14 @@ struct SelectionMask {
     }
 };
 
+// Fast integer translation of a layer's pixels (no resampling).
+inline void translateLayerGrid(Layer& layer, int32_t dx, int32_t dy) {
+    if (dx == 0 && dy == 0) return;
+    SparseTileGrid shifted(layer.grid.maxResidentTiles());
+    layer.grid.translateInto(shifted, dx, dy);
+    layer.grid = std::move(shifted);
+}
+
 // Move / Scale / Rotate selected pixels on one layer. Callers own the undo transaction.
 // Returns true when the layer actually contained selected pixels.
 inline bool transformSelectionOnLayer(Document& doc,
@@ -293,8 +301,39 @@ inline void dropTransformedSelection(Document& doc,
                                      const std::vector<RGBA16F>& lifted,
                                      float translateX, float translateY,
                                      float scale, float angleRad,
+                                     bool fastPreview = false,
                                      const std::function<void(const TileKey&)>& beforeTileWrite = {}) {
     if (lifted.size() != static_cast<size_t>(sel.w) * static_cast<size_t>(sel.h)) return;
+
+    // Fast path: pure integer translation needs no bilinear resampling.
+    if (std::abs(scale - 1.0f) < 0.0001f && std::abs(angleRad) < 0.0001f) {
+        const int32_t shiftX = static_cast<int32_t>(std::lround(translateX));
+        const int32_t shiftY = static_cast<int32_t>(std::lround(translateY));
+        int32_t lastTx = INT32_MIN, lastTy = INT32_MIN;
+        for (int32_t row = 0; row < sel.h; ++row) {
+            for (int32_t col = 0; col < sel.w; ++col) {
+                const size_t idx = static_cast<size_t>(row) * static_cast<size_t>(sel.w) + static_cast<size_t>(col);
+                if (sel.mask[idx] == 0 || lifted[idx].a == 0) continue;
+                const int32_t wx = sel.x + col + shiftX;
+                const int32_t wy = sel.y + row + shiftY;
+                TileKey tk; int32_t lx, ly;
+                worldToTileLocal(wx, wy, tk, lx, ly);
+                if (beforeTileWrite && (tk.tx != lastTx || tk.ty != lastTy)) {
+                    beforeTileWrite(tk);
+                    lastTx = tk.tx;
+                    lastTy = tk.ty;
+                }
+                doc.snapshotTileBeforeEditOnLayer(layer.id, tk);
+                float sr, sg, sb, sa;
+                lifted[idx].toLinear(sr, sg, sb, sa);
+                float dr, dg, db, da;
+                layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);
+                compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, 1.0f, BlendMode::Normal);
+                layer.grid.setPixel(wx, wy, RGBA16F::fromLinear(dr, dg, db, da));
+            }
+        }
+        return;
+    }
 
     const float cx = static_cast<float>(sel.x) + static_cast<float>(sel.w) * 0.5f;
     const float cy = static_cast<float>(sel.y) + static_cast<float>(sel.h) * 0.5f;
@@ -308,6 +347,38 @@ inline void dropTransformedSelection(Document& doc,
     const int32_t maxY = static_cast<int32_t>(std::ceil(cy + translateY + halfDiag));
     int32_t lastWrittenTx = INT32_MIN;
     int32_t lastWrittenTy = INT32_MIN;
+
+    if (fastPreview) {
+        int32_t lastTx = INT32_MIN, lastTy = INT32_MIN;
+        for (int32_t wy = minY; wy <= maxY; ++wy) {
+            for (int32_t wx = minX; wx <= maxX; ++wx) {
+                const float dx = (static_cast<float>(wx) + 0.5f - (cx + translateX)) / effScale;
+                const float dy = (static_cast<float>(wy) + 0.5f - (cy + translateY)) / effScale;
+                const float sx = (dx * cosA - dy * sinA) + static_cast<float>(sel.w) * 0.5f;
+                const float sy = (dx * sinA + dy * cosA) + static_cast<float>(sel.h) * 0.5f;
+                const int32_t ix = static_cast<int32_t>(std::round(sx - 0.5f));
+                const int32_t iy = static_cast<int32_t>(std::round(sy - 0.5f));
+                if (ix < 0 || iy < 0 || ix >= sel.w || iy >= sel.h) continue;
+                const size_t idx = static_cast<size_t>(iy) * static_cast<size_t>(sel.w) + static_cast<size_t>(ix);
+                if (sel.mask[idx] == 0 || lifted[idx].a == 0) continue;
+                TileKey tk; int32_t lx, ly;
+                worldToTileLocal(wx, wy, tk, lx, ly);
+                if (beforeTileWrite && (tk.tx != lastTx || tk.ty != lastTy)) {
+                    beforeTileWrite(tk);
+                    lastTx = tk.tx;
+                    lastTy = tk.ty;
+                }
+                doc.snapshotTileBeforeEditOnLayer(layer.id, tk);
+                float sr, sg, sb, sa;
+                lifted[idx].toLinear(sr, sg, sb, sa);
+                float dr, dg, db, da;
+                layer.grid.getPixel(wx, wy).toLinear(dr, dg, db, da);
+                compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa, 1.0f, BlendMode::Normal);
+                layer.grid.setPixel(wx, wy, RGBA16F::fromLinear(dr, dg, db, da));
+            }
+        }
+        return;
+    }
 
     auto sampleBilinear = [&](float fx, float fy, float& r, float& g, float& b, float& a) -> bool {
         const float x0f = std::floor(fx - 0.5f);

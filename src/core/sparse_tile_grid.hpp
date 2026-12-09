@@ -3,6 +3,7 @@
 #include "tile_coord.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <list>
 #include <memory>
 #include <unordered_map>
@@ -146,6 +147,36 @@ public:
         coldBacking_.clear();
         lruOrder_.clear();
         lruIter_.clear();
+    }
+
+    // Fast whole-grid translation using row segment copies into a destination grid.
+    void translateInto(SparseTileGrid& dst, int32_t dx, int32_t dy) const {
+        if (dx == 0 && dy == 0) return;
+        auto floorDiv = [](int32_t v, int32_t d) -> int32_t {
+            int32_t q = v / d;
+            if (v % d != 0 && ((v < 0) != (d < 0))) --q;
+            return q;
+        };
+        forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
+            for (int32_t ly = 0; ly < kTileSize; ++ly) {
+                const int32_t worldY = tk.ty * kTileSize + ly + dy;
+                const int32_t ty = floorDiv(worldY, kTileSize);
+                const int32_t destLy = worldY - ty * kTileSize;
+                int32_t lx = 0;
+                while (lx < kTileSize) {
+                    const int32_t worldX = tk.tx * kTileSize + lx + dx;
+                    const int32_t tx = floorDiv(worldX, kTileSize);
+                    const int32_t destLx = worldX - tx * kTileSize;
+                    const int32_t run = std::min(kTileSize - lx, kTileSize - destLx);
+                    Tile& tile = dst.getOrCreateTile({tx, ty});
+                    std::memcpy(&tile.pixels[static_cast<size_t>(destLy) * kTileSize + destLx],
+                                &pixels[static_cast<size_t>(ly) * kTileSize + lx],
+                                static_cast<size_t>(run) * sizeof(RGBA16F));
+                    lx += run;
+                }
+            }
+        });
+        dst.evictIfNeeded();
     }
 
     RGBA16F getPixel(int32_t wx, int32_t wy) const {

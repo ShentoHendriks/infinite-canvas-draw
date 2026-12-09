@@ -81,6 +81,5 @@ bool importImageAsLayer(Document& doc, const std::string& path, int32_t originX 
 bool importImageFromMemoryAsLayer(Document& doc, const uint8_t* rgba, int32_t w, int32_t h,
                                   int32_t originX = 0, int32_t originY = 0,
                                   const std::string& layerName = "Pasted Image");
-void rasterizeImageLayer(Layer& layer, bool fastPreview = false);
-
+void rasterizeImageLayer(Layer& layer, bool fastPreview, bool forceNearest);
 } // namespace canvas

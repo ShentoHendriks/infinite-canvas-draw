@@ -575,7 +575,12 @@ int main() {
             CHECK(importImageFromMemoryAsLayer(bigDoc, pixels.data(), w, h, -w / 2, -h / 2, "Big Image"),
                   "Large image imports as a layer");
             auto t1 = std::chrono::steady_clock::now();
+            auto tDrag0 = std::chrono::steady_clock::now();
+            canvas::translateLayerGrid(*bigDoc.layers().back(), 3, 5);
+            canvas::translateLayerGrid(*bigDoc.layers().back(), -3, -5);
+            auto tDrag1 = std::chrono::steady_clock::now();
             std::string bigPath = (tmpDir / "big_image.icdraw").string();
+            auto tSave0 = std::chrono::steady_clock::now();
             CHECK(saveProjectICDraw(bigDoc, bigCam, bigPath), "Large image project saves");
             auto t2 = std::chrono::steady_clock::now();
             Document bigLoaded;
@@ -588,12 +593,14 @@ int main() {
             auto ms = [](auto a, auto b) {
                 return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count();
             };
-            std::printf("PERF 2048 image: import %lldms save %lldms load %lldms\n",
+            std::printf("PERF 2048 image: import %lldms save %lldms load %lldms drag-translate %lldms\n",
                         static_cast<long long>(ms(t0, t1)),
-                        static_cast<long long>(ms(t1, t2)),
-                        static_cast<long long>(ms(t2, t3)));
-            CHECK(ms(t1, t2) < 500, "Large image save stays under 500ms");
+                        static_cast<long long>(ms(tSave0, t2)),
+                        static_cast<long long>(ms(t2, t3)),
+                        static_cast<long long>(ms(tDrag0, tDrag1)));
+            CHECK(ms(tSave0, t2) < 500, "Large image save stays under 500ms");
             CHECK(ms(t2, t3) < 1000, "Large image reopen stays under 1s");
+            CHECK(ms(tDrag0, tDrag1) < 100, "Large image drag translation stays under 100ms");
         }
 
         fs::remove_all(tmpDir);
