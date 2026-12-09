@@ -578,6 +578,11 @@ public:
         }
     }
 
+    void cancelTransaction() {
+        inTransaction_ = false;
+        pendingBeforeTiles_.clear();
+    }
+
     // Multi-layer pixel edits (e.g. transforming a selection across every visible layer) are
     // recorded as one undo step with one tile-delta group per layer.
     void beginMultiLayerTransaction(const std::string& label) {
@@ -635,6 +640,14 @@ public:
 
     bool canUndo() const noexcept { return !undoStack_.empty(); }
     bool canRedo() const noexcept { return !redoStack_.empty(); }
+    const std::string& peekUndoLabel() const noexcept {
+        static const std::string empty;
+        return undoStack_.empty() ? empty : undoStack_.back().label;
+    }
+    const std::string& peekRedoLabel() const noexcept {
+        static const std::string empty;
+        return redoStack_.empty() ? empty : redoStack_.back().label;
+    }
     size_t undoDepth() const noexcept { return undoStack_.size(); }
     size_t redoDepth() const noexcept { return redoStack_.size(); }
     bool isUnsaved() const noexcept { return revision_ != savedRevision_ || inTransaction_; }

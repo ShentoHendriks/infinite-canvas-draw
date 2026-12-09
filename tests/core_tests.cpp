@@ -174,33 +174,49 @@ int main() {
         transformSelection(doc, sel, 40.0f, 40.0f, 1.0f, 0.0f);
         CHECK(doc.activeLayer().grid.getPixel(50, 50).a != 0, "Transform selection moves pixels");
 
-        // Rectangular selection transforms every visible layer as one undoable step
+        // Rectangle selection transforms only the active layer
         {
-            Document multi;
-            Layer& base = *multi.layers()[0];
+            Document single;
+            Layer& base = *single.layers()[0];
             base.grid.setPixel(2, 2, RGBA16F::fromLinear(1.0f, 0.0f, 0.0f, 1.0f));
-            Layer& second = multi.addLayer("Second");
-            second.grid.setPixel(4, 4, RGBA16F::fromLinear(0.0f, 1.0f, 0.0f, 1.0f));
-            Layer& hidden = multi.addLayer("Hidden");
+            Layer& active = single.addLayer("Active");
+            active.grid.setPixel(4, 4, RGBA16F::fromLinear(0.0f, 1.0f, 0.0f, 1.0f));
+            Layer& hidden = single.addLayer("Hidden");
             hidden.visible = false;
             hidden.grid.setPixel(6, 6, RGBA16F::fromLinear(0.0f, 0.0f, 1.0f, 1.0f));
+            single.setActiveLayerIndex(1);
 
-            SelectionMask multiSel;
-            multiSel.setRect(0, 0, 16, 16);
-            size_t moved = transformVisibleSelection(multi, multiSel, 100.0f, 0.0f, 1.0f, 0.0f);
-            CHECK(moved == 2, "Rect selection transforms all visible layers, skipping hidden layers");
-            CHECK(base.grid.getPixel(102, 2).a != 0 && second.grid.getPixel(104, 4).a != 0,
-                  "All visible layers moved by the rectangle selection");
-            CHECK(base.grid.getPixel(2, 2).a == 0 && second.grid.getPixel(4, 4).a == 0,
-                  "Original selection pixels were cleared on every visible layer");
-            CHECK(hidden.grid.getPixel(6, 6).a != 0, "Hidden layers are not transformed");
+            SelectionMask singleSel;
+            singleSel.setRect(0, 0, 16, 16);
+            std::vector<RGBA16F> lifted;
+            CHECK(liftSelectionFromLayer(single, single.activeLayer(), singleSel, lifted),
+                  "Lift extracts the active layer's selected pixels");
+            CHECK(single.activeLayer().grid.getPixel(4, 4).a == 0,
+                  "Lift clears the active layer's selected pixels");
+            CHECK(base.grid.getPixel(2, 2).a != 0,
+                  "Lift leaves other layers untouched");
 
-            CHECK(multi.undo(), "Multi-layer selection transform undo succeeds");
-            CHECK(base.grid.getPixel(2, 2).a != 0 && second.grid.getPixel(4, 4).a != 0,
-                  "Undo restores selection pixels on every layer");
-            CHECK(multi.redo(), "Multi-layer selection transform redo succeeds");
-            CHECK(base.grid.getPixel(102, 2).a != 0 && second.grid.getPixel(104, 4).a != 0,
-                  "Redo re-applies the transform to every layer");
+            dropTransformedSelection(single, single.activeLayer(), singleSel, lifted, 100.0f, 0.0f, 1.0f, 0.0f);
+            single.commitTransaction();
+            CHECK(single.activeLayer().grid.getPixel(104, 4).a != 0,
+                  "Drop moves the active layer's pixels");
+            CHECK(base.grid.getPixel(2, 2).a != 0,
+                  "Transform leaves other layers untouched");
+            CHECK(hidden.grid.getPixel(6, 6).a != 0,
+                  "Transform leaves hidden layers untouched");
+
+            CHECK(single.undo(), "Active-layer selection transform undo succeeds");
+            CHECK(single.activeLayer().grid.getPixel(4, 4).a != 0 &&
+                  single.activeLayer().grid.getPixel(104, 4).a == 0,
+                  "Undo restores the active layer's original pixels");
+
+            // Cancelling a lift restores the pixels without leaving an undo step
+            std::vector<RGBA16F> cancelLift;
+            CHECK(liftSelectionFromLayer(single, single.activeLayer(), singleSel, cancelLift),
+                  "Lift for cancellation succeeds");
+            restoreLiftedSelection(single, single.activeLayer(), singleSel, cancelLift);
+            CHECK(single.activeLayer().grid.getPixel(4, 4).a != 0,
+                  "Cancelling a lift restores the active layer pixels");
         }
 
         SymmetryGuide sym;

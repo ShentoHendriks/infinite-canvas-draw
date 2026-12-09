@@ -489,6 +489,11 @@ int main(int argc, char** argv) {
     float selScaleOrigCenterX = 0.0f, selScaleOrigCenterY = 0.0f;
     float selScaleOrigW = 1.0f, selScaleOrigH = 1.0f;
     float selScaleStartScale = 1.0f;
+    std::vector<canvas::RGBA16F> liftedSelectionPixels;
+    uint64_t liftedSelectionLayerId = 0;
+    bool hasLiftedSelection = false;
+    bool selectionBeforeActive = false;
+    int32_t selectionBeforeRect[4] = {0, 0, 0, 0};
     canvas::Vec2 selectionMoveStart{0.0f, 0.0f};
     float selectionMoveStartDX = 0.0f;
     float selectionMoveStartDY = 0.0f;
@@ -614,12 +619,14 @@ int main(int argc, char** argv) {
     };
 
     auto beginSelectionPreview = [&]() {
-        if (!state.selection.active || state.selection.w <= 0 || state.selection.h <= 0) return;
-        // Skip the live bitmap preview for enormous selections so memory stays bounded;
-        // the outline/handles still preview the transform in real time.
+        if (!hasLiftedSelection || state.selection.w <= 0 || state.selection.h <= 0) return;
+        // The lifted pixels are already removed from the active layer, so drawing the preview
+        // shows the move/scale in real time without duplicating the source.
         if (static_cast<int64_t>(state.selection.w) * state.selection.h > 8000000) return;
+        const canvas::Layer& active = doc.activeLayer();
         std::vector<uint8_t> rgba;
-        if (!canvas::buildSelectionPreviewRGBA8(doc, state.selection, rgba)) return;
+        if (!canvas::buildLiftedPreviewRGBA8(liftedSelectionPixels, state.selection.w, state.selection.h,
+                                             active.opacity, rgba)) return;
         SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(
             rgba.data(), state.selection.w, state.selection.h);
         if (tex) {
@@ -631,6 +638,122 @@ int main(int argc, char** argv) {
     auto endSelectionPreview = [&]() {
         state.isLiveSelectionPreview = false;
         state.liveSelectionTex = nullptr;
+    };
+
+    auto startSelectionLift = [&]() -> bool {
+        if (doc.layers().empty()) return false;
+        canvas::Layer& layer = doc.activeLayer();
+        // Image layers keep their source transform; rectangle-selection pixel edits would bake them.
+        if (layer.imageData.isImageLayer) return false;
+        selectionBeforeActive = state.selection.active;
+        selectionBeforeRect[0] = state.selection.x;
+        selectionBeforeRect[1] = state.selection.y;
+        selectionBeforeRect[2] = state.selection.w;
+        selectionBeforeRect[3] = state.selection.h;
+        if (!canvas::liftSelectionFromLayer(doc, layer, state.selection, liftedSelectionPixels)) {
+            return false;
+        }
+        liftedSelectionLayerId = layer.id;
+        hasLiftedSelection = true;
+        beginSelectionPreview();
+        return true;
+    };
+
+    auto cancelSelectionLift = [&]() {
+        if (hasLiftedSelection && !doc.layers().empty()) {
+            for (auto& l : doc.layers()) {
+                if (l && l->id == liftedSelectionLayerId) {
+                    canvas::restoreLiftedSelection(doc, *l, state.selection, liftedSelectionPixels);
+                    doc.markAllCompositeDirty();
+                    break;
+                }
+            }
+        }
+        hasLiftedSelection = false;
+        liftedSelectionLayerId = 0;
+        liftedSelectionPixels.clear();
+        endSelectionPreview();
+    };
+
+    struct SelectionSnapshot {
+        bool beforeActive = false;
+        int32_t before[4] = {0, 0, 0, 0};
+        bool afterActive = false;
+        int32_t after[4] = {0, 0, 0, 0};
+    };
+    std::vector<SelectionSnapshot> selectionUndoSnapshots;
+    std::vector<SelectionSnapshot> selectionRedoSnapshots;
+
+    auto isSelectionTransformLabel = [](const std::string& label) {
+        return label == "Move Selection" || label == "Transform Selection";
+    };
+
+    auto captureSelectionRect = [&](int32_t out[4]) {
+        out[0] = state.selection.x;
+        out[1] = state.selection.y;
+        out[2] = state.selection.w;
+        out[3] = state.selection.h;
+    };
+
+    auto applySelectionSnapshot = [&](const SelectionSnapshot& snap, bool before) {
+        state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+        state.transformScale = 1.0f;
+        const bool active = before ? snap.beforeActive : snap.afterActive;
+        const int32_t* r = before ? snap.before : snap.after;
+        if (active) {
+            state.selection.setRect(r[0], r[1], r[0] + r[2], r[1] + r[3]);
+        } else {
+            state.selection.clear();
+        }
+    };
+
+    auto recordSelectionSnapshot = [&](bool beforeActive, const int32_t before[4]) {
+        SelectionSnapshot snap;
+        snap.beforeActive = beforeActive;
+        for (int i = 0; i < 4; ++i) snap.before[i] = before[i];
+        snap.afterActive = state.selection.active;
+        captureSelectionRect(snap.after);
+        selectionUndoSnapshots.push_back(snap);
+        selectionRedoSnapshots.clear();
+    };
+
+    auto cancelActiveSelectionEdit = [&]() {
+        if (isMovingSelection || isScalingSelection || hasLiftedSelection) {
+            isMovingSelection = false;
+            isScalingSelection = false;
+            selectionScaleHandle = -1;
+            state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+            state.transformScale = 1.0f;
+            cancelSelectionLift();
+        }
+    };
+
+    auto performUndo = [&]() -> bool {
+        cancelActiveSelectionEdit();
+        const bool selectionOp = isSelectionTransformLabel(doc.peekUndoLabel());
+        SelectionSnapshot snap;
+        if (selectionOp && !selectionUndoSnapshots.empty()) snap = selectionUndoSnapshots.back();
+        if (!doc.undo()) return false;
+        if (selectionOp && !selectionUndoSnapshots.empty()) {
+            selectionUndoSnapshots.pop_back();
+            applySelectionSnapshot(snap, true);
+            selectionRedoSnapshots.push_back(snap);
+        }
+        return true;
+    };
+
+    auto performRedo = [&]() -> bool {
+        cancelActiveSelectionEdit();
+        const bool selectionOp = isSelectionTransformLabel(doc.peekRedoLabel());
+        SelectionSnapshot snap;
+        if (selectionOp && !selectionRedoSnapshots.empty()) snap = selectionRedoSnapshots.back();
+        if (!doc.redo()) return false;
+        if (selectionOp && !selectionRedoSnapshots.empty()) {
+            selectionRedoSnapshots.pop_back();
+            applySelectionSnapshot(snap, false);
+            selectionUndoSnapshots.push_back(snap);
+        }
+        return true;
     };
 
     auto getFbScale = [&]() -> float {
@@ -785,6 +908,7 @@ int main(int argc, char** argv) {
                         if (cp.x >= img.x && cp.x <= img.x + img.width &&
                             cp.y >= img.y && cp.y <= img.y + img.height) {
                             rememberLayerBeforeSelection();
+                            state.selection.clear();
                             doc.setActiveArtboardIndex(-1);
                             doc.setActiveLayerIndex(i - 1);
                             state.selectedImageLayerId = l->id;
@@ -833,6 +957,7 @@ int main(int argc, char** argv) {
                             cp.y >= ab.y && cp.y <= ab.y + ab.height) {
                             rememberLayerBeforeSelection();
                             deselectImageAndRestoreLayer();
+                            state.selection.clear();
                             doc.setActiveArtboardIndex(static_cast<int>(i - 1));
                             selectDragMode = SelectDragMode::Move;
                             selectTargetIsFrame = true;
@@ -911,31 +1036,39 @@ int main(int argc, char** argv) {
                         }
                     }
                     if (hitHandle >= 0) {
-                        isScalingSelection = true;
-                        selectionScaleHandle = hitHandle;
-                        selScaleOrigCenterX = startCx;
-                        selScaleOrigCenterY = startCy;
-                        selScaleOrigW = static_cast<float>(state.selection.w) * state.transformScale;
-                        selScaleOrigH = static_cast<float>(state.selection.h) * state.transformScale;
-                        selScaleStartScale = state.transformScale;
-                        const float ax[8] = {startCx + startHw, startCx, startCx - startHw, startCx - startHw,
-                                             startCx - startHw, startCx, startCx + startHw, startCx + startHw};
-                        const float ay[8] = {startCy + startHh, startCy + startHh, startCy + startHh, startCy,
-                                             startCy - startHh, startCy - startHh, startCy - startHh, startCy};
-                        selScaleAnchorX = ax[hitHandle];
-                        selScaleAnchorY = ay[hitHandle];
-                        state.transformDX = startCx - baseCx;
-                        state.transformDY = startCy - baseCy;
-                        beginSelectionPreview();
+                        if (startSelectionLift()) {
+                            isScalingSelection = true;
+                            selectionScaleHandle = hitHandle;
+                            selScaleOrigCenterX = startCx;
+                            selScaleOrigCenterY = startCy;
+                            selScaleOrigW = static_cast<float>(state.selection.w) * state.transformScale;
+                            selScaleOrigH = static_cast<float>(state.selection.h) * state.transformScale;
+                            selScaleStartScale = state.transformScale;
+                            const float ax[8] = {startCx + startHw, startCx, startCx - startHw, startCx - startHw,
+                                                 startCx - startHw, startCx, startCx + startHw, startCx + startHw};
+                            const float ay[8] = {startCy + startHh, startCy + startHh, startCy + startHh, startCy,
+                                                 startCy - startHh, startCy - startHh, startCy - startHh, startCy};
+                            selScaleAnchorX = ax[hitHandle];
+                            selScaleAnchorY = ay[hitHandle];
+                            state.transformDX = startCx - baseCx;
+                            state.transformDY = startCy - baseCy;
+                        } else {
+                            state.showToast("No paintable pixels on the active layer (use Select for images)");
+                            state.selection.clear();
+                        }
                         started = true;
                     } else if (cp.x >= state.selection.x && cp.x <= state.selection.x + state.selection.w &&
                                cp.y >= state.selection.y && cp.y <= state.selection.y + state.selection.h) {
-                        // Drag inside an existing selection to move its pixels across all visible layers.
-                        isMovingSelection = true;
-                        selectionMoveStart = cp;
-                        selectionMoveStartDX = state.transformDX;
-                        selectionMoveStartDY = state.transformDY;
-                        beginSelectionPreview();
+                        // Drag inside an existing selection to move the active layer's pixels.
+                        if (startSelectionLift()) {
+                            isMovingSelection = true;
+                            selectionMoveStart = cp;
+                            selectionMoveStartDX = state.transformDX;
+                            selectionMoveStartDY = state.transformDY;
+                        } else {
+                            state.showToast("No paintable pixels on the active layer (use Select for images)");
+                            state.selection.clear();
+                        }
                         started = true;
                     }
                 }
@@ -1114,46 +1247,64 @@ int main(int argc, char** argv) {
                 }
                 doc.commitTransaction();
             }
-            if (isMovingSelection || isScalingSelection) {
+            if (isMovingSelection || isScalingSelection || hasLiftedSelection) {
                 const bool wasScaling = isScalingSelection;
                 isMovingSelection = false;
                 isScalingSelection = false;
                 selectionScaleHandle = -1;
-                endSelectionPreview();
 
                 const float dx = state.transformDX;
                 const float dy = state.transformDY;
                 const float scale = state.transformScale;
-                state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
-                state.transformScale = 1.0f;
-
                 const bool changed = wasScaling
                     ? (std::abs(scale - 1.0f) > 0.001f)
                     : (std::abs(dx) >= 0.5f || std::abs(dy) >= 0.5f);
-                if (changed) {
-                    const size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, scale, 0.0f);
-                    if (movedLayers > 0) {
-                        if (wasScaling) {
-                            const float baseCx = static_cast<float>(state.selection.x) +
-                                                 static_cast<float>(state.selection.w) * 0.5f;
-                            const float baseCy = static_cast<float>(state.selection.y) +
-                                                 static_cast<float>(state.selection.h) * 0.5f;
-                            const int32_t newW = std::max(1, static_cast<int32_t>(std::lround(state.selection.w * scale)));
-                            const int32_t newH = std::max(1, static_cast<int32_t>(std::lround(state.selection.h * scale)));
-                            const int32_t newX = static_cast<int32_t>(std::lround(baseCx + dx - newW * 0.5f));
-                            const int32_t newY = static_cast<int32_t>(std::lround(baseCy + dy - newH * 0.5f));
-                            state.selection.setRect(newX, newY, newX + newW, newY + newH);
-                        } else {
-                            state.selection.x += static_cast<int32_t>(std::llround(dx));
-                            state.selection.y += static_cast<int32_t>(std::llround(dy));
-                        }
-                        state.selectedImageLayerId = 0;
-                        doc.markAllCompositeDirty();
-                        doc.markModified();
-                        state.showToast(std::string(wasScaling ? "Scaled" : "Moved") +
-                                        " selection on " + std::to_string(movedLayers) + " layer(s)");
-                    }
+
+                canvas::Layer* target = nullptr;
+                for (auto& l : doc.layers()) {
+                    if (l && l->id == liftedSelectionLayerId) { target = l.get(); break; }
                 }
+
+                if (hasLiftedSelection && target && changed) {
+                    canvas::dropTransformedSelection(doc, *target, state.selection, liftedSelectionPixels,
+                                                     dx, dy, wasScaling ? scale : 1.0f, 0.0f);
+                    doc.commitTransaction();
+                    if (target->textData.isTextLayer) target->textData = canvas::TextLayerData{};
+
+                    if (wasScaling) {
+                        const float baseCx = static_cast<float>(state.selection.x) +
+                                             static_cast<float>(state.selection.w) * 0.5f;
+                        const float baseCy = static_cast<float>(state.selection.y) +
+                                             static_cast<float>(state.selection.h) * 0.5f;
+                        const int32_t newW = std::max(1, static_cast<int32_t>(std::lround(state.selection.w * scale)));
+                        const int32_t newH = std::max(1, static_cast<int32_t>(std::lround(state.selection.h * scale)));
+                        const int32_t newX = static_cast<int32_t>(std::lround(baseCx + dx - newW * 0.5f));
+                        const int32_t newY = static_cast<int32_t>(std::lround(baseCy + dy - newH * 0.5f));
+                        state.selection.setRect(newX, newY, newX + newW, newY + newH);
+                    } else {
+                        state.selection.x += static_cast<int32_t>(std::llround(dx));
+                        state.selection.y += static_cast<int32_t>(std::llround(dy));
+                    }
+                    state.selectedImageLayerId = 0;
+                    doc.markAllCompositeDirty();
+                    doc.markModified();
+                    state.showToast(std::string(wasScaling ? "Scaled" : "Moved") + " selection on the active layer");
+                    recordSelectionSnapshot(selectionBeforeActive, selectionBeforeRect);
+                } else if (hasLiftedSelection && target) {
+                    // Nothing moved: put the lifted pixels back and drop the empty transaction.
+                    canvas::restoreLiftedSelection(doc, *target, state.selection, liftedSelectionPixels);
+                    doc.markAllCompositeDirty();
+                    state.selection.clear();
+                } else if (hasLiftedSelection) {
+                    doc.cancelTransaction();
+                }
+
+                hasLiftedSelection = false;
+                liftedSelectionLayerId = 0;
+                liftedSelectionPixels.clear();
+                endSelectionPreview();
+                state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                state.transformScale = 1.0f;
             }
             if (selectDragMode != SelectDragMode::None) {
                 if (selectTargetIsFrame && xformFrameId != 0) {
@@ -1209,10 +1360,18 @@ int main(int argc, char** argv) {
                                              state.dragStartCanvas.x, state.dragStartCanvas.y,
                                              state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
                 } else if (state.activeTool == canvas::ToolKind::SelectRect) {
-                    state.selection.setRect(static_cast<int32_t>(std::floor(state.dragStartCanvas.x)),
-                                            static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
-                                            static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
-                                            static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
+                    const float ddx = state.dragEndCanvas.x - state.dragStartCanvas.x;
+                    const float ddy = state.dragEndCanvas.y - state.dragStartCanvas.y;
+                    const float dragPx = std::sqrt(ddx * ddx + ddy * ddy) *
+                                         state.camera.physicalScale() / getFbScale();
+                    if (dragPx < 3.0f) {
+                        state.selection.clear();
+                    } else {
+                        state.selection.setRect(static_cast<int32_t>(std::floor(state.dragStartCanvas.x)),
+                                                static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
+                                                static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
+                                                static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
+                    }
                     state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
                     state.transformScale = 1.0f;
                 } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -1291,6 +1450,7 @@ int main(int argc, char** argv) {
             ImGui_ImplSDL3_ProcessEvent(&ev);
 
             if (ev.type == SDL_EVENT_QUIT) {
+                cancelActiveSelectionEdit();
                 running = false;
             } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 endCanvasPointer(true, true);
@@ -1302,9 +1462,9 @@ int main(int argc, char** argv) {
                 const bool shiftHeld = (ev.key.mod & SDL_KMOD_SHIFT) != 0;
                 const bool altHeld = (ev.key.mod & SDL_KMOD_ALT) != 0;
                 if (ctrlHeld && ev.key.key == SDLK_Z) {
-                    if (doc.undo()) state.showToast("Undo");
+                    if (performUndo()) state.showToast("Undo");
                 } else if (ctrlHeld && ev.key.key == SDLK_Y) {
-                    if (doc.redo()) state.showToast("Redo");
+                    if (performRedo()) state.showToast("Redo");
                 } else if (ctrlHeld && ev.key.key == SDLK_N) {
                     doc.resetAll();
                     doc.markSaved();
@@ -1402,13 +1562,13 @@ int main(int argc, char** argv) {
                 else if (ev.key.key == SDLK_W) state.activeTool = canvas::ToolKind::SelectLasso;
                 else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
                 else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
-                else if (ev.key.key == SDLK_ESCAPE && (isMovingSelection || isScalingSelection)) {
+                else if (ev.key.key == SDLK_ESCAPE && (isMovingSelection || isScalingSelection || hasLiftedSelection)) {
                     isMovingSelection = false;
                     isScalingSelection = false;
                     selectionScaleHandle = -1;
                     state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
                     state.transformScale = 1.0f;
-                    endSelectionPreview();
+                    cancelSelectionLift();
                 }
                 else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
                 else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
@@ -1518,8 +1678,10 @@ int main(int argc, char** argv) {
             autosaveAccum += dt;
             if (autosaveAccum >= 60.0) {
                 autosaveAccum = 0.0;
-                saveDocTo(autosavePath);
-                persistSession();
+                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection) {
+                    saveDocTo(autosavePath);
+                    persistSession();
+                }
             }
         }
 
@@ -1569,8 +1731,8 @@ int main(int argc, char** argv) {
                 state.showToast(std::string("Error loading ") + actions.wantOpenRecentPath);
             }
         }
-        if (actions.wantUndo && doc.undo()) state.showToast("Undo");
-        if (actions.wantRedo && doc.redo()) state.showToast("Redo");
+        if (actions.wantUndo && performUndo()) state.showToast("Undo");
+        if (actions.wantRedo && performRedo()) state.showToast("Redo");
         if (actions.wantSaveAsDialog) {
             std::string chosen = showSaveICDrawDialog(state.projectPath);
             if (!chosen.empty() && saveDocTo(chosen)) {
@@ -1691,12 +1853,19 @@ int main(int argc, char** argv) {
             }
         }
         if (actions.wantApplyTransform && state.selection.active) {
-            const float dx = state.transformDX;
-            const float dy = state.transformDY;
-            const float scale = state.transformScale;
-            const float angleRad = state.transformRotDeg * 3.14159265f / 180.0f;
-            size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, scale, angleRad);
-            if (movedLayers > 0) {
+            canvas::Layer& active = doc.activeLayer();
+            if (active.imageData.isImageLayer) {
+                state.showToast("Use Select (V) to move or resize image layers");
+            } else {
+                const bool beforeActive = state.selection.active;
+                int32_t beforeRect[4] = {0, 0, 0, 0};
+                captureSelectionRect(beforeRect);
+                const float dx = state.transformDX;
+                const float dy = state.transformDY;
+                const float scale = state.transformScale;
+                const float angleRad = state.transformRotDeg * 3.14159265f / 180.0f;
+                canvas::transformSelection(doc, state.selection, dx, dy, scale, angleRad);
+                if (active.textData.isTextLayer) active.textData = canvas::TextLayerData{};
                 const bool pureMove = std::abs(scale - 1.0f) < 0.001f && std::abs(angleRad) < 0.001f;
                 if (pureMove) {
                     state.selection.x += static_cast<int32_t>(std::llround(dx));
@@ -1704,10 +1873,10 @@ int main(int argc, char** argv) {
                 } else {
                     state.selection.clear();
                 }
-                state.selectedImageLayerId = 0;
                 doc.markAllCompositeDirty();
                 doc.markModified();
-                state.showToast("Transformed " + std::to_string(movedLayers) + " visible layer(s)");
+                state.showToast("Transformed selection on the active layer");
+                recordSelectionSnapshot(beforeActive, beforeRect);
             }
             state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
             state.transformScale = 1.0f;
@@ -1736,6 +1905,7 @@ int main(int argc, char** argv) {
             }
         }
         if (actions.wantClose) {
+            cancelActiveSelectionEdit();
             running = false;
         }
         state.isMaximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
