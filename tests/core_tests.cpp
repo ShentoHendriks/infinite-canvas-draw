@@ -210,6 +210,76 @@ int main() {
             CHECK(imgLayer.grid.tileCount() > 0, "Reopened image layer can still be transformed and rasterized");
         }
 
+        // Regression: image transforms are undoable/redoable after reopening a project
+        {
+            auto& layer = *loaded.layers().back();
+            const float ox = layer.imageData.x, oy = layer.imageData.y;
+            const float ow = layer.imageData.width, oh = layer.imageData.height;
+            const float nx = ox + 24.0f, ny = oy + 12.0f;
+            layer.imageData.x = nx;
+            layer.imageData.y = ny;
+            rasterizeImageLayer(layer);
+            loaded.recordImageTransform(layer.id, ox, oy, ow, oh, nx, ny, ow, oh);
+            CHECK(loaded.undo(), "Image transform undo succeeds");
+            CHECK(std::abs(loaded.layers().back()->imageData.x - ox) < 0.01f &&
+                  std::abs(loaded.layers().back()->imageData.y - oy) < 0.01f,
+                  "Undo restores the image transform box");
+            CHECK(loaded.redo(), "Image transform redo succeeds");
+            CHECK(std::abs(loaded.layers().back()->imageData.x - nx) < 0.01f,
+                  "Redo reapplies the image transform box");
+            CHECK(loaded.layers().back()->grid.tileCount() > 0, "Undo/redo image transform keeps pixels");
+        }
+
+        // Regression: layer add/delete are undoable/redoable
+        {
+            const size_t before = loaded.layers().size();
+            loaded.addLayerRecorded("Undo Layer");
+            CHECK(loaded.layers().size() == before + 1, "Recorded layer add creates a layer");
+            CHECK(loaded.undo() && loaded.layers().size() == before, "Undo removes the added layer");
+            CHECK(loaded.redo() && loaded.layers().size() == before + 1, "Redo restores the added layer");
+            CHECK(loaded.deleteLayerRecorded(loaded.layers().size() - 1), "Recorded layer delete succeeds");
+            CHECK(loaded.layers().size() == before, "Recorded delete removes the layer");
+            CHECK(loaded.undo() && loaded.layers().size() == before + 1, "Undo restores the deleted layer");
+            CHECK(loaded.redo() && loaded.layers().size() == before, "Redo removes the deleted layer again");
+        }
+
+        // Regression: frame transform and frame lifetime are undoable/redoable
+        {
+            Document fd;
+            auto& ab = fd.addArtboard("UndoFrame", 0, 0, 128, 128);
+            const uint64_t frameId = ab.id;
+            auto& fl = fd.addLayer("Frame Content");
+            fl.frameId = frameId;
+            fl.grid.setPixel(5, 5, RGBA16F{floatToHalf(1.0f), floatToHalf(1.0f), floatToHalf(1.0f), floatToHalf(1.0f)});
+            fd.recordFrameAdded(fd.artboards().size() - 1);
+            CHECK(fd.undo(), "Undo of frame creation succeeds");
+            CHECK(fd.artboards().empty(), "Undo removes the created frame");
+            CHECK(fd.layers().size() == 2, "Undo keeps adopted frame contents");
+            CHECK(fd.redo(), "Redo of frame creation succeeds");
+            CHECK(fd.artboards().size() == 1, "Redo restores the created frame");
+            CHECK(fd.layers().size() == 2, "Redo restores frame contents");
+            CHECK(fd.layers().back()->frameId == frameId, "Redo re-adopts frame contents");
+
+            const Artboard before = fd.artboards()[0];
+            fd.artboards()[0].x += 40;
+            fd.artboards()[0].y += 10;
+            fd.translateFrameContents(fd.artboards()[0].id, 40, 10);
+            fd.recordFrameTransform(fd.artboards()[0].id, before, fd.artboards()[0], 40, 10);
+            auto frameLayer = [&]() -> Layer* {
+                for (auto& l : fd.layers()) {
+                    if (l->frameId == before.id) return l.get();
+                }
+                return nullptr;
+            };
+            CHECK(fd.undo(), "Frame transform undo succeeds");
+            CHECK(fd.artboards()[0].x == before.x && fd.artboards()[0].y == before.y,
+                  "Undo restores the frame rect");
+            CHECK(frameLayer() && frameLayer()->grid.getPixel(5, 5).a != 0, "Undo moves frame contents back");
+            CHECK(fd.redo(), "Frame transform redo succeeds");
+            CHECK(fd.artboards()[0].x == before.x + 40, "Redo reapplies the frame rect");
+            CHECK(frameLayer() && frameLayer()->grid.getPixel(45, 15).a != 0, "Redo moves frame contents forward");
+        }
+
         // Regression F1: compositeGrid monotonic version after markAllCompositeDirty()
         uint64_t v1 = loaded.compositeGrid().getTile({0, 0})->version;
         loaded.activeLayer().opacity = 0.5f;

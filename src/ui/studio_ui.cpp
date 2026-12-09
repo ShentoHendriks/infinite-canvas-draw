@@ -730,6 +730,15 @@ void renderStudioUI(StudioState& state,
                 }
                 ImGui::EndMenu();
             }
+            if (ImGui::BeginMenu("Edit")) {
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, doc.canUndo())) {
+                    actions.wantUndo = true;
+                }
+                if (ImGui::MenuItem("Redo", "Ctrl+Y", false, doc.canRedo())) {
+                    actions.wantRedo = true;
+                }
+                ImGui::EndMenu();
+            }
             ImGui::PopStyleVar(2);
             ImGui::EndMenuBar();
         }
@@ -1373,6 +1382,7 @@ void renderStudioUI(StudioState& state,
                 std::snprintf(newName, sizeof(newName), "Layer %zu", doc.layers().size() + 1);
                 Layer& created = doc.addLayer(newName);
                 created.frameId = activeFrameId;
+                doc.recordLayerAdded(doc.layers().size() - 1);
                 doc.markModified();
                 state.renamingLayerIdx = -1;
             }
@@ -1382,7 +1392,7 @@ void renderStudioUI(StudioState& state,
             if (!canDel) ImGui::BeginDisabled();
             if (ui::studioIconButton("DelLayer", ui::StudioIcon::Trash, ImVec2(hdrBtnSz, hdrBtnSz), false,
                                      canDel ? "Delete Active Layer" : "Cannot delete last layer", true, 14.0f)) {
-                if (doc.deleteLayer(doc.activeLayerIndex())) {
+                if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
                     doc.markModified();
                     state.renamingLayerIdx = -1;
                 }
@@ -1463,6 +1473,7 @@ void renderStudioUI(StudioState& state,
                 const float halfW = std::max(46.0f, (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f);
                 if (hasActiveFrame) {
                     auto& ab = doc.artboards()[static_cast<size_t>(activeAbIdx)];
+                    const Artboard beforeAb = ab;
                     int fx = ab.x, fy = ab.y, fw = ab.width, fh = ab.height;
                     bool ch = false;
                     ImGui::SetNextItemWidth(halfW);
@@ -1485,11 +1496,13 @@ void renderStudioUI(StudioState& state,
                         if (dx != 0 || dy != 0) {
                             doc.translateFrameContents(ab.id, dx, dy);
                         }
+                        doc.recordFrameTransform(ab.id, beforeAb, ab, dx, dy);
                         doc.markModified();
                     }
                 } else {
                     auto& layer = doc.activeLayer();
                     auto& img = layer.imageData;
+                    const float beforeX = img.x, beforeY = img.y, beforeW = img.width, beforeH = img.height;
                     int ix = static_cast<int>(std::round(img.x));
                     int iy = static_cast<int>(std::round(img.y));
                     int iw = static_cast<int>(std::round(img.width));
@@ -1511,6 +1524,8 @@ void renderStudioUI(StudioState& state,
                         img.width = static_cast<float>(std::clamp(iw, 16, 16384));
                         img.height = static_cast<float>(std::clamp(ih, 16, 16384));
                         canvas::rasterizeImageLayer(layer);
+                        doc.recordImageTransform(layer.id, beforeX, beforeY, beforeW, beforeH,
+                                                 img.x, img.y, img.width, img.height);
                         doc.markAllCompositeDirty();
                         doc.markModified();
                     }
@@ -1865,7 +1880,7 @@ void renderStudioUI(StudioState& state,
                     actions.exportScale = expScale;
                 }
                 if (ImGui::Button("Delete Frame", ImVec2(-1.0f, 22.0f))) {
-                    doc.deleteFrameAndContents(static_cast<size_t>(activeAbIdx));
+                    doc.deleteFrameRecorded(static_cast<size_t>(activeAbIdx));
                     doc.markModified();
                     state.renamingFrameIdx = -1;
                 }

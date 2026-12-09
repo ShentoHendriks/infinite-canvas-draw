@@ -511,6 +511,13 @@ int main(int argc, char** argv) {
     uint64_t pendingFrameTranslateId = 0;
     int32_t pendingFrameDx = 0;
     int32_t pendingFrameDy = 0;
+    uint64_t xformImageLayerId = 0;
+    float xformImgBeforeX = 0.0f, xformImgBeforeY = 0.0f;
+    float xformImgBeforeW = 0.0f, xformImgBeforeH = 0.0f;
+    uint64_t xformFrameId = 0;
+    canvas::Artboard xformFrameBefore{};
+    int32_t xformFrameDx = 0;
+    int32_t xformFrameDy = 0;
     auto isPenRecentlyActive = [&](Uint64 nowNs) -> bool {
         return penInContact || (lastPenEventNs != 0 && nowNs >= lastPenEventNs && (nowNs - lastPenEventNs) < 250'000'000ULL);
     };
@@ -624,6 +631,7 @@ int main(int argc, char** argv) {
                 tl.textData.colorSRGB[1] = state.colorSRGB[1];
                 tl.textData.colorSRGB[2] = state.colorSRGB[2];
                 canvas::rasterizeTextLayer(tl);
+                doc.recordLayerAdded(doc.layers().size() - 1);
                 doc.markAllCompositeDirty();
                 state.showToast("Created editable text layer");
             } else if (state.activeTool == canvas::ToolKind::Select) {
@@ -677,7 +685,42 @@ int main(int argc, char** argv) {
                             selectTargetIsFrame = isFrame;
                             selectDragOriginCanvas = cp;
                             selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
+                            if (isFrame) {
+                                const int abIdx = doc.activeArtboardIndex();
+                                if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                                    xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
+                                    xformFrameId = xformFrameBefore.id;
+                                }
+                            } else if (!doc.layers().empty()) {
+                                const auto& img = doc.activeLayer().imageData;
+                                xformImageLayerId = doc.activeLayer().id;
+                                xformImgBeforeX = img.x; xformImgBeforeY = img.y;
+                                xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                            }
                             break;
+                        }
+                    }
+                    if (selectDragMode == SelectDragMode::None) {
+                        // Topmost image layer wins over the frame interior so images inside frames stay selectable.
+                        for (size_t i = doc.layers().size(); i > 0; --i) {
+                            const auto& l = doc.layers()[i - 1];
+                            if (!l->visible || !l->imageData.isImageLayer) continue;
+                            const auto& img = l->imageData;
+                            if (cp.x >= img.x && cp.x <= img.x + img.width &&
+                                cp.y >= img.y && cp.y <= img.y + img.height) {
+                                doc.setActiveArtboardIndex(-1);
+                                doc.setActiveLayerIndex(i - 1);
+                                selectDragMode = SelectDragMode::Move;
+                                selectTargetIsFrame = false;
+                                selectDragOriginCanvas = cp;
+                                selectOrigX = img.x; selectOrigY = img.y;
+                                selectOrigW = img.width; selectOrigH = img.height;
+                                xformImageLayerId = l->id;
+                                xformImgBeforeX = img.x; xformImgBeforeY = img.y;
+                                xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                                state.showRightDock = true;
+                                break;
+                            }
                         }
                     }
                     if (selectDragMode == SelectDragMode::None &&
@@ -686,48 +729,41 @@ int main(int argc, char** argv) {
                         selectTargetIsFrame = isFrame;
                         selectDragOriginCanvas = cp;
                         selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
+                        if (isFrame) {
+                            const int abIdx = doc.activeArtboardIndex();
+                            if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                                xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
+                                xformFrameId = xformFrameBefore.id;
+                            }
+                        } else if (!doc.layers().empty()) {
+                            const auto& img = doc.activeLayer().imageData;
+                            xformImageLayerId = doc.activeLayer().id;
+                            xformImgBeforeX = img.x; xformImgBeforeY = img.y;
+                            xformImgBeforeW = img.width; xformImgBeforeH = img.height;
+                        }
                     }
                 }
 
                 if (selectDragMode == SelectDragMode::None) {
                     bool hit = false;
-                    // Hit-test image layers top-to-bottom first
-                    for (size_t i = doc.layers().size(); i > 0; --i) {
-                        const auto& l = doc.layers()[i - 1];
-                        if (!l->visible || !l->imageData.isImageLayer) continue;
-                        const auto& img = l->imageData;
-                        if (cp.x >= img.x && cp.x <= img.x + img.width &&
-                            cp.y >= img.y && cp.y <= img.y + img.height) {
-                            doc.setActiveArtboardIndex(-1);
-                            doc.setActiveLayerIndex(i - 1);
+                    // Hit-test Frames top-to-bottom (images were already handled above)
+                    for (size_t i = doc.artboards().size(); i > 0; --i) {
+                        const auto& ab = doc.artboards()[i - 1];
+                        if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
+                            cp.y >= ab.y && cp.y <= ab.y + ab.height) {
+                            doc.setActiveArtboardIndex(static_cast<int>(i - 1));
                             selectDragMode = SelectDragMode::Move;
-                            selectTargetIsFrame = false;
+                            selectTargetIsFrame = true;
                             selectDragOriginCanvas = cp;
-                            selectOrigX = img.x; selectOrigY = img.y;
-                            selectOrigW = img.width; selectOrigH = img.height;
+                            selectOrigX = static_cast<float>(ab.x);
+                            selectOrigY = static_cast<float>(ab.y);
+                            selectOrigW = static_cast<float>(ab.width);
+                            selectOrigH = static_cast<float>(ab.height);
+                            xformFrameBefore = ab;
+                            xformFrameId = ab.id;
                             state.showRightDock = true;
                             hit = true;
                             break;
-                        }
-                    }
-                    // Otherwise hit-test Frames top-to-bottom
-                    if (!hit) {
-                        for (size_t i = doc.artboards().size(); i > 0; --i) {
-                            const auto& ab = doc.artboards()[i - 1];
-                            if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
-                                cp.y >= ab.y && cp.y <= ab.y + ab.height) {
-                                doc.setActiveArtboardIndex(static_cast<int>(i - 1));
-                                selectDragMode = SelectDragMode::Move;
-                                selectTargetIsFrame = true;
-                                selectDragOriginCanvas = cp;
-                                selectOrigX = static_cast<float>(ab.x);
-                                selectOrigY = static_cast<float>(ab.y);
-                                selectOrigW = static_cast<float>(ab.width);
-                                selectOrigH = static_cast<float>(ab.height);
-                                state.showRightDock = true;
-                                hit = true;
-                                break;
-                            }
                         }
                     }
                     if (!hit) {
@@ -892,6 +928,15 @@ int main(int argc, char** argv) {
                 doc.commitTransaction();
             }
             if (selectDragMode != SelectDragMode::None) {
+                if (selectTargetIsFrame && xformFrameId != 0) {
+                    for (const auto& ab : doc.artboards()) {
+                        if (ab.id == xformFrameId) {
+                            doc.recordFrameTransform(xformFrameId, xformFrameBefore, ab,
+                                                     pendingFrameDx, pendingFrameDy);
+                            break;
+                        }
+                    }
+                }
                 if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
                     doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
                 }
@@ -899,7 +944,8 @@ int main(int argc, char** argv) {
                 pendingFrameDx = 0;
                 pendingFrameDy = 0;
 
-                if (!selectTargetIsFrame && !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
+                if (!selectTargetIsFrame && xformImageLayerId != 0 &&
+                    !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
                     auto& layer = doc.activeLayer();
                     if (state.isLiveImagePreview) {
                         layer.visible = savedImgVisBeforePreview;
@@ -907,9 +953,16 @@ int main(int argc, char** argv) {
                         state.liveImagePreviewTex = nullptr;
                     }
                     canvas::rasterizeImageLayer(layer, false);
+                    doc.recordImageTransform(xformImageLayerId,
+                                             xformImgBeforeX, xformImgBeforeY,
+                                             xformImgBeforeW, xformImgBeforeH,
+                                             layer.imageData.x, layer.imageData.y,
+                                             layer.imageData.width, layer.imageData.height);
                     doc.markAllCompositeDirty();
                     doc.markModified();
                 }
+                xformFrameId = 0;
+                xformImageLayerId = 0;
                 selectDragMode = SelectDragMode::None;
                 selectHandleIdx = -1;
             }
@@ -947,6 +1000,7 @@ int main(int argc, char** argv) {
                         auto& ab = doc.addArtboard(fname, static_cast<int32_t>(std::round(minX)),
                                                    static_cast<int32_t>(std::round(minY)), w, h);
                         doc.adoptOverlappingLayersToFrame(ab);
+                        doc.recordFrameAdded(doc.artboards().size() - 1);
                         doc.markModified();
                         state.showRightDock = true;
                         state.showToast(std::string("Created ") + fname);
@@ -1069,6 +1123,7 @@ int main(int argc, char** argv) {
                     if (pasteImageFromClipboard(doc,
                                                 static_cast<int32_t>(std::round(center.x)),
                                                 static_cast<int32_t>(std::round(center.y)))) {
+                        doc.recordLayerAdded(doc.layers().size() - 1);
                         doc.setActiveArtboardIndex(-1);
                         state.activeTool = canvas::ToolKind::Select;
                         state.showRightDock = true;
@@ -1079,12 +1134,12 @@ int main(int argc, char** argv) {
                 } else if (ev.key.key == SDLK_DELETE || ev.key.key == SDLK_BACKSPACE) {
                     const int abIdx = doc.activeArtboardIndex();
                     if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
-                        doc.deleteFrameAndContents(static_cast<size_t>(abIdx));
+                        doc.deleteFrameRecorded(static_cast<size_t>(abIdx));
                         doc.markModified();
                         state.renamingFrameIdx = -1;
                         state.showToast("Deleted frame and contents");
                     } else if (!doc.layers().empty()) {
-                        doc.deleteOrClearLayer(doc.activeLayerIndex());
+                        doc.deleteLayerRecorded(doc.activeLayerIndex());
                         doc.markModified();
                         state.renamingLayerIdx = -1;
                         state.showToast("Deleted selected layer");
@@ -1294,6 +1349,7 @@ int main(int argc, char** argv) {
                 : actions.newFrameName;
             auto& ab = doc.addArtboard(fname, fx, fy, actions.newFrameW, actions.newFrameH);
             doc.adoptOverlappingLayersToFrame(ab);
+            doc.recordFrameAdded(doc.artboards().size() - 1);
             doc.markModified();
             state.showRightDock = true;
             state.showToast("Created " + fname);
@@ -1357,6 +1413,7 @@ int main(int argc, char** argv) {
         }
         if (actions.wantImportImage) {
             if (canvas::importImageAsLayer(doc, state.importPath, 0, 0)) {
+                doc.recordLayerAdded(doc.layers().size() - 1);
                 state.showToast("Imported image layer");
             } else {
                 state.showToast(std::string("Import failed: ") + state.importPath);

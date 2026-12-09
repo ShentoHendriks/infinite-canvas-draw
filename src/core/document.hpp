@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <variant>
 #include <vector>
 
 namespace canvas {
@@ -134,16 +135,77 @@ struct Artboard {
     bool clipToArtboard = false;
 };
 
+// Defined in project_io.cpp; declared here so undo can rebuild image-layer pixels.
+void rasterizeImageLayer(Layer& layer, bool fastPreview);
+
+inline std::unique_ptr<Layer> cloneLayerDeep(const Layer& src) {
+    auto dst = std::make_unique<Layer>(src.id, src.name, src.grid.maxResidentTiles());
+    dst->frameId = src.frameId;
+    dst->visible = src.visible;
+    dst->opacity = src.opacity;
+    dst->alphaLock = src.alphaLock;
+    dst->blendMode = src.blendMode;
+    dst->textData = src.textData;
+    dst->imageData = src.imageData;
+    src.grid.forEachAllTiles([&](const TileKey& key, const std::vector<RGBA16F>& pixels) {
+        auto tile = std::make_unique<Tile>();
+        tile->pixels = pixels;
+        dst->grid.setTile(key, std::move(tile));
+    });
+    return dst;
+}
+
 struct TileDelta {
     TileKey key;
     std::unique_ptr<Tile> before; // nullptr if tile did not exist before
     std::unique_ptr<Tile> after;  // nullptr if tile did not exist after
 };
 
+// Undo operations that are not simple tile edits (selection transforms, layer/frame lifetime).
+struct ImageTransformOp {
+    uint64_t layerId = 0;
+    float beforeX = 0.0f, beforeY = 0.0f, beforeW = 0.0f, beforeH = 0.0f;
+    float afterX = 0.0f, afterY = 0.0f, afterW = 0.0f, afterH = 0.0f;
+};
+
+struct FrameTransformOp {
+    uint64_t artboardId = 0;
+    Artboard before;
+    Artboard after;
+    int32_t contentDx = 0;
+    int32_t contentDy = 0;
+};
+
+struct LayerPresenceOp {
+    size_t index = 0;
+    uint64_t layerId = 0;
+    std::unique_ptr<Layer> snapshot;
+    bool added = false; // true: undo removes the layer, redo puts it back
+};
+
+struct LayerReplaceOp {
+    size_t index = 0;
+    std::unique_ptr<Layer> before;
+    std::unique_ptr<Layer> after;
+};
+
+struct FramePresenceOp {
+    size_t index = 0;
+    Artboard artboard;
+    std::vector<std::pair<size_t, std::unique_ptr<Layer>>> contents;
+    std::vector<uint64_t> adoptedLayerIds; // pre-existing layers owned by a newly created frame
+    uint64_t fallbackLayerId = 0; // empty layer auto-created when the frame held every layer
+    bool added = false; // true: undo removes the frame, redo puts it back
+};
+
+using UndoOp = std::variant<std::monostate, ImageTransformOp, FrameTransformOp,
+                            LayerPresenceOp, LayerReplaceOp, FramePresenceOp>;
+
 struct UndoTransaction {
     uint64_t layerId = 0;
     std::string label;
     std::vector<TileDelta> deltas;
+    UndoOp op;
 };
 
 class Document {
@@ -339,6 +401,132 @@ public:
     int activeArtboardIndex() const noexcept { return activeArtboardIndex_; }
     void setActiveArtboardIndex(int idx) noexcept { activeArtboardIndex_ = idx; }
 
+    // --- Undoable user operations (layers, frames, selection transforms) ---
+    Layer& addLayerRecorded(const std::string& name) {
+        Layer& layer = addLayer(name);
+        recordLayerAdded(layers_.size() - 1);
+        return layer;
+    }
+
+    void recordLayerAdded(size_t index) {
+        if (index >= layers_.size()) return;
+        UndoTransaction tx;
+        tx.label = "Add Layer";
+        LayerPresenceOp op;
+        op.index = index;
+        op.layerId = layers_[index]->id;
+        op.added = true;
+        // Snapshot is captured on undo (the layer is moved out of the document), so adding
+        // a large pasted image does not duplicate its pixels up front.
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+    }
+
+    void recordLayerRemoved(size_t index) {
+        if (index >= layers_.size()) return;
+        UndoTransaction tx;
+        tx.label = "Delete Layer";
+        LayerPresenceOp op;
+        op.index = index;
+        op.layerId = layers_[index]->id;
+        op.snapshot = cloneLayerDeep(*layers_[index]);
+        op.added = false;
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+    }
+
+    bool deleteLayerRecorded(size_t index) {
+        if (index >= layers_.size()) return false;
+        if (layers_.size() <= 1) {
+            UndoTransaction tx;
+            tx.label = "Clear Layer";
+            LayerReplaceOp op;
+            op.index = 0;
+            op.before = cloneLayerDeep(*layers_[0]);
+            layers_[0]->grid.clear();
+            layers_[0]->imageData = ImageLayerData{};
+            layers_[0]->textData = TextLayerData{};
+            layers_[0]->name = "Layer 1";
+            op.after = cloneLayerDeep(*layers_[0]);
+            tx.op = std::move(op);
+            pushUndo(std::move(tx));
+            markAllCompositeDirty();
+            return true;
+        }
+        recordLayerRemoved(index);
+        return deleteLayer(index);
+    }
+
+    void recordFrameAdded(size_t index) {
+        if (index >= artboards_.size()) return;
+        UndoTransaction tx;
+        tx.label = "Create Frame";
+        FramePresenceOp op;
+        op.index = index;
+        op.artboard = artboards_[index];
+        op.added = true;
+        for (const auto& l : layers_) {
+            if (l && l->frameId == op.artboard.id) op.adoptedLayerIds.push_back(l->id);
+        }
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+    }
+
+    bool deleteFrameRecorded(size_t index) {
+        if (index >= artboards_.size()) return false;
+        UndoTransaction tx;
+        tx.label = "Delete Frame";
+        FramePresenceOp op;
+        op.index = index;
+        op.artboard = artboards_[index];
+        op.added = false;
+        for (size_t i = 0; i < layers_.size(); ++i) {
+            if (layers_[i]->frameId == op.artboard.id) {
+                op.contents.emplace_back(i, cloneLayerDeep(*layers_[i]));
+            }
+        }
+        const bool emptiesDocument = (op.contents.size() == layers_.size());
+        deleteFrameAndContents(index);
+        if (emptiesDocument && layers_.size() == 1) {
+            op.fallbackLayerId = layers_[0]->id;
+        }
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+        return true;
+    }
+
+    void recordImageTransform(uint64_t layerId,
+                              float bx, float by, float bw, float bh,
+                              float ax, float ay, float aw, float ah) {
+        if (bx == ax && by == ay && bw == aw && bh == ah) return;
+        UndoTransaction tx;
+        tx.label = "Transform Image";
+        ImageTransformOp op;
+        op.layerId = layerId;
+        op.beforeX = bx; op.beforeY = by; op.beforeW = bw; op.beforeH = bh;
+        op.afterX = ax; op.afterY = ay; op.afterW = aw; op.afterH = ah;
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+    }
+
+    void recordFrameTransform(uint64_t artboardId, const Artboard& before, const Artboard& after,
+                              int32_t contentDx, int32_t contentDy) {
+        if (before.x == after.x && before.y == after.y &&
+            before.width == after.width && before.height == after.height) {
+            return;
+        }
+        UndoTransaction tx;
+        tx.label = "Transform Frame";
+        FrameTransformOp op;
+        op.artboardId = artboardId;
+        op.before = before;
+        op.after = after;
+        op.contentDx = contentDx;
+        op.contentDy = contentDy;
+        tx.op = std::move(op);
+        pushUndo(std::move(tx));
+    }
+
     // --- Copy-on-Write Tile-Delta Undo/Redo ---
     void beginTransaction(const std::string& label) {
         if (inTransaction_) commitTransaction();
@@ -380,12 +568,7 @@ public:
         pendingBeforeTiles_.clear();
 
         if (!tx.deltas.empty()) {
-            undoStack_.push_back(std::move(tx));
-            while (undoStack_.size() > maxUndoDepth_) {
-                undoStack_.pop_front();
-            }
-            redoStack_.clear();
-            revision_++;
+            pushUndo(std::move(tx));
         }
     }
 
@@ -404,17 +587,7 @@ public:
         UndoTransaction tx = std::move(undoStack_.back());
         undoStack_.pop_back();
 
-        Layer* layer = findLayerById(tx.layerId);
-        if (layer) {
-            for (const auto& d : tx.deltas) {
-                if (d.before) {
-                    layer->grid.setTile(d.key, std::make_unique<Tile>(d.before->clone()));
-                } else {
-                    layer->grid.removeTile(d.key);
-                }
-                dirtyCompositeTiles_.insert(d.key);
-            }
-        }
+        applyUndoRedo(tx, true);
         redoStack_.push_back(std::move(tx));
         revision_++;
         return true;
@@ -426,17 +599,7 @@ public:
         UndoTransaction tx = std::move(redoStack_.back());
         redoStack_.pop_back();
 
-        Layer* layer = findLayerById(tx.layerId);
-        if (layer) {
-            for (const auto& d : tx.deltas) {
-                if (d.after) {
-                    layer->grid.setTile(d.key, std::make_unique<Tile>(d.after->clone()));
-                } else {
-                    layer->grid.removeTile(d.key);
-                }
-                dirtyCompositeTiles_.insert(d.key);
-            }
-        }
+        applyUndoRedo(tx, false);
         undoStack_.push_back(std::move(tx));
         revision_++;
         return true;
@@ -611,6 +774,180 @@ public:
     }
 
 private:
+    void pushUndo(UndoTransaction&& tx) {
+        undoStack_.push_back(std::move(tx));
+        while (undoStack_.size() > maxUndoDepth_) {
+            undoStack_.pop_front();
+        }
+        redoStack_.clear();
+        revision_++;
+    }
+
+    Artboard* findArtboardById(uint64_t id) {
+        for (auto& ab : artboards_) {
+            if (ab.id == id) return &ab;
+        }
+        return nullptr;
+    }
+
+    size_t findLayerIndexById(uint64_t id) const {
+        for (size_t i = 0; i < layers_.size(); ++i) {
+            if (layers_[i] && layers_[i]->id == id) return i;
+        }
+        return layers_.size();
+    }
+
+    void clampActiveIndices() {
+        if (layers_.empty()) return;
+        if (activeLayerIndex_ >= layers_.size()) activeLayerIndex_ = layers_.size() - 1;
+        if (artboards_.empty()) activeArtboardIndex_ = -1;
+        else if (activeArtboardIndex_ >= static_cast<int>(artboards_.size())) {
+            activeArtboardIndex_ = static_cast<int>(artboards_.size()) - 1;
+        }
+    }
+
+    void applyUndoRedo(UndoTransaction& tx, bool isUndo) {
+        if (std::holds_alternative<std::monostate>(tx.op)) {
+            Layer* layer = findLayerById(tx.layerId);
+            if (!layer) return;
+            for (const auto& d : tx.deltas) {
+                const std::unique_ptr<Tile>& snap = isUndo ? d.before : d.after;
+                if (snap) {
+                    layer->grid.setTile(d.key, std::make_unique<Tile>(snap->clone()));
+                } else {
+                    layer->grid.removeTile(d.key);
+                }
+                dirtyCompositeTiles_.insert(d.key);
+            }
+            return;
+        }
+
+        if (auto* op = std::get_if<ImageTransformOp>(&tx.op)) {
+            Layer* layer = findLayerById(op->layerId);
+            if (!layer || !layer->imageData.isImageLayer) return;
+            if (isUndo) {
+                layer->imageData.x = op->beforeX;
+                layer->imageData.y = op->beforeY;
+                layer->imageData.width = op->beforeW;
+                layer->imageData.height = op->beforeH;
+            } else {
+                layer->imageData.x = op->afterX;
+                layer->imageData.y = op->afterY;
+                layer->imageData.width = op->afterW;
+                layer->imageData.height = op->afterH;
+            }
+            rasterizeImageLayer(*layer, false);
+            markAllCompositeDirty();
+            return;
+        }
+
+        if (auto* op = std::get_if<FrameTransformOp>(&tx.op)) {
+            Artboard* ab = findArtboardById(op->artboardId);
+            if (!ab) return;
+            *ab = isUndo ? op->before : op->after;
+            const int32_t dx = isUndo ? -op->contentDx : op->contentDx;
+            const int32_t dy = isUndo ? -op->contentDy : op->contentDy;
+            if (dx != 0 || dy != 0) {
+                translateFrameContents(op->artboardId, dx, dy);
+            }
+            markAllCompositeDirty();
+            return;
+        }
+
+        if (auto* op = std::get_if<LayerPresenceOp>(&tx.op)) {
+            const bool remove = (isUndo == op->added);
+            if (remove) {
+                const size_t idx = findLayerIndexById(op->layerId);
+                if (idx >= layers_.size()) return;
+                op->index = idx;
+                op->snapshot = std::move(layers_[idx]);
+                layers_.erase(layers_.begin() + static_cast<ptrdiff_t>(idx));
+            } else {
+                if (!op->snapshot) return;
+                const size_t idx = std::min(op->index, layers_.size());
+                layers_.insert(layers_.begin() + static_cast<ptrdiff_t>(idx), std::move(op->snapshot));
+                activeLayerIndex_ = idx;
+            }
+            clampActiveIndices();
+            markAllCompositeDirty();
+            return;
+        }
+
+        if (auto* op = std::get_if<LayerReplaceOp>(&tx.op)) {
+            if (layers_.empty()) return;
+            size_t idx = std::min(op->index, layers_.size() - 1);
+            const std::unique_ptr<Layer>& snap = isUndo ? op->before : op->after;
+            if (!snap) return;
+            layers_[idx] = cloneLayerDeep(*snap);
+            activeLayerIndex_ = std::min(activeLayerIndex_, layers_.size() - 1);
+            markAllCompositeDirty();
+            return;
+        }
+
+        if (auto* op = std::get_if<FramePresenceOp>(&tx.op)) {
+            const bool remove = (isUndo == op->added);
+            if (remove) {
+                size_t abIdx = artboards_.size();
+                for (size_t i = 0; i < artboards_.size(); ++i) {
+                    if (artboards_[i].id == op->artboard.id) { abIdx = i; break; }
+                }
+                if (abIdx >= artboards_.size()) return;
+                op->index = abIdx;
+                if (op->added) {
+                    // Undo of frame creation: release adopted layers instead of deleting them.
+                    for (auto& l : layers_) {
+                        if (l && l->frameId == op->artboard.id) l->frameId = 0;
+                    }
+                } else {
+                    op->contents.clear();
+                    for (size_t i = layers_.size(); i > 0; --i) {
+                        if (layers_[i - 1] && layers_[i - 1]->frameId == op->artboard.id) {
+                            op->contents.emplace_back(i - 1, std::move(layers_[i - 1]));
+                            layers_.erase(layers_.begin() + static_cast<ptrdiff_t>(i - 1));
+                        }
+                    }
+                    std::reverse(op->contents.begin(), op->contents.end());
+                    if (layers_.empty()) {
+                        addLayer("Layer 1");
+                        op->fallbackLayerId = layers_.back()->id;
+                    }
+                }
+                artboards_.erase(artboards_.begin() + static_cast<ptrdiff_t>(abIdx));
+            } else {
+                const size_t abIdx = std::min(op->index, artboards_.size());
+                artboards_.insert(artboards_.begin() + static_cast<ptrdiff_t>(abIdx), op->artboard);
+                if (op->added) {
+                    // Redo of frame creation: re-adopt the layers that belonged to it.
+                    for (uint64_t lid : op->adoptedLayerIds) {
+                        Layer* l = findLayerById(lid);
+                        if (l) l->frameId = op->artboard.id;
+                    }
+                } else {
+                    if (op->fallbackLayerId != 0) {
+                        const size_t fi = findLayerIndexById(op->fallbackLayerId);
+                        if (fi < layers_.size()) {
+                            layers_.erase(layers_.begin() + static_cast<ptrdiff_t>(fi));
+                        }
+                    }
+                    bool setActiveContent = false;
+                    for (auto& [index, layer] : op->contents) {
+                        if (!layer) continue;
+                        const size_t idx = std::min(index, layers_.size());
+                        layers_.insert(layers_.begin() + static_cast<ptrdiff_t>(idx), std::move(layer));
+                        if (!setActiveContent) {
+                            activeLayerIndex_ = idx;
+                            setActiveContent = true;
+                        }
+                    }
+                    op->contents.clear();
+                }
+                activeArtboardIndex_ = static_cast<int>(abIdx);
+            }
+            clampActiveIndices();
+            markAllCompositeDirty();
+        }
+    }
+
     size_t maxResidentTiles_;
     size_t maxUndoDepth_;
     uint64_t nextLayerId_ = 1;
