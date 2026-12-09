@@ -31,9 +31,9 @@ namespace {
 constexpr char kMagic[4] = {'I', 'C', 'D', 'R'};
 constexpr uint32_t kFormatVersionV1 = 1;
 constexpr uint32_t kFormatVersionV2 = 2;
-constexpr uint32_t kFormatVersionV3 = 3;
+constexpr uint32_t kFormatVersion = 3;
 constexpr uint32_t kFormatVersionV4 = 4;
-constexpr uint32_t kFormatVersion = 5;
+constexpr uint32_t kFormatVersionV5 = 5;
 
 void writeU32(std::ofstream& out, uint32_t v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -157,68 +157,13 @@ void unpackBrush(const PackedBrushKey& k, BrushSettings& bs, bool& alphaLock) no
     bs.tip = static_cast<BrushTipKind>(k.tip);
 }
 
-std::vector<uint8_t> serializeVectorStrokesV5(const std::vector<VectorStroke>& strokes) {
-    std::vector<PackedBrushKey> palette;
-    std::vector<uint32_t> strokeBrushIdx;
-    strokeBrushIdx.reserve(strokes.size());
+struct LegacyVectorStroke {
+    BrushSettings brush;
+    bool alphaLock = false;
+    std::vector<StrokeSample> samples;
+};
 
-    for (const auto& st : strokes) {
-        PackedBrushKey key = packBrush(st.brush, st.alphaLock);
-        uint32_t idx = static_cast<uint32_t>(palette.size());
-        for (uint32_t i = 0; i < palette.size(); ++i) {
-            if (palette[i] == key) { idx = i; break; }
-        }
-        if (idx == palette.size()) palette.push_back(key);
-        strokeBrushIdx.push_back(idx);
-    }
-
-    std::vector<uint8_t> buf;
-    buf.reserve(strokes.size() * 24 + palette.size() * 54 + 16);
-    writeVarU32(buf, static_cast<uint32_t>(palette.size()));
-    for (const auto& pk : palette) {
-        const uint8_t* f = reinterpret_cast<const uint8_t*>(pk.fvals);
-        buf.insert(buf.end(), f, f + sizeof(pk.fvals));
-        buf.push_back(pk.flags);
-        buf.push_back(pk.tip);
-    }
-
-    writeVarU32(buf, static_cast<uint32_t>(strokes.size()));
-    for (size_t si = 0; si < strokes.size(); ++si) {
-        const auto& st = strokes[si];
-        writeVarU32(buf, strokeBrushIdx[si]);
-        bool hasTilt = false;
-        for (const auto& s : st.samples) {
-            if (std::abs(s.tiltX) > 0.004f || std::abs(s.tiltY) > 0.004f) {
-                hasTilt = true;
-                break;
-            }
-        }
-        uint32_t nSamples = static_cast<uint32_t>(st.samples.size());
-        writeVarU32(buf, (nSamples << 1) | (hasTilt ? 1u : 0u));
-
-        int64_t prevX = 0, prevY = 0, prevP = 0;
-        for (const auto& s : st.samples) {
-            int64_t qx = static_cast<int64_t>(std::llround(s.x * 16.0f));
-            int64_t qy = static_cast<int64_t>(std::llround(s.y * 16.0f));
-            int64_t qp = std::clamp<int64_t>(std::llround(s.pressure * 4095.0f), 0, 4095);
-            writeVarS64(buf, qx - prevX);
-            writeVarS64(buf, qy - prevY);
-            writeVarS64(buf, qp - prevP);
-            prevX = qx;
-            prevY = qy;
-            prevP = qp;
-            if (hasTilt) {
-                int8_t tx = static_cast<int8_t>(std::clamp<long long>(std::llround(s.tiltX * 127.0f), -127, 127));
-                int8_t ty = static_cast<int8_t>(std::clamp<long long>(std::llround(s.tiltY * 127.0f), -127, 127));
-                buf.push_back(static_cast<uint8_t>(tx));
-                buf.push_back(static_cast<uint8_t>(ty));
-            }
-        }
-    }
-    return buf;
-}
-
-bool deserializeVectorStrokesV5(const uint8_t* data, size_t size, std::vector<VectorStroke>& out) {
+bool deserializeVectorStrokesV5(const uint8_t* data, size_t size, std::vector<LegacyVectorStroke>& out) {
     size_t off = 0;
     uint32_t paletteCount = 0;
     if (!readVarU32(data, size, off, paletteCount) || paletteCount > 100000u) return false;
@@ -244,7 +189,7 @@ bool deserializeVectorStrokesV5(const uint8_t* data, size_t size, std::vector<Ve
         const uint32_t nSamples = header >> 1;
         if (nSamples > 1000000u) return false;
 
-        VectorStroke& st = out[si];
+        LegacyVectorStroke& st = out[si];
         unpackBrush(palette[brushIdx], st.brush, st.alphaLock);
         st.samples.resize(nSamples);
 
@@ -273,40 +218,7 @@ bool deserializeVectorStrokesV5(const uint8_t* data, size_t size, std::vector<Ve
     return off == size;
 }
 
-std::vector<uint8_t> serializeVectorStrokes(const std::vector<VectorStroke>& strokes) {
-    std::vector<uint8_t> buf;
-    auto pushBytes = [&](const void* p, size_t n) {
-        const uint8_t* b = reinterpret_cast<const uint8_t*>(p);
-        buf.insert(buf.end(), b, b + n);
-    };
-    uint32_t count = static_cast<uint32_t>(strokes.size());
-    pushBytes(&count, sizeof(count));
-    for (const auto& st : strokes) {
-        const BrushSettings& bs = st.brush;
-        float fvals[13] = {
-            bs.size, bs.hardness, bs.opacity, bs.flow, bs.spacing,
-            bs.scatter, bs.angleDeg, bs.roundness, bs.stabilizer, bs.pressureGamma,
-            bs.colorR, bs.colorG, bs.colorB
-        };
-        pushBytes(fvals, sizeof(fvals));
-        uint8_t flags = (bs.pressureSize ? 1u : 0u) |
-                        (bs.pressureOpacity ? 2u : 0u) |
-                        (bs.tiltAngle ? 4u : 0u) |
-                        (bs.eraser ? 8u : 0u) |
-                        (st.alphaLock ? 16u : 0u);
-        uint8_t tip = static_cast<uint8_t>(bs.tip);
-        pushBytes(&flags, 1);
-        pushBytes(&tip, 1);
-        uint32_t nSamples = static_cast<uint32_t>(st.samples.size());
-        pushBytes(&nSamples, sizeof(nSamples));
-        if (nSamples > 0) {
-            pushBytes(st.samples.data(), static_cast<size_t>(nSamples) * sizeof(StrokeSample));
-        }
-    }
-    return buf;
-}
-
-bool deserializeVectorStrokes(const uint8_t* data, size_t size, std::vector<VectorStroke>& out) {
+bool deserializeVectorStrokes(const uint8_t* data, size_t size, std::vector<LegacyVectorStroke>& out) {
     size_t off = 0;
     auto readBytes = [&](void* dst, size_t n) -> bool {
         if (off + n > size) return false;
@@ -319,7 +231,7 @@ bool deserializeVectorStrokes(const uint8_t* data, size_t size, std::vector<Vect
     out.clear();
     out.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
-        VectorStroke st;
+        LegacyVectorStroke st;
         float fvals[13]{};
         uint8_t flags = 0, tip = 0;
         uint32_t nSamples = 0;
@@ -348,25 +260,19 @@ bool deserializeVectorStrokes(const uint8_t* data, size_t size, std::vector<Vect
     return off == size;
 }
 
-void replayVectorStrokesRange(Document* doc, Layer& layer, const ClipRect& clip, size_t startIdx, size_t endIdx) {
+void replayLegacyVectorStrokes(Layer& layer, const std::vector<LegacyVectorStroke>& strokes, const ClipRect& clip) {
     BrushEngine engine;
-    auto onTouch = [&](const TileKey& tk) {
-        if (doc) doc->markTileDirty(tk);
-    };
-    const size_t limit = std::min(endIdx, layer.vectorStrokes.size());
-    for (size_t si = startIdx; si < limit; ++si) {
-        const auto& st = layer.vectorStrokes[si];
+    for (const auto& st : strokes) {
         if (st.samples.empty()) continue;
         engine.beginStroke(st.samples[0]);
         engine.stampDab(layer.grid, st.brush, st.samples[0].x, st.samples[0].y,
                         st.samples[0].pressure, st.samples[0].tiltX, st.samples[0].tiltY,
-                        st.alphaLock, clip, onTouch);
+                        st.alphaLock, clip);
         for (size_t i = 1; i < st.samples.size(); ++i) {
-            engine.strokeTo(layer.grid, st.brush, st.samples[i], st.alphaLock, clip, onTouch);
+            engine.strokeTo(layer.grid, st.brush, st.samples[i], st.alphaLock, clip);
         }
         engine.endStroke();
     }
-    layer.replayedStrokeCount = std::max(layer.replayedStrokeCount, limit);
 }
 
 bool isTileAllZero(const std::vector<RGBA16F>& pixels) noexcept {
@@ -481,7 +387,8 @@ bool writePNG16(const std::string& path, int32_t w, int32_t h, const std::vector
 
 } // namespace
 
-bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string& path) {
+bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string& path,
+                       const ProjectToolState* toolState) {
     json manifest;
     manifest["version"] = kFormatVersion;
     manifest["camera"] = {
@@ -496,6 +403,7 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     for (const auto& l : doc.layers()) {
         json lj;
         lj["id"] = l->id;
+        lj["frameId"] = l->frameId;
         lj["name"] = l->name;
         lj["visible"] = l->visible;
         lj["opacity"] = l->opacity;
@@ -525,36 +433,57 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     }
     manifest["artboards"] = artboardsJson;
 
+    if (toolState) {
+        json ts;
+        ts["activeTool"] = toolState->activeTool;
+        ts["activePresetIdx"] = toolState->activePresetIdx;
+        ts["subToolCategory"] = toolState->subToolCategory;
+        ts["lastPencilPresetIdx"] = toolState->lastPencilPresetIdx;
+        ts["lastPenPresetIdx"] = toolState->lastPenPresetIdx;
+        ts["lastBrushPresetIdx"] = toolState->lastBrushPresetIdx;
+        ts["lastEraserPresetIdx"] = toolState->lastEraserPresetIdx;
+        ts["colorSRGB"] = {toolState->colorSRGB[0], toolState->colorSRGB[1], toolState->colorSRGB[2]};
+        ts["secondaryColorSRGB"] = {toolState->secondaryColorSRGB[0], toolState->secondaryColorSRGB[1], toolState->secondaryColorSRGB[2]};
+        ts["canvasBgSRGB"] = {toolState->canvasBgSRGB[0], toolState->canvasBgSRGB[1], toolState->canvasBgSRGB[2]};
+        ts["colorHue"] = toolState->colorHue;
+        ts["colorSat"] = toolState->colorSat;
+        ts["colorVal"] = toolState->colorVal;
+
+        json presetsJson = json::array();
+        for (const auto& b : toolState->customPresetBrushes) {
+            presetsJson.push_back({
+                {"size", b.size}, {"hardness", b.hardness}, {"opacity", b.opacity},
+                {"flow", b.flow}, {"spacing", b.spacing}, {"scatter", b.scatter},
+                {"angleDeg", b.angleDeg}, {"roundness", b.roundness}, {"stabilizer", b.stabilizer},
+                {"pressureGamma", b.pressureGamma}, {"pressureSize", b.pressureSize},
+                {"pressureOpacity", b.pressureOpacity}, {"tiltAngle", b.tiltAngle},
+                {"eraser", b.eraser}, {"tip", static_cast<int>(b.tip)}
+            });
+        }
+        ts["customPresetBrushes"] = presetsJson;
+
+        json histJson = json::array();
+        for (const auto& c : toolState->colorHistory) {
+            histJson.push_back({c[0], c[1], c[2]});
+        }
+        ts["colorHistory"] = histJson;
+        manifest["toolState"] = ts;
+    }
+
     std::string manifestStr = manifest.dump();
     auto compressedManifest = zstdCompress(manifestStr.data(), manifestStr.size(), 19);
     if (compressedManifest.empty()) return false;
 
-    struct LayerPayload {
+    struct LayerWebP {
         uint64_t layerId = 0;
-        uint8_t mode = 0; // 0 = 8-bit WebP Lossless raster, 1 = Zstd vector strokes
         int32_t minX = 0;
         int32_t minY = 0;
         uint32_t w = 0;
         uint32_t h = 0;
-        uint32_t rawVecSz = 0;
-        std::vector<uint8_t> data;
+        std::vector<uint8_t> webp;
     };
-    std::vector<LayerPayload> layerPayloads;
+    std::vector<LayerWebP> layerImages;
     for (const auto& l : doc.layers()) {
-        if (!l->hasRasterOnlyEdits && !l->vectorStrokes.empty()) {
-            auto rawVec = serializeVectorStrokesV5(l->vectorStrokes);
-            int zstdLvl = (rawVec.size() < 256u * 1024u) ? 19 : 6;
-            auto compVec = zstdCompress(rawVec.data(), rawVec.size(), zstdLvl);
-            if (compVec.empty()) return false;
-            LayerPayload lp;
-            lp.layerId = l->id;
-            lp.mode = 1;
-            lp.rawVecSz = static_cast<uint32_t>(rawVec.size());
-            lp.data = std::move(compVec);
-            layerPayloads.push_back(std::move(lp));
-            continue;
-        }
-
         int32_t minX = INT32_MAX, minY = INT32_MAX;
         int32_t maxX = INT32_MIN, maxY = INT32_MIN;
         l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
@@ -604,16 +533,15 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
             if (webpOut) WebPFree(webpOut);
             return false;
         }
-        LayerPayload lp;
-        lp.layerId = l->id;
-        lp.mode = 0;
-        lp.minX = minX;
-        lp.minY = minY;
-        lp.w = w;
-        lp.h = h;
-        lp.data.assign(webpOut, webpOut + webpSz);
+        LayerWebP lw;
+        lw.layerId = l->id;
+        lw.minX = minX;
+        lw.minY = minY;
+        lw.w = w;
+        lw.h = h;
+        lw.webp.assign(webpOut, webpOut + webpSz);
         WebPFree(webpOut);
-        layerPayloads.push_back(std::move(lp));
+        layerImages.push_back(std::move(lw));
     }
 
     std::ofstream out(path, std::ios::binary);
@@ -626,29 +554,22 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     out.write(reinterpret_cast<const char*>(compressedManifest.data()),
               static_cast<std::streamsize>(compressedManifest.size()));
 
-    writeU32(out, static_cast<uint32_t>(layerPayloads.size()));
-    for (const auto& lp : layerPayloads) {
-        writeU64(out, lp.layerId);
-        out.write(reinterpret_cast<const char*>(&lp.mode), 1);
-        if (lp.mode == 1) {
-            writeU32(out, lp.rawVecSz);
-            writeU32(out, static_cast<uint32_t>(lp.data.size()));
-            out.write(reinterpret_cast<const char*>(lp.data.data()),
-                      static_cast<std::streamsize>(lp.data.size()));
-        } else {
-            writeI32(out, lp.minX);
-            writeI32(out, lp.minY);
-            writeU32(out, lp.w);
-            writeU32(out, lp.h);
-            writeU32(out, static_cast<uint32_t>(lp.data.size()));
-            out.write(reinterpret_cast<const char*>(lp.data.data()),
-                      static_cast<std::streamsize>(lp.data.size()));
-        }
+    writeU32(out, static_cast<uint32_t>(layerImages.size()));
+    for (const auto& lw : layerImages) {
+        writeU64(out, lw.layerId);
+        writeI32(out, lw.minX);
+        writeI32(out, lw.minY);
+        writeU32(out, lw.w);
+        writeU32(out, lw.h);
+        writeU32(out, static_cast<uint32_t>(lw.webp.size()));
+        out.write(reinterpret_cast<const char*>(lw.webp.data()),
+                  static_cast<std::streamsize>(lw.webp.size()));
     }
     return static_cast<bool>(out);
 }
 
-bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool deferLargeReplay) {
+bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
+                       ProjectToolState* toolState) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
 
@@ -657,8 +578,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
     uint32_t version = 0, rawManifestSz = 0, compManifestSz = 0;
     if (!readU32(in, version) ||
         (version != kFormatVersionV1 && version != kFormatVersionV2 &&
-         version != kFormatVersionV3 && version != kFormatVersionV4 &&
-         version != kFormatVersion)) {
+         version != kFormatVersion && version != kFormatVersionV4 &&
+         version != kFormatVersionV5)) {
         return false;
     }
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
@@ -706,6 +627,7 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
                 uint64_t id = lj.value("id", 1ULL);
                 std::string name = lj.value("name", "Layer");
                 auto layer = std::make_unique<Layer>(id, name);
+                layer->frameId = lj.value("frameId", 0ULL);
                 layer->visible = lj.value("visible", true);
                 layer->opacity = lj.value("opacity", 1.0f);
                 layer->alphaLock = lj.value("alphaLock", false);
@@ -724,13 +646,10 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
                     layer->textData.fontPath = lj.value("fontPath", "");
                 }
                 idMap[id] = layer.get();
-                if (version != kFormatVersion) {
-                    layer->hasRasterOnlyEdits = true;
-                }
                 stagedDoc.layers().push_back(std::move(layer));
             }
         }
-        if (stagedDoc.layers().empty()) stagedDoc.addLayer("Background Ink");
+        if (stagedDoc.layers().empty()) stagedDoc.addLayer("Layer 1");
         stagedDoc.setActiveLayerIndex(std::min<size_t>(manifest.value("activeLayerIndex", 0u), stagedDoc.layers().size() - 1));
 
         stagedDoc.artboards().clear();
@@ -746,11 +665,67 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
         }
         stagedDoc.setActiveArtboardIndex(manifest.value("activeArtboardIndex", -1));
         stagedDoc.syncNextIds();
+
+        if (toolState) {
+            *toolState = ProjectToolState{};
+            if (manifest.contains("toolState") && manifest["toolState"].is_object()) {
+                const auto& ts = manifest["toolState"];
+                toolState->valid = true;
+                toolState->activeTool = ts.value("activeTool", 0);
+                toolState->activePresetIdx = ts.value("activePresetIdx", 0);
+                toolState->subToolCategory = ts.value("subToolCategory", 0);
+                toolState->lastPencilPresetIdx = ts.value("lastPencilPresetIdx", 0);
+                toolState->lastPenPresetIdx = ts.value("lastPenPresetIdx", 3);
+                toolState->lastBrushPresetIdx = ts.value("lastBrushPresetIdx", 4);
+                toolState->lastEraserPresetIdx = ts.value("lastEraserPresetIdx", 7);
+                if (ts.contains("colorSRGB") && ts["colorSRGB"].is_array() && ts["colorSRGB"].size() == 3) {
+                    for (int i = 0; i < 3; ++i) toolState->colorSRGB[i] = ts["colorSRGB"][i].get<float>();
+                }
+                if (ts.contains("secondaryColorSRGB") && ts["secondaryColorSRGB"].is_array() && ts["secondaryColorSRGB"].size() == 3) {
+                    for (int i = 0; i < 3; ++i) toolState->secondaryColorSRGB[i] = ts["secondaryColorSRGB"][i].get<float>();
+                }
+                if (ts.contains("canvasBgSRGB") && ts["canvasBgSRGB"].is_array() && ts["canvasBgSRGB"].size() == 3) {
+                    for (int i = 0; i < 3; ++i) toolState->canvasBgSRGB[i] = ts["canvasBgSRGB"][i].get<float>();
+                }
+                toolState->colorHue = ts.value("colorHue", 225.0f);
+                toolState->colorSat = ts.value("colorSat", 0.20f);
+                toolState->colorVal = ts.value("colorVal", 0.10f);
+                if (ts.contains("customPresetBrushes") && ts["customPresetBrushes"].is_array()) {
+                    for (const auto& pj : ts["customPresetBrushes"]) {
+                        if (!pj.is_object()) continue;
+                        BrushSettings b;
+                        b.size = pj.value("size", b.size);
+                        b.hardness = pj.value("hardness", b.hardness);
+                        b.opacity = pj.value("opacity", b.opacity);
+                        b.flow = pj.value("flow", b.flow);
+                        b.spacing = pj.value("spacing", b.spacing);
+                        b.scatter = pj.value("scatter", b.scatter);
+                        b.angleDeg = pj.value("angleDeg", b.angleDeg);
+                        b.roundness = pj.value("roundness", b.roundness);
+                        b.stabilizer = pj.value("stabilizer", b.stabilizer);
+                        b.pressureGamma = pj.value("pressureGamma", b.pressureGamma);
+                        b.pressureSize = pj.value("pressureSize", b.pressureSize);
+                        b.pressureOpacity = pj.value("pressureOpacity", b.pressureOpacity);
+                        b.tiltAngle = pj.value("tiltAngle", b.tiltAngle);
+                        b.eraser = pj.value("eraser", b.eraser);
+                        b.tip = static_cast<BrushTipKind>(pj.value("tip", static_cast<int>(b.tip)));
+                        toolState->customPresetBrushes.push_back(b);
+                    }
+                }
+                if (ts.contains("colorHistory") && ts["colorHistory"].is_array()) {
+                    for (const auto& cj : ts["colorHistory"]) {
+                        if (cj.is_array() && cj.size() == 3) {
+                            toolState->colorHistory.push_back({cj[0].get<float>(), cj[1].get<float>(), cj[2].get<float>()});
+                        }
+                    }
+                }
+            }
+        }
     } catch (const json::exception&) {
         return false;
     }
 
-    if (version == kFormatVersion || version == kFormatVersionV4) {
+    if (version == kFormatVersionV5 || version == kFormatVersionV4) {
         uint32_t payloadCount = 0;
         if (!readU32(in, payloadCount) || payloadCount > 4096u) return false;
         const ClipRect clip = stagedDoc.activeClipRect();
@@ -770,17 +745,12 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
                 auto rawVec = zstdDecompress(compVec.data(), compVecSz, rawVecSz);
                 if (rawVec.size() != rawVecSz) return false;
                 if (it != idMap.end()) {
-                    bool ok = (version == kFormatVersion)
-                        ? deserializeVectorStrokesV5(rawVec.data(), rawVec.size(), it->second->vectorStrokes)
-                        : deserializeVectorStrokes(rawVec.data(), rawVec.size(), it->second->vectorStrokes);
+                    std::vector<LegacyVectorStroke> strokes;
+                    bool ok = (version == kFormatVersionV5)
+                        ? deserializeVectorStrokesV5(rawVec.data(), rawVec.size(), strokes)
+                        : deserializeVectorStrokes(rawVec.data(), rawVec.size(), strokes);
                     if (!ok) return false;
-                    it->second->hasRasterOnlyEdits = false;
-                    it->second->replayedStrokeCount = 0;
-                    if (!deferLargeReplay || it->second->vectorStrokes.size() <= 1500) {
-                        replayVectorStrokesRange(nullptr, *it->second, clip, 0, it->second->vectorStrokes.size());
-                    } else {
-                        replayVectorStrokesRange(nullptr, *it->second, clip, 0, 500);
-                    }
+                    replayLegacyVectorStrokes(*it->second, strokes, clip);
                 }
             } else {
                 int32_t minX = 0, minY = 0;
@@ -801,7 +771,6 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
                     return false;
                 }
                 if (it != idMap.end()) {
-                    it->second->hasRasterOnlyEdits = true;
                     for (uint32_t y = 0; y < h; ++y) {
                         for (uint32_t x = 0; x < w; ++x) {
                             const uint8_t* sp = decoded + (static_cast<size_t>(y) * w + x) * 4;
@@ -819,7 +788,7 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
                 WebPFree(decoded);
             }
         }
-    } else if (version == kFormatVersionV3) {
+    } else if (version == kFormatVersion) {
         uint32_t layerImgCount = 0;
         if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
         for (uint32_t i = 0; i < layerImgCount; ++i) {
@@ -918,9 +887,10 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path, bool
     return true;
 }
 
-bool atomicAutosaveICDraw(const Document& doc, const Camera& cam, const std::string& path) {
+bool atomicAutosaveICDraw(const Document& doc, const Camera& cam, const std::string& path,
+                          const ProjectToolState* toolState) {
     std::string tmpPath = path + ".tmp";
-    if (!saveProjectICDraw(doc, cam, tmpPath)) return false;
+    if (!saveProjectICDraw(doc, cam, tmpPath, toolState)) return false;
     std::error_code ec;
     fs::rename(tmpPath, path, ec);
     if (ec) {
@@ -929,25 +899,6 @@ bool atomicAutosaveICDraw(const Document& doc, const Camera& cam, const std::str
         fs::rename(tmpPath, path, ec);
     }
     return !ec;
-}
-
-bool stepPendingReplay(Document& doc, double budgetMs) {
-    if (!doc.hasPendingReplay()) return false;
-    const auto tStart = std::chrono::steady_clock::now();
-    const ClipRect clip = doc.activeClipRect();
-    constexpr size_t kChunk = 64;
-    for (auto& l : doc.layers()) {
-        while (l->replayedStrokeCount < l->vectorStrokes.size()) {
-            size_t nextEnd = std::min(l->vectorStrokes.size(), l->replayedStrokeCount + kChunk);
-            replayVectorStrokesRange(&doc, *l, clip, l->replayedStrokeCount, nextEnd);
-            double elapsedMs = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - tStart).count();
-            if (elapsedMs >= budgetMs) {
-                return true;
-            }
-        }
-    }
-    return doc.hasPendingReplay();
 }
 
 bool saveAtelierSession(const AtelierSessionState& session, const std::string& path) {
@@ -997,38 +948,83 @@ bool loadAtelierSession(AtelierSessionState& session, const std::string& path) {
     return true;
 }
 
-bool exportRegionImage(const Document& doc,
-                       int32_t x, int32_t y, int32_t w, int32_t h,
-                       const std::string& path,
-                       ExportImageFormat fmt,
-                       int quality) {
-    if (w <= 0 || h <= 0) return false;
-    auto linear = doc.compositeRegionLinear(x, y, w, h);
+bool writePDFFromRGB8(const std::string& path, int32_t w, int32_t h, const std::vector<uint8_t>& rgb8) {
+    std::ofstream out(path, std::ios::binary);
+    if (!out || w <= 0 || h <= 0 || rgb8.size() != static_cast<size_t>(w) * h * 3u) return false;
 
-    if (fmt == ExportImageFormat::PNG16) {
-        return writePNG16(path, w, h, linear);
+    std::vector<size_t> offsets;
+    auto writeStr = [&](const std::string& s) { out.write(s.data(), static_cast<std::streamsize>(s.size())); };
+    auto curPos = [&]() -> size_t { return static_cast<size_t>(out.tellp()); };
+
+    writeStr("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    offsets.push_back(curPos());
+    writeStr("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    offsets.push_back(curPos());
+    writeStr("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+
+    char buf[256];
+    offsets.push_back(curPos());
+    std::snprintf(buf, sizeof(buf),
+                  "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
+                  "/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+                  w, h);
+    writeStr(buf);
+
+    offsets.push_back(curPos());
+    std::snprintf(buf, sizeof(buf),
+                  "4 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d "
+                  "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %zu >>\nstream\n",
+                  w, h, rgb8.size());
+    writeStr(buf);
+    out.write(reinterpret_cast<const char*>(rgb8.data()), static_cast<std::streamsize>(rgb8.size()));
+    writeStr("\nendstream\nendobj\n");
+
+    std::snprintf(buf, sizeof(buf), "q %d 0 0 %d 0 0 cm /Im0 Do Q\n", w, h);
+    std::string contentStream(buf);
+    offsets.push_back(curPos());
+    std::snprintf(buf, sizeof(buf), "5 0 obj\n<< /Length %zu >>\nstream\n", contentStream.size());
+    writeStr(buf);
+    writeStr(contentStream);
+    writeStr("endstream\nendobj\n");
+
+    size_t xrefPos = curPos();
+    std::snprintf(buf, sizeof(buf), "xref\n0 %zu\n0000000000 65535 f \n", offsets.size() + 1);
+    writeStr(buf);
+    for (size_t off : offsets) {
+        std::snprintf(buf, sizeof(buf), "%010zu 00000 n \n", off);
+        writeStr(buf);
     }
+    std::snprintf(buf, sizeof(buf),
+                  "trailer\n<< /Size %zu /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n",
+                  offsets.size() + 1, xrefPos);
+    writeStr(buf);
+    return static_cast<bool>(out);
+}
 
-    // Convert linear RGBA -> 8-bit sRGB RGBA
-    std::vector<uint8_t> rgba8(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
-    for (size_t i = 0; i < static_cast<size_t>(w) * static_cast<size_t>(h); ++i) {
-        rgba8[i * 4 + 0] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 0]) * 255.0f));
-        rgba8[i * 4 + 1] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 1]) * 255.0f));
-        rgba8[i * 4 + 2] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 2]) * 255.0f));
-        rgba8[i * 4 + 3] = static_cast<uint8_t>(std::round(std::clamp(linear[i * 4 + 3], 0.0f, 1.0f) * 255.0f));
-    }
-
+bool writeRGBA8ToFile(const std::string& path,
+                      int32_t w, int32_t h,
+                      const std::vector<uint8_t>& rgba8,
+                      const float bgSRGB[3],
+                      ExportImageFormat fmt,
+                      int quality) {
     if (fmt == ExportImageFormat::PNG8) {
         return stbi_write_png(path.c_str(), w, h, 4, rgba8.data(), w * 4) != 0;
     }
-    if (fmt == ExportImageFormat::JPEG) {
-        // Composite over pure white paper backdrop for opaque JPEG
+    if (fmt == ExportImageFormat::JPEG || fmt == ExportImageFormat::PDF) {
+        const float bgR = bgSRGB ? std::clamp(bgSRGB[0], 0.0f, 1.0f) * 255.0f : 255.0f;
+        const float bgG = bgSRGB ? std::clamp(bgSRGB[1], 0.0f, 1.0f) * 255.0f : 255.0f;
+        const float bgB = bgSRGB ? std::clamp(bgSRGB[2], 0.0f, 1.0f) * 255.0f : 255.0f;
         std::vector<uint8_t> rgb8(static_cast<size_t>(w) * static_cast<size_t>(h) * 3u);
         for (size_t i = 0; i < static_cast<size_t>(w) * static_cast<size_t>(h); ++i) {
             float a = static_cast<float>(rgba8[i * 4 + 3]) / 255.0f;
-            rgb8[i * 3 + 0] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 0] * a + 255.0f * (1.0f - a)));
-            rgb8[i * 3 + 1] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 1] * a + 255.0f * (1.0f - a)));
-            rgb8[i * 3 + 2] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 2] * a + 255.0f * (1.0f - a)));
+            rgb8[i * 3 + 0] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 0] * a + bgR * (1.0f - a)));
+            rgb8[i * 3 + 1] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 1] * a + bgG * (1.0f - a)));
+            rgb8[i * 3 + 2] = static_cast<uint8_t>(std::round(rgba8[i * 4 + 2] * a + bgB * (1.0f - a)));
+        }
+        if (fmt == ExportImageFormat::PDF) {
+            return writePDFFromRGB8(path, w, h, rgb8);
         }
         return stbi_write_jpg(path.c_str(), w, h, 3, rgb8.data(), std::clamp(quality, 1, 100)) != 0;
     }
@@ -1048,16 +1044,285 @@ bool exportRegionImage(const Document& doc,
     return false;
 }
 
-bool exportArtboardImage(const Document& doc, size_t artboardIdx, const std::string& path, ExportImageFormat fmt) {
-    if (artboardIdx >= doc.artboards().size()) return false;
-    const auto& ab = doc.artboards()[artboardIdx];
-    return exportRegionImage(doc, ab.x, ab.y, ab.width, ab.height, path, fmt);
+namespace {
+
+inline float catmullRomWeight(float t) {
+    float a = std::abs(t);
+    if (a < 1.0f) {
+        return 1.5f * a * a * a - 2.5f * a * a + 1.0f;
+    }
+    if (a < 2.0f) {
+        return -0.5f * a * a * a + 2.5f * a * a - 4.0f * a + 2.0f;
+    }
+    return 0.0f;
 }
 
-bool exportFullCanvasImage(const Document& doc, const std::string& path, ExportImageFormat fmt) {
+// Catmull-Rom bicubic sampling in premultiplied linear RGBA space (prevents dark halos & blocky edges)
+void sampleLinearBicubic(const std::vector<float>& src, int32_t srcW, int32_t srcH,
+                         float fx, float fy,
+                         float& outR, float& outG, float& outB, float& outA) {
+    const float px = fx - 0.5f;
+    const float py = fy - 0.5f;
+    const int32_t ix = static_cast<int32_t>(std::floor(px));
+    const int32_t iy = static_cast<int32_t>(std::floor(py));
+    const float tx = px - static_cast<float>(ix);
+    const float ty = py - static_cast<float>(iy);
+
+    float wx[4], wy[4];
+    for (int k = 0; k < 4; ++k) {
+        wx[k] = catmullRomWeight(static_cast<float>(k - 1) - tx);
+        wy[k] = catmullRomWeight(static_cast<float>(k - 1) - ty);
+    }
+
+    float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+    for (int j = 0; j < 4; ++j) {
+        const int32_t sy = std::clamp(iy + j - 1, 0, srcH - 1);
+        const float wj = wy[j];
+        for (int i = 0; i < 4; ++i) {
+            const int32_t sx = std::clamp(ix + i - 1, 0, srcW - 1);
+            const float w = wj * wx[i];
+            const size_t idx = (static_cast<size_t>(sy) * static_cast<size_t>(srcW) + static_cast<size_t>(sx)) * 4u;
+            const float a = std::clamp(src[idx + 3], 0.0f, 1.0f);
+            pr += src[idx + 0] * a * w;
+            pg += src[idx + 1] * a * w;
+            pb += src[idx + 2] * a * w;
+            pa += a * w;
+        }
+    }
+
+    outA = std::clamp(pa, 0.0f, 1.0f);
+    if (outA > 1e-5f) {
+        outR = std::clamp(pr / outA, 0.0f, 1.0f);
+        outG = std::clamp(pg / outA, 0.0f, 1.0f);
+        outB = std::clamp(pb / outA, 0.0f, 1.0f);
+    } else {
+        outR = outG = outB = 0.0f;
+    }
+}
+
+std::vector<float> upscaleLinearRGBA(const std::vector<float>& src, int32_t srcW, int32_t srcH, int scale) {
+    if (scale <= 1) return src;
+    const int32_t dstW = srcW * scale;
+    const int32_t dstH = srcH * scale;
+    std::vector<float> dst(static_cast<size_t>(dstW) * static_cast<size_t>(dstH) * 4u);
+    const float invScale = 1.0f / static_cast<float>(scale);
+    for (int32_t y = 0; y < dstH; ++y) {
+        const float sy = (static_cast<float>(y) + 0.5f) * invScale;
+        for (int32_t x = 0; x < dstW; ++x) {
+            const float sx = (static_cast<float>(x) + 0.5f) * invScale;
+            float r, g, b, a;
+            sampleLinearBicubic(src, srcW, srcH, sx, sy, r, g, b, a);
+            const size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(dstW) + static_cast<size_t>(x)) * 4u;
+            dst[idx + 0] = r;
+            dst[idx + 1] = g;
+            dst[idx + 2] = b;
+            dst[idx + 3] = a;
+        }
+    }
+    return dst;
+}
+
+} // namespace
+
+bool exportRegionImage(const Document& doc,
+                       int32_t x, int32_t y, int32_t w, int32_t h,
+                       const std::string& path,
+                       ExportImageFormat fmt,
+                       int quality,
+                       const float bgSRGB[3],
+                       int scale) {
+    if (w <= 0 || h <= 0) return false;
+    const int s = std::clamp(scale, 1, 4);
+    auto linear = doc.compositeRegionLinear(x, y, w, h);
+    if (s > 1) {
+        linear = upscaleLinearRGBA(linear, w, h, s);
+    }
+    const int32_t outW = w * s;
+    const int32_t outH = h * s;
+
+    if (fmt == ExportImageFormat::PNG16) {
+        return writePNG16(path, outW, outH, linear);
+    }
+
+    // Convert linear RGBA -> 8-bit sRGB RGBA
+    std::vector<uint8_t> rgba8(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
+    for (size_t i = 0; i < static_cast<size_t>(outW) * static_cast<size_t>(outH); ++i) {
+        rgba8[i * 4 + 0] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 0]) * 255.0f));
+        rgba8[i * 4 + 1] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 1]) * 255.0f));
+        rgba8[i * 4 + 2] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 2]) * 255.0f));
+        rgba8[i * 4 + 3] = static_cast<uint8_t>(std::round(std::clamp(linear[i * 4 + 3], 0.0f, 1.0f) * 255.0f));
+    }
+
+    const float whiteBg[3] = {1.0f, 1.0f, 1.0f};
+    return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB ? bgSRGB : whiteBg, fmt, quality);
+}
+
+bool exportArtboardImage(const Document& doc, size_t artboardIdx, const std::string& path,
+                         ExportImageFormat fmt, int quality,
+                         const float bgSRGB[3], int scale) {
+    if (artboardIdx >= doc.artboards().size()) return false;
+    const auto& ab = doc.artboards()[artboardIdx];
+    return exportRegionImage(doc, ab.x, ab.y, ab.width, ab.height, path, fmt, quality, bgSRGB, scale);
+}
+
+bool exportFullCanvasImage(const Document& doc, const std::string& path,
+                           ExportImageFormat fmt, int quality,
+                           const float bgSRGB[3], int scale) {
     int32_t minX = 0, minY = 0, maxX = 0, maxY = 0;
     if (!doc.computeDocumentBounds(minX, minY, maxX, maxY)) return false;
-    return exportRegionImage(doc, minX, minY, maxX - minX, maxY - minY, path, fmt);
+    return exportRegionImage(doc, minX, minY, maxX - minX, maxY - minY, path, fmt, quality, bgSRGB, scale);
+}
+
+bool exportViewportImage(const Document& doc, const Camera& cam,
+                         int32_t vpW, int32_t vpH, const float bgSRGB[3],
+                         const std::string& path, ExportImageFormat fmt,
+                         int quality, int scale) {
+    if (vpW <= 0 || vpH <= 0) return false;
+    const int s = std::clamp(scale, 1, 4);
+    const int32_t outW = vpW * s;
+    const int32_t outH = vpH * s;
+    const Vec2 vp{static_cast<float>(vpW), static_cast<float>(vpH)};
+
+    // Compute canvas bounding box of the viewport corners (with 2px margin for bicubic kernel)
+    Vec2 c0 = cam.screenToCanvas({0.0f, 0.0f}, vp);
+    Vec2 c1 = cam.screenToCanvas({vp.x, 0.0f}, vp);
+    Vec2 c2 = cam.screenToCanvas({vp.x, vp.y}, vp);
+    Vec2 c3 = cam.screenToCanvas({0.0f, vp.y}, vp);
+    const int32_t minX = static_cast<int32_t>(std::floor(std::min({c0.x, c1.x, c2.x, c3.x}))) - 2;
+    const int32_t minY = static_cast<int32_t>(std::floor(std::min({c0.y, c1.y, c2.y, c3.y}))) - 2;
+    const int32_t maxX = static_cast<int32_t>(std::ceil(std::max({c0.x, c1.x, c2.x, c3.x}))) + 2;
+    const int32_t maxY = static_cast<int32_t>(std::ceil(std::max({c0.y, c1.y, c2.y, c3.y}))) + 2;
+    const int32_t srcW = std::max(1, maxX - minX);
+    const int32_t srcH = std::max(1, maxY - minY);
+
+    auto linearSrc = doc.compositeRegionLinear(minX, minY, srcW, srcH);
+
+    std::vector<uint8_t> rgba8(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
+    const float bgR = bgSRGB ? std::clamp(bgSRGB[0], 0.0f, 1.0f) : 1.0f;
+    const float bgG = bgSRGB ? std::clamp(bgSRGB[1], 0.0f, 1.0f) : 1.0f;
+    const float bgB = bgSRGB ? std::clamp(bgSRGB[2], 0.0f, 1.0f) : 1.0f;
+    const float bgLinR = srgbToLinear(bgR);
+    const float bgLinG = srgbToLinear(bgG);
+    const float bgLinB = srgbToLinear(bgB);
+
+    const float invScale = 1.0f / static_cast<float>(s);
+    for (int32_t py = 0; py < outH; ++py) {
+        const float screenY = (static_cast<float>(py) + 0.5f) * invScale;
+        for (int32_t px = 0; px < outW; ++px) {
+            const float screenX = (static_cast<float>(px) + 0.5f) * invScale;
+            Vec2 cp = cam.screenToCanvas({screenX, screenY}, vp);
+            float lr = 0.0f, lg = 0.0f, lb = 0.0f, la = 0.0f;
+            sampleLinearBicubic(linearSrc, srcW, srcH,
+                                cp.x - static_cast<float>(minX),
+                                cp.y - static_cast<float>(minY),
+                                lr, lg, lb, la);
+            float outR = lr * la + bgLinR * (1.0f - la);
+            float outG = lg * la + bgLinG * (1.0f - la);
+            float outB = lb * la + bgLinB * (1.0f - la);
+            size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(outW) + static_cast<size_t>(px)) * 4u;
+            rgba8[idx + 0] = static_cast<uint8_t>(std::round(linearToSrgb(outR) * 255.0f));
+            rgba8[idx + 1] = static_cast<uint8_t>(std::round(linearToSrgb(outG) * 255.0f));
+            rgba8[idx + 2] = static_cast<uint8_t>(std::round(linearToSrgb(outB) * 255.0f));
+            rgba8[idx + 3] = 255;
+        }
+    }
+    return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB, fmt, quality);
+}
+
+void rasterizeImageLayer(Layer& layer, bool fastPreview) {
+    const auto& img = layer.imageData;
+    if (!img.isImageLayer || img.srcW <= 0 || img.srcH <= 0 ||
+        img.srcRGBA.size() != static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
+        return;
+    }
+    const int32_t dstX = static_cast<int32_t>(std::floor(img.x));
+    const int32_t dstY = static_cast<int32_t>(std::floor(img.y));
+    const int32_t dstW = std::max(1, static_cast<int32_t>(std::round(img.width)));
+    const int32_t dstH = std::max(1, static_cast<int32_t>(std::round(img.height)));
+
+    layer.grid.clear();
+    const float sxScale = static_cast<float>(img.srcW) / static_cast<float>(dstW);
+    const float syScale = static_cast<float>(img.srcH) / static_cast<float>(dstH);
+    const bool useNearest = fastPreview && (static_cast<int64_t>(dstW) * dstH > 600000);
+
+    if (useNearest) {
+        for (int32_t py = 0; py < dstH; ++py) {
+            const int32_t sy = std::clamp(static_cast<int32_t>((static_cast<float>(py) + 0.5f) * syScale), 0, img.srcH - 1);
+            const size_t rowBase = static_cast<size_t>(sy) * static_cast<size_t>(img.srcW);
+            for (int32_t px = 0; px < dstW; ++px) {
+                const int32_t sx = std::clamp(static_cast<int32_t>((static_cast<float>(px) + 0.5f) * sxScale), 0, img.srcW - 1);
+                const size_t i = (rowBase + static_cast<size_t>(sx)) * 4u;
+                const uint8_t a8 = img.srcRGBA[i + 3];
+                if (a8 == 0) continue;
+                layer.grid.setPixel(dstX + px, dstY + py,
+                                    RGBA16F::fromSRGB(img.srcRGBA[i + 0] / 255.0f,
+                                                      img.srcRGBA[i + 1] / 255.0f,
+                                                      img.srcRGBA[i + 2] / 255.0f,
+                                                      a8 / 255.0f));
+            }
+        }
+        return;
+    }
+
+    for (int32_t py = 0; py < dstH; ++py) {
+        const float fy = std::clamp((static_cast<float>(py) + 0.5f) * syScale - 0.5f,
+                                    0.0f, static_cast<float>(img.srcH - 1));
+        const int32_t y0 = static_cast<int32_t>(std::floor(fy));
+        const int32_t y1 = std::min(img.srcH - 1, y0 + 1);
+        const float ty = fy - static_cast<float>(y0);
+
+        for (int32_t px = 0; px < dstW; ++px) {
+            const float fx = std::clamp((static_cast<float>(px) + 0.5f) * sxScale - 0.5f,
+                                        0.0f, static_cast<float>(img.srcW - 1));
+            const int32_t x0 = static_cast<int32_t>(std::floor(fx));
+            const int32_t x1 = std::min(img.srcW - 1, x0 + 1);
+            const float tx = fx - static_cast<float>(x0);
+
+            auto samplePx = [&](int32_t sx, int32_t sy, float& r, float& g, float& b, float& a) {
+                const size_t i = (static_cast<size_t>(sy) * static_cast<size_t>(img.srcW) + static_cast<size_t>(sx)) * 4u;
+                a = static_cast<float>(img.srcRGBA[i + 3]) / 255.0f;
+                r = (static_cast<float>(img.srcRGBA[i + 0]) / 255.0f) * a;
+                g = (static_cast<float>(img.srcRGBA[i + 1]) / 255.0f) * a;
+                b = (static_cast<float>(img.srcRGBA[i + 2]) / 255.0f) * a;
+            };
+
+            float r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11, a11;
+            samplePx(x0, y0, r00, g00, b00, a00);
+            samplePx(x1, y0, r10, g10, b10, a10);
+            samplePx(x0, y1, r01, g01, b01, a01);
+            samplePx(x1, y1, r11, g11, b11, a11);
+
+            const float w00 = (1.0f - tx) * (1.0f - ty);
+            const float w10 = tx * (1.0f - ty);
+            const float w01 = (1.0f - tx) * ty;
+            const float w11 = tx * ty;
+
+            const float a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+            if (a <= 0.002f) continue;
+            const float r = std::clamp((r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) / a, 0.0f, 1.0f);
+            const float g = std::clamp((g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) / a, 0.0f, 1.0f);
+            const float b = std::clamp((b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) / a, 0.0f, 1.0f);
+            layer.grid.setPixel(dstX + px, dstY + py, RGBA16F::fromSRGB(r, g, b, a));
+        }
+    }
+}
+
+bool importImageFromMemoryAsLayer(Document& doc, const uint8_t* rgba, int32_t w, int32_t h,
+                                  int32_t originX, int32_t originY, const std::string& layerName) {
+    if (!rgba || w <= 0 || h <= 0) return false;
+    Layer& layer = doc.addLayer(layerName);
+    layer.imageData.isImageLayer = true;
+    layer.imageData.x = static_cast<float>(originX);
+    layer.imageData.y = static_cast<float>(originY);
+    layer.imageData.width = static_cast<float>(w);
+    layer.imageData.height = static_cast<float>(h);
+    layer.imageData.srcW = w;
+    layer.imageData.srcH = h;
+    layer.imageData.srcRGBA.assign(rgba, rgba + static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+    rasterizeImageLayer(layer);
+    doc.markAllCompositeDirty();
+    doc.markModified();
+    return true;
 }
 
 bool importImageAsLayer(Document& doc, const std::string& path, int32_t originX, int32_t originY) {
@@ -1087,21 +1352,8 @@ bool importImageAsLayer(Document& doc, const std::string& path, int32_t originX,
     }
 
     if (w <= 0 || h <= 0) return false;
-    Layer& layer = doc.addLayer("Import: " + fs::path(path).filename().string());
-    for (int32_t y = 0; y < h; ++y) {
-        for (int32_t x = 0; x < w; ++x) {
-            size_t idx = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
-            uint8_t a8 = rgba[idx + 3];
-            if (a8 == 0) continue;
-            float r = static_cast<float>(rgba[idx + 0]) / 255.0f;
-            float g = static_cast<float>(rgba[idx + 1]) / 255.0f;
-            float b = static_cast<float>(rgba[idx + 2]) / 255.0f;
-            float a = static_cast<float>(a8) / 255.0f;
-            layer.grid.setPixel(originX + x, originY + y, RGBA16F::fromSRGB(r, g, b, a));
-        }
-    }
-    doc.markAllCompositeDirty();
-    return true;
+    return importImageFromMemoryAsLayer(doc, rgba.data(), w, h, originX, originY,
+                                        "Image: " + fs::path(path).filename().string());
 }
 
 } // namespace canvas

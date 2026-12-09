@@ -229,6 +229,7 @@ void GPURenderer::shutdown() {
         imguiInitialized_ = false;
     }
     clearAllTileTextures();
+    releasePreviewTexture();
     if (tilePipeline_) { SDL_ReleaseGPUGraphicsPipeline(device_, tilePipeline_); tilePipeline_ = nullptr; }
     if (quadVertexBuffer_) { SDL_ReleaseGPUBuffer(device_, quadVertexBuffer_); quadVertexBuffer_ = nullptr; }
     if (tileSampler_) { SDL_ReleaseGPUSampler(device_, tileSampler_); tileSampler_ = nullptr; }
@@ -554,6 +555,67 @@ bool GPURenderer::renderFrame(SDL_Window* window,
     }
 
     return true;
+}
+
+void GPURenderer::releasePreviewTexture() {
+    if (device_ && previewTex_) {
+        SDL_ReleaseGPUTexture(device_, previewTex_);
+        previewTex_ = nullptr;
+        previewTexW_ = 0;
+        previewTexH_ = 0;
+    }
+}
+
+SDL_GPUTexture* GPURenderer::uploadPreviewRGBA8(const uint8_t* rgba, int32_t w, int32_t h) {
+    if (!device_ || !rgba || w <= 0 || h <= 0) return nullptr;
+    if (!previewTex_ || previewTexW_ != w || previewTexH_ != h) {
+        releasePreviewTexture();
+        SDL_GPUTextureCreateInfo texInfo{};
+        texInfo.type = SDL_GPU_TEXTURETYPE_2D;
+        texInfo.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        texInfo.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        texInfo.width = static_cast<Uint32>(w);
+        texInfo.height = static_cast<Uint32>(h);
+        texInfo.layer_count_or_depth = 1;
+        texInfo.num_levels = 1;
+        previewTex_ = SDL_CreateGPUTexture(device_, &texInfo);
+        if (!previewTex_) return nullptr;
+        previewTexW_ = w;
+        previewTexH_ = h;
+    }
+
+    const Uint32 byteSize = static_cast<Uint32>(w) * static_cast<Uint32>(h) * 4u;
+    SDL_GPUTransferBufferCreateInfo tbInfo{};
+    tbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+    tbInfo.size = byteSize;
+    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(device_, &tbInfo);
+    if (!tb) return previewTex_;
+
+    void* mapped = SDL_MapGPUTransferBuffer(device_, tb, false);
+    if (mapped) {
+        std::memcpy(mapped, rgba, byteSize);
+        SDL_UnmapGPUTransferBuffer(device_, tb);
+    }
+
+    SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device_);
+    if (cmd) {
+        SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureTransferInfo src{};
+        src.transfer_buffer = tb;
+        src.offset = 0;
+        src.pixels_per_row = static_cast<Uint32>(w);
+        src.rows_per_layer = static_cast<Uint32>(h);
+        SDL_GPUTextureRegion dst{};
+        dst.texture = previewTex_;
+        dst.w = static_cast<Uint32>(w);
+        dst.h = static_cast<Uint32>(h);
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+        SDL_EndGPUCopyPass(cp);
+        SDL_SubmitGPUCommandBuffer(cmd);
+    }
+    SDL_ReleaseGPUTransferBuffer(device_, tb);
+    return previewTex_;
 }
 
 } // namespace canvas

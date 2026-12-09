@@ -28,6 +28,7 @@
 #endif
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -100,6 +101,11 @@ static SDL_HitTestResult SDLCALL atelierHitTest(SDL_Window* win, const SDL_Point
     SDL_GetWindowSize(win, &w, &h);
     const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
 
+    // Never intercept top-right window control buttons (Min / Max / Close) as resize edges
+    if (area->y >= 0 && area->y < 28 && area->x >= (w - 112)) {
+        return SDL_HITTEST_NORMAL;
+    }
+
     if (!maximized) {
         constexpr int kEdge = 7;
         const bool left   = area->x < kEdge;
@@ -164,6 +170,138 @@ static std::string showSaveICDrawDialog(const char* currentPath) {
     return {};
 }
 
+static std::string showExportFileDialog(const char* defaultName, canvas::ExportImageFormat exportFmt) {
+#ifdef _WIN32
+    const char* defExt = "png";
+    const char* filter = "PNG Image (*.png)\0*.png\0All Files (*.*)\0*.*\0";
+    if (exportFmt == canvas::ExportImageFormat::JPEG) {
+        defExt = "jpg";
+        filter = "JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0All Files (*.*)\0*.*\0";
+    } else if (exportFmt == canvas::ExportImageFormat::PDF) {
+        defExt = "pdf";
+        filter = "PDF Document (*.pdf)\0*.pdf\0All Files (*.*)\0*.*\0";
+    }
+    char fileBuf[1024] = {};
+    if (defaultName && defaultName[0] != '\0') {
+        std::snprintf(fileBuf, sizeof(fileBuf), "%s.%s", defaultName, defExt);
+    } else {
+        std::snprintf(fileBuf, sizeof(fileBuf), "export.%s", defExt);
+    }
+    OPENFILENAMEA ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = fileBuf;
+    ofn.nMaxFile = sizeof(fileBuf);
+    ofn.lpstrDefExt = defExt;
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameA(&ofn)) {
+        return std::string(fileBuf);
+    }
+#else
+    (void)defaultName;
+    (void)exportFmt;
+#endif
+    return {};
+}
+
+static bool pasteImageFromClipboard(canvas::Document& doc, int32_t centerX, int32_t centerY) {
+#ifdef _WIN32
+    if (!OpenClipboard(nullptr)) return false;
+
+    bool pasted = false;
+    if (IsClipboardFormatAvailable(CF_DIB)) {
+        HANDLE hDib = GetClipboardData(CF_DIB);
+        if (hDib) {
+            const uint8_t* ptr = static_cast<const uint8_t*>(GlobalLock(hDib));
+            if (ptr) {
+                const SIZE_T totalBytes = GlobalSize(hDib);
+                if (totalBytes >= sizeof(BITMAPINFOHEADER)) {
+                    const auto* bih = reinterpret_cast<const BITMAPINFOHEADER*>(ptr);
+                    const int32_t w = bih->biWidth;
+                    const int32_t h = std::abs(bih->biHeight);
+                    const bool topDown = (bih->biHeight < 0);
+                    const uint16_t bpp = bih->biBitCount;
+                    if (w > 0 && h > 0 && (bpp == 24 || bpp == 32) &&
+                        (bih->biCompression == BI_RGB || bih->biCompression == BI_BITFIELDS)) {
+                        size_t offset = bih->biSize;
+                        if (bih->biCompression == BI_BITFIELDS && bih->biSize == sizeof(BITMAPINFOHEADER)) {
+                            offset += 12; // 3 DWORD channel masks
+                        } else if (bih->biClrUsed > 0) {
+                            offset += static_cast<size_t>(bih->biClrUsed) * 4u;
+                        }
+                        const size_t stride = ((static_cast<size_t>(w) * bpp + 31u) / 32u) * 4u;
+                        if (offset + stride * static_cast<size_t>(h) <= totalBytes) {
+                            const uint8_t* pixels = ptr + offset;
+                            std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+                            bool anyNonZeroAlpha = false;
+                            if (bpp == 32) {
+                                for (int32_t y = 0; y < h; ++y) {
+                                    const int32_t srcY = topDown ? y : (h - 1 - y);
+                                    const uint8_t* row = pixels + static_cast<size_t>(srcY) * stride;
+                                    for (int32_t x = 0; x < w; ++x) {
+                                        if (row[x * 4 + 3] != 0) { anyNonZeroAlpha = true; break; }
+                                    }
+                                    if (anyNonZeroAlpha) break;
+                                }
+                            }
+                            for (int32_t y = 0; y < h; ++y) {
+                                const int32_t srcY = topDown ? y : (h - 1 - y);
+                                const uint8_t* row = pixels + static_cast<size_t>(srcY) * stride;
+                                for (int32_t x = 0; x < w; ++x) {
+                                    const size_t di = (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
+                                    if (bpp == 32) {
+                                        rgba[di + 0] = row[x * 4 + 2];
+                                        rgba[di + 1] = row[x * 4 + 1];
+                                        rgba[di + 2] = row[x * 4 + 0];
+                                        rgba[di + 3] = anyNonZeroAlpha ? row[x * 4 + 3] : 255;
+                                    } else {
+                                        rgba[di + 0] = row[x * 3 + 2];
+                                        rgba[di + 1] = row[x * 3 + 1];
+                                        rgba[di + 2] = row[x * 3 + 0];
+                                        rgba[di + 3] = 255;
+                                    }
+                                }
+                            }
+                            pasted = canvas::importImageFromMemoryAsLayer(
+                                doc, rgba.data(), w, h, centerX - w / 2, centerY - h / 2, "Pasted Image");
+                        }
+                    }
+                }
+                GlobalUnlock(hDib);
+            }
+        }
+    } else if (IsClipboardFormatAvailable(CF_HDROP)) {
+        HDROP hDrop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        if (hDrop) {
+            UINT count = DragQueryFileA(hDrop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count; ++i) {
+                char filePath[1024] = {};
+                if (DragQueryFileA(hDrop, i, filePath, sizeof(filePath)) > 0) {
+                    if (canvas::importImageAsLayer(doc, filePath, centerX, centerY)) {
+                        // Re-center image layer around viewport center
+                        auto& layer = doc.activeLayer();
+                        if (layer.imageData.isImageLayer) {
+                            layer.imageData.x = static_cast<float>(centerX) - layer.imageData.width * 0.5f;
+                            layer.imageData.y = static_cast<float>(centerY) - layer.imageData.height * 0.5f;
+                            canvas::rasterizeImageLayer(layer);
+                            doc.markAllCompositeDirty();
+                        }
+                        pasted = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    CloseClipboard();
+    return pasted;
+#else
+    (void)doc; (void)centerX; (void)centerY;
+    return false;
+#endif
+}
+
 int main(int argc, char** argv) {
     std::string captureDir;
     for (int i = 1; i < argc; ++i) {
@@ -217,6 +355,22 @@ int main(int argc, char** argv) {
     } else {
         io.Fonts->AddFontDefault(&fontCfg);
     }
+
+    fs::path bundledLucide = exeDir / "assets" / "fonts" / "lucide.ttf";
+    if (!fs::exists(bundledLucide)) bundledLucide = fs::path("assets/fonts/lucide.ttf");
+    if (fs::exists(bundledLucide)) {
+        static const ImWchar lucideRanges[] = { 0xE000, 0xF8FF, 0 };
+        ImFontConfig iconCfg;
+        iconCfg.MergeMode = true;
+        iconCfg.PixelSnapH = true;
+        iconCfg.OversampleH = 2;
+        iconCfg.OversampleV = 2;
+        iconCfg.GlyphMinAdvanceX = rasterFontPx;
+        iconCfg.GlyphOffset = ImVec2(0.0f, std::round(1.0f * displayScale));
+        iconCfg.RasterizerMultiply = 0.86f;
+        iconCfg.FontLoaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
+        io.Fonts->AddFontFromFileTTF(bundledLucide.string().c_str(), std::round(13.5f * displayScale), &iconCfg, lucideRanges);
+    }
     io.FontGlobalScale = 1.0f / displayScale;
 
     canvas::StudioState state;
@@ -245,6 +399,67 @@ int main(int argc, char** argv) {
         s.wasUnsaved = doc.isUnsaved();
         canvas::saveAtelierSession(s, sessionPath);
     };
+    auto exportToolState = [&]() -> canvas::ProjectToolState {
+        canvas::ProjectToolState ts;
+        ts.valid = true;
+        ts.activeTool = static_cast<int>(state.activeTool);
+        ts.activePresetIdx = state.activePresetIdx;
+        ts.subToolCategory = state.subToolCategory;
+        ts.lastPencilPresetIdx = state.lastPencilPresetIdx;
+        ts.lastPenPresetIdx = state.lastPenPresetIdx;
+        ts.lastBrushPresetIdx = state.lastBrushPresetIdx;
+        ts.lastEraserPresetIdx = state.lastEraserPresetIdx;
+        for (int i = 0; i < 3; ++i) {
+            ts.colorSRGB[i] = state.colorSRGB[i];
+            ts.secondaryColorSRGB[i] = state.secondaryColorSRGB[i];
+            ts.canvasBgSRGB[i] = state.canvasBgSRGB[i];
+        }
+        ts.colorHue = state.colorHue;
+        ts.colorSat = state.colorSat;
+        ts.colorVal = state.colorVal;
+        if (state.customPresetsInitialized) {
+            ts.customPresetBrushes.assign(std::begin(state.customPresetBrushes),
+                                          std::end(state.customPresetBrushes));
+        }
+        ts.colorHistory = state.colorHistory;
+        return ts;
+    };
+    auto importToolState = [&](const canvas::ProjectToolState& ts) {
+        if (!ts.valid) return;
+        state.activeTool = static_cast<canvas::ToolKind>(std::clamp(ts.activeTool, 0, 11));
+        state.activePresetIdx = std::clamp(ts.activePresetIdx, 0, 8);
+        state.subToolCategory = ts.subToolCategory;
+        state.lastPencilPresetIdx = std::clamp(ts.lastPencilPresetIdx, 0, 8);
+        state.lastPenPresetIdx = std::clamp(ts.lastPenPresetIdx, 0, 8);
+        state.lastBrushPresetIdx = std::clamp(ts.lastBrushPresetIdx, 0, 8);
+        state.lastEraserPresetIdx = std::clamp(ts.lastEraserPresetIdx, 0, 8);
+        for (int i = 0; i < 3; ++i) {
+            state.colorSRGB[i] = ts.colorSRGB[i];
+            state.secondaryColorSRGB[i] = ts.secondaryColorSRGB[i];
+            state.canvasBgSRGB[i] = ts.canvasBgSRGB[i];
+        }
+        state.colorHue = ts.colorHue;
+        state.colorSat = ts.colorSat;
+        state.colorVal = ts.colorVal;
+        if (ts.customPresetBrushes.size() == 9) {
+            for (size_t i = 0; i < 9; ++i) state.customPresetBrushes[i] = ts.customPresetBrushes[i];
+            state.customPresetsInitialized = true;
+            state.brush = state.customPresetBrushes[static_cast<size_t>(state.activePresetIdx)];
+        }
+        state.syncColorFromSRGB();
+        state.colorHistory = ts.colorHistory;
+    };
+    auto saveDocTo = [&](const std::string& path) -> bool {
+        canvas::ProjectToolState ts = exportToolState();
+        return canvas::atomicAutosaveICDraw(doc, state.camera, path, &ts);
+    };
+    auto loadDocFrom = [&](const std::string& path) -> bool {
+        canvas::ProjectToolState ts;
+        if (!canvas::loadProjectICDraw(doc, state.camera, path, &ts)) return false;
+        importToolState(ts);
+        return true;
+    };
+
     if (!captureDir.empty()) {
         paintCaptureDemoPencilSketch(doc, brushEngine);
     } else {
@@ -252,7 +467,7 @@ int main(int argc, char** argv) {
         if (canvas::loadAtelierSession(session, sessionPath)) {
             state.recentFiles = std::move(session.recentFiles);
         }
-        if (fs::exists(autosavePath) && canvas::loadProjectICDraw(doc, state.camera, autosavePath, true)) {
+        if (fs::exists(autosavePath) && loadDocFrom(autosavePath)) {
             std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", session.lastProjectPath.c_str());
             state.hasNamedProject = session.hasNamedProject;
             if (session.wasUnsaved) {
@@ -286,8 +501,16 @@ int main(int argc, char** argv) {
 
     bool penEraserTipActive = false;
     canvas::Vec2 lastSymSample{0.0f, 0.0f};
-    canvas::VectorStroke pendingStroke;
-    bool hasPendingStroke = false;
+    enum class SelectDragMode { None, Move, Handle };
+    SelectDragMode selectDragMode = SelectDragMode::None;
+    bool selectTargetIsFrame = false;
+    int selectHandleIdx = -1;
+    canvas::Vec2 selectDragOriginCanvas{0.0f, 0.0f};
+    float selectOrigX = 0.0f, selectOrigY = 0.0f, selectOrigW = 0.0f, selectOrigH = 0.0f;
+    bool savedImgVisBeforePreview = true;
+    uint64_t pendingFrameTranslateId = 0;
+    int32_t pendingFrameDx = 0;
+    int32_t pendingFrameDy = 0;
     auto isPenRecentlyActive = [&](Uint64 nowNs) -> bool {
         return penInContact || (lastPenEventNs != 0 && nowNs >= lastPenEventNs && (nowNs - lastPenEventNs) < 250'000'000ULL);
     };
@@ -300,18 +523,13 @@ int main(int argc, char** argv) {
         auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
         if (state.symmetry.mode == canvas::SymmetryMode::None) {
             if (isFirst) {
-                pendingStroke = canvas::VectorStroke{effBrush, layer.alphaLock, {s}};
-                hasPendingStroke = true;
                 brushEngine.beginStroke(s);
                 brushEngine.stampDab(layer.grid, effBrush, s.x, s.y, s.pressure, s.tiltX, s.tiltY,
                                      layer.alphaLock, clip, onTouch);
             } else {
-                if (hasPendingStroke) pendingStroke.samples.push_back(s);
                 brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
             }
         } else {
-            hasPendingStroke = false;
-            doc.markActiveLayerRasterOnly();
             if (isFirst) {
                 lastSymSample = {s.x, s.y};
                 for (const auto& p : state.symmetry.mirrorPoints(s.x, s.y)) {
@@ -373,10 +591,13 @@ int main(int argc, char** argv) {
                     state.colorSRGB[1] = canvas::linearToSrgb(g);
                     state.colorSRGB[2] = canvas::linearToSrgb(b);
                     state.syncColorFromSRGB();
+                    state.recordColorHistory(state.colorSRGB);
+                    ImGui::ColorConvertRGBtoHSV(state.colorSRGB[0], state.colorSRGB[1], state.colorSRGB[2],
+                                                state.colorHue, state.colorSat, state.colorVal);
+                    state.colorHue *= 360.0f;
                     state.showToast("Sampled color");
                 }
             } else if (state.activeTool == canvas::ToolKind::Fill) {
-                doc.markActiveLayerRasterOnly();
                 size_t n = canvas::floodFill(doc, static_cast<int32_t>(std::floor(cp.x)),
                                              static_cast<int32_t>(std::floor(cp.y)),
                                              state.brush.colorR, state.brush.colorG, state.brush.colorB,
@@ -384,7 +605,6 @@ int main(int argc, char** argv) {
                 state.showToast("Filled " + std::to_string(n) + " px");
             } else if (state.activeTool == canvas::ToolKind::Text) {
                 auto& tl = doc.addLayer("Text Layer");
-                tl.hasRasterOnlyEdits = true;
                 tl.textData.isTextLayer = true;
                 tl.textData.text = "Studio Note";
                 tl.textData.x = cp.x;
@@ -396,11 +616,137 @@ int main(int argc, char** argv) {
                 canvas::rasterizeTextLayer(tl);
                 doc.markAllCompositeDirty();
                 state.showToast("Created editable text layer");
+            } else if (state.activeTool == canvas::ToolKind::Select) {
+                selectDragMode = SelectDragMode::None;
+                selectHandleIdx = -1;
+                auto getSelectedBox = [&](float& bx, float& by, float& bw, float& bh, bool& isFrame) -> bool {
+                    const int abIdx = doc.activeArtboardIndex();
+                    if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                        const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+                        bx = static_cast<float>(ab.x);
+                        by = static_cast<float>(ab.y);
+                        bw = static_cast<float>(ab.width);
+                        bh = static_cast<float>(ab.height);
+                        isFrame = true;
+                        return true;
+                    }
+                    if (!doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
+                        const auto& img = doc.activeLayer().imageData;
+                        bx = img.x;
+                        by = img.y;
+                        bw = img.width;
+                        bh = img.height;
+                        isFrame = false;
+                        return true;
+                    }
+                    return false;
+                };
+
+                float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
+                bool isFrame = false;
+                if (getSelectedBox(bx, by, bw, bh, isFrame)) {
+                    const canvas::Vec2 vp = vpPhys();
+                    auto c2sScreen = [&](float cx, float cy) -> canvas::Vec2 {
+                        canvas::Vec2 p = state.camera.canvasToScreen({cx, cy}, vp);
+                        return {p.x / fb, p.y / fb};
+                    };
+                    const canvas::Vec2 handles[8] = {
+                        c2sScreen(bx, by),
+                        c2sScreen(bx + bw * 0.5f, by),
+                        c2sScreen(bx + bw, by),
+                        c2sScreen(bx + bw, by + bh * 0.5f),
+                        c2sScreen(bx + bw, by + bh),
+                        c2sScreen(bx + bw * 0.5f, by + bh),
+                        c2sScreen(bx, by + bh),
+                        c2sScreen(bx, by + bh * 0.5f)
+                    };
+                    for (int hi = 0; hi < 8; ++hi) {
+                        if (std::abs(sx - handles[hi].x) <= 8.0f && std::abs(sy - handles[hi].y) <= 8.0f) {
+                            selectDragMode = SelectDragMode::Handle;
+                            selectHandleIdx = hi;
+                            selectTargetIsFrame = isFrame;
+                            selectDragOriginCanvas = cp;
+                            selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
+                            break;
+                        }
+                    }
+                    if (selectDragMode == SelectDragMode::None &&
+                        cp.x >= bx && cp.x <= bx + bw && cp.y >= by && cp.y <= by + bh) {
+                        selectDragMode = SelectDragMode::Move;
+                        selectTargetIsFrame = isFrame;
+                        selectDragOriginCanvas = cp;
+                        selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
+                    }
+                }
+
+                if (selectDragMode == SelectDragMode::None) {
+                    bool hit = false;
+                    // Hit-test image layers top-to-bottom first
+                    for (size_t i = doc.layers().size(); i > 0; --i) {
+                        const auto& l = doc.layers()[i - 1];
+                        if (!l->visible || !l->imageData.isImageLayer) continue;
+                        const auto& img = l->imageData;
+                        if (cp.x >= img.x && cp.x <= img.x + img.width &&
+                            cp.y >= img.y && cp.y <= img.y + img.height) {
+                            doc.setActiveArtboardIndex(-1);
+                            doc.setActiveLayerIndex(i - 1);
+                            selectDragMode = SelectDragMode::Move;
+                            selectTargetIsFrame = false;
+                            selectDragOriginCanvas = cp;
+                            selectOrigX = img.x; selectOrigY = img.y;
+                            selectOrigW = img.width; selectOrigH = img.height;
+                            state.showRightDock = true;
+                            hit = true;
+                            break;
+                        }
+                    }
+                    // Otherwise hit-test Frames top-to-bottom
+                    if (!hit) {
+                        for (size_t i = doc.artboards().size(); i > 0; --i) {
+                            const auto& ab = doc.artboards()[i - 1];
+                            if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
+                                cp.y >= ab.y && cp.y <= ab.y + ab.height) {
+                                doc.setActiveArtboardIndex(static_cast<int>(i - 1));
+                                selectDragMode = SelectDragMode::Move;
+                                selectTargetIsFrame = true;
+                                selectDragOriginCanvas = cp;
+                                selectOrigX = static_cast<float>(ab.x);
+                                selectOrigY = static_cast<float>(ab.y);
+                                selectOrigW = static_cast<float>(ab.width);
+                                selectOrigH = static_cast<float>(ab.height);
+                                state.showRightDock = true;
+                                hit = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hit) {
+                        doc.setActiveArtboardIndex(-1);
+                    }
+                }
+                if (selectDragMode != SelectDragMode::None && !selectTargetIsFrame &&
+                    !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
+                    auto& layer = doc.activeLayer();
+                    auto& img = layer.imageData;
+                    SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(img.srcRGBA.data(), img.srcW, img.srcH);
+                    if (tex) {
+                        savedImgVisBeforePreview = layer.visible;
+                        layer.visible = false;
+                        doc.markAllCompositeDirty();
+                        state.isLiveImagePreview = true;
+                        state.liveImagePreviewTex = tex;
+                        state.liveImgX = img.x;
+                        state.liveImgY = img.y;
+                        state.liveImgW = img.width;
+                        state.liveImgH = img.height;
+                    }
+                }
             } else if (state.activeTool == canvas::ToolKind::Line ||
                        state.activeTool == canvas::ToolKind::Rect ||
                        state.activeTool == canvas::ToolKind::Ellipse ||
                        state.activeTool == canvas::ToolKind::SelectRect ||
-                       state.activeTool == canvas::ToolKind::SelectLasso) {
+                       state.activeTool == canvas::ToolKind::SelectLasso ||
+                       state.activeTool == canvas::ToolKind::Frame) {
                 state.isDraggingPreview = true;
                 state.dragStartCanvas = cp;
                 state.dragEndCanvas = cp;
@@ -408,7 +754,7 @@ int main(int argc, char** argv) {
                 state.pendingLasso.push_back(cp);
             }
         }
-        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview;
+        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     auto moveCanvasPointer = [&](float sx, float sy, bool /*fromPen*/) {
@@ -427,6 +773,92 @@ int main(int argc, char** argv) {
             canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
                                    state.lastPressure, state.lastTiltX, state.lastTiltY};
             stampWithSymmetry(s, false);
+        } else if (selectDragMode != SelectDragMode::None) {
+            const float dcx = state.cursorCanvasPos.x - selectDragOriginCanvas.x;
+            const float dcy = state.cursorCanvasPos.y - selectDragOriginCanvas.y;
+            const bool shiftHeld = (SDL_GetModState() & SDL_KMOD_SHIFT) != 0;
+            float nx = selectOrigX, ny = selectOrigY, nw = selectOrigW, nh = selectOrigH;
+            if (selectDragMode == SelectDragMode::Move) {
+                nx = selectOrigX + dcx;
+                ny = selectOrigY + dcy;
+            } else if (selectDragMode == SelectDragMode::Handle) {
+                const bool leftEdge   = (selectHandleIdx == 0 || selectHandleIdx == 6 || selectHandleIdx == 7);
+                const bool rightEdge  = (selectHandleIdx == 2 || selectHandleIdx == 3 || selectHandleIdx == 4);
+                const bool topEdge    = (selectHandleIdx == 0 || selectHandleIdx == 1 || selectHandleIdx == 2);
+                const bool bottomEdge = (selectHandleIdx == 4 || selectHandleIdx == 5 || selectHandleIdx == 6);
+                if (leftEdge) {
+                    const float maxDx = selectOrigW - 16.0f;
+                    const float clampedDx = std::min(dcx, maxDx);
+                    nx = selectOrigX + clampedDx;
+                    nw = selectOrigW - clampedDx;
+                } else if (rightEdge) {
+                    nw = std::max(16.0f, selectOrigW + dcx);
+                }
+                if (topEdge) {
+                    const float maxDy = selectOrigH - 16.0f;
+                    const float clampedDy = std::min(dcy, maxDy);
+                    ny = selectOrigY + clampedDy;
+                    nh = selectOrigH - clampedDy;
+                } else if (bottomEdge) {
+                    nh = std::max(16.0f, selectOrigH + dcy);
+                }
+
+                if (shiftHeld && selectOrigW > 1.0f && selectOrigH > 1.0f) {
+                    const float aspect = selectOrigW / selectOrigH;
+                    const bool horizOnly = (selectHandleIdx == 3 || selectHandleIdx == 7);
+                    const bool vertOnly  = (selectHandleIdx == 1 || selectHandleIdx == 5);
+                    if (horizOnly) {
+                        nh = std::max(16.0f, nw / aspect);
+                        nw = nh * aspect;
+                        ny = selectOrigY + (selectOrigH - nh) * 0.5f;
+                    } else if (vertOnly) {
+                        nw = std::max(16.0f, nh * aspect);
+                        nh = nw / aspect;
+                        nx = selectOrigX + (selectOrigW - nw) * 0.5f;
+                    } else {
+                        const float sx = nw / selectOrigW;
+                        const float sy = nh / selectOrigH;
+                        const float s = (std::abs(sx - 1.0f) >= std::abs(sy - 1.0f)) ? sx : sy;
+                        nw = std::max(16.0f, selectOrigW * s);
+                        nh = std::max(16.0f, selectOrigH * s);
+                        if (nw < 16.0f) { nw = 16.0f; nh = nw / aspect; }
+                        if (nh < 16.0f) { nh = 16.0f; nw = nh * aspect; }
+                        if (leftEdge) nx = (selectOrigX + selectOrigW) - nw;
+                        if (topEdge)  ny = (selectOrigY + selectOrigH) - nh;
+                    }
+                }
+            }
+            if (selectTargetIsFrame) {
+                const int abIdx = doc.activeArtboardIndex();
+                if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                    auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+                    const int32_t newX = static_cast<int32_t>(std::round(nx));
+                    const int32_t newY = static_cast<int32_t>(std::round(ny));
+                    const int32_t dx = newX - ab.x;
+                    const int32_t dy = newY - ab.y;
+                    ab.x = newX;
+                    ab.y = newY;
+                    ab.width = std::clamp(static_cast<int32_t>(std::round(nw)), 16, 16384);
+                    ab.height = std::clamp(static_cast<int32_t>(std::round(nh)), 16, 16384);
+                    if (dx != 0 || dy != 0) {
+                        pendingFrameTranslateId = ab.id;
+                        pendingFrameDx += dx;
+                        pendingFrameDy += dy;
+                    }
+                    doc.markModified();
+                }
+            } else if (!doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
+                auto& img = doc.activeLayer().imageData;
+                img.x = nx;
+                img.y = ny;
+                img.width = nw;
+                img.height = nh;
+                state.liveImgX = nx;
+                state.liveImgY = ny;
+                state.liveImgW = nw;
+                state.liveImgH = nh;
+                doc.markModified();
+            }
         } else if (state.isDraggingPreview) {
             state.dragEndCanvas = state.cursorCanvasPos;
             if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -444,26 +876,44 @@ int main(int argc, char** argv) {
             if (isPainting) {
                 isPainting = false;
                 brushEngine.endStroke();
-                if (hasPendingStroke) {
-                    doc.recordVectorStroke(std::move(pendingStroke));
-                    hasPendingStroke = false;
+                if (!state.brush.eraser && !penEraserTipActive) {
+                    state.recordColorHistory(state.colorSRGB);
                 }
                 doc.commitTransaction();
+            }
+            if (selectDragMode != SelectDragMode::None) {
+                if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
+                    doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
+                }
+                pendingFrameTranslateId = 0;
+                pendingFrameDx = 0;
+                pendingFrameDy = 0;
+
+                if (!selectTargetIsFrame && !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
+                    auto& layer = doc.activeLayer();
+                    if (state.isLiveImagePreview) {
+                        layer.visible = savedImgVisBeforePreview;
+                        state.isLiveImagePreview = false;
+                        state.liveImagePreviewTex = nullptr;
+                    }
+                    canvas::rasterizeImageLayer(layer, false);
+                    doc.markAllCompositeDirty();
+                    doc.markModified();
+                }
+                selectDragMode = SelectDragMode::None;
+                selectHandleIdx = -1;
             }
             if (state.isDraggingPreview) {
                 state.isDraggingPreview = false;
                 if (state.activeTool == canvas::ToolKind::Line) {
-                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeLine(doc, brushEngine, state.brush,
                                           state.dragStartCanvas.x, state.dragStartCanvas.y,
                                           state.dragEndCanvas.x, state.dragEndCanvas.y);
                 } else if (state.activeTool == canvas::ToolKind::Rect) {
-                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeRect(doc, brushEngine, state.brush,
                                           state.dragStartCanvas.x, state.dragStartCanvas.y,
                                           state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
                 } else if (state.activeTool == canvas::ToolKind::Ellipse) {
-                    doc.markActiveLayerRasterOnly();
                     canvas::rasterizeEllipse(doc, brushEngine, state.brush,
                                              state.dragStartCanvas.x, state.dragStartCanvas.y,
                                              state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
@@ -474,16 +924,55 @@ int main(int argc, char** argv) {
                                             static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
                 } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
                     state.selection.setLasso(state.pendingLasso);
+                } else if (state.activeTool == canvas::ToolKind::Frame) {
+                    const float minX = std::min(state.dragStartCanvas.x, state.dragEndCanvas.x);
+                    const float minY = std::min(state.dragStartCanvas.y, state.dragEndCanvas.y);
+                    const float maxX = std::max(state.dragStartCanvas.x, state.dragEndCanvas.x);
+                    const float maxY = std::max(state.dragStartCanvas.y, state.dragEndCanvas.y);
+                    const int w = static_cast<int>(std::round(maxX - minX));
+                    const int h = static_cast<int>(std::round(maxY - minY));
+                    if (w >= 16 && h >= 16) {
+                        char fname[64];
+                        std::snprintf(fname, sizeof(fname), "Frame %zu", doc.artboards().size() + 1);
+                        auto& ab = doc.addArtboard(fname, static_cast<int32_t>(std::round(minX)),
+                                                   static_cast<int32_t>(std::round(minY)), w, h);
+                        doc.adoptOverlappingLayersToFrame(ab);
+                        doc.markModified();
+                        state.showRightDock = true;
+                        state.showToast(std::string("Created ") + fname);
+                    } else {
+                        const float cx = state.dragEndCanvas.x;
+                        const float cy = state.dragEndCanvas.y;
+                        int hitIdx = -1;
+                        for (size_t i = doc.artboards().size(); i > 0; --i) {
+                            const auto& ab = doc.artboards()[i - 1];
+                            if (cx >= ab.x && cx <= ab.x + ab.width &&
+                                cy >= ab.y && cy <= ab.y + ab.height) {
+                                hitIdx = static_cast<int>(i - 1);
+                                break;
+                            }
+                        }
+                        doc.setActiveArtboardIndex(hitIdx);
+                        if (hitIdx >= 0) {
+                            state.showRightDock = true;
+                        }
+                    }
                 }
             }
         }
         if (isMiddleButton || isPanning) {
             isPanning = false;
         }
-        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview;
+        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     while (running) {
+        if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
+            doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
+            pendingFrameDx = 0;
+            pendingFrameDy = 0;
+        }
+
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
@@ -527,7 +1016,7 @@ int main(int argc, char** argv) {
                     state.hasNamedProject = false;
                 } else if (ctrlHeld && ev.key.key == SDLK_O) {
                     std::string chosen = showOpenICDrawDialog();
-                    if (!chosen.empty() && canvas::loadProjectICDraw(doc, state.camera, chosen, true)) {
+                    if (!chosen.empty() && loadDocFrom(chosen)) {
                         std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
                         state.hasNamedProject = true;
                         state.addRecentFile(chosen);
@@ -544,7 +1033,7 @@ int main(int argc, char** argv) {
                     state.hasNamedProject = false;
                 } else if (shiftHeld && altHeld && ev.key.key == SDLK_S) {
                     std::string chosen = showSaveICDrawDialog(state.projectPath);
-                    if (!chosen.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, chosen)) {
+                    if (!chosen.empty() && saveDocTo(chosen)) {
                         std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
                         state.hasNamedProject = true;
                         state.addRecentFile(chosen);
@@ -555,7 +1044,7 @@ int main(int argc, char** argv) {
                     std::string target = state.hasNamedProject
                         ? std::string(state.projectPath)
                         : showSaveICDrawDialog(state.projectPath);
-                    if (!target.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, target)) {
+                    if (!target.empty() && saveDocTo(target)) {
                         std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", target.c_str());
                         state.hasNamedProject = true;
                         state.addRecentFile(target);
@@ -563,7 +1052,36 @@ int main(int argc, char** argv) {
                         persistSession();
                         state.showToast(std::string("Saved ") + state.projectPath);
                     }
+                } else if (ctrlHeld && shiftHeld && ev.key.key == SDLK_E) {
+                    state.showExportModal = true;
+                } else if (ctrlHeld && ev.key.key == SDLK_V) {
+                    const canvas::Vec2 center = state.camera.screenToCanvas({vpPhys().x * 0.5f, vpPhys().y * 0.5f}, vpPhys());
+                    if (pasteImageFromClipboard(doc,
+                                                static_cast<int32_t>(std::round(center.x)),
+                                                static_cast<int32_t>(std::round(center.y)))) {
+                        doc.setActiveArtboardIndex(-1);
+                        state.activeTool = canvas::ToolKind::Select;
+                        state.showRightDock = true;
+                        state.showToast("Pasted image from clipboard");
+                    } else {
+                        state.showToast("No image found in clipboard");
+                    }
+                } else if (ev.key.key == SDLK_DELETE || ev.key.key == SDLK_BACKSPACE) {
+                    const int abIdx = doc.activeArtboardIndex();
+                    if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                        doc.deleteFrameAndContents(static_cast<size_t>(abIdx));
+                        doc.markModified();
+                        state.renamingFrameIdx = -1;
+                        state.showToast("Deleted frame and contents");
+                    } else if (!doc.layers().empty()) {
+                        doc.deleteOrClearLayer(doc.activeLayerIndex());
+                        doc.markModified();
+                        state.renamingLayerIdx = -1;
+                        state.showToast("Deleted selected layer");
+                    }
                 } else if (ev.key.key == SDLK_TAB) state.zenMode = !state.zenMode;
+                else if (ev.key.key == SDLK_V) state.activeTool = canvas::ToolKind::Select;
+                else if (ev.key.key == SDLK_F) state.activeTool = canvas::ToolKind::Frame;
                 else if (ev.key.key == SDLK_B) { state.activeTool = canvas::ToolKind::Brush; state.brush.eraser = false; }
                 else if (ev.key.key == SDLK_E) { state.activeTool = canvas::ToolKind::Eraser; state.brush.eraser = true; }
                 else if (ev.key.key == SDLK_I) state.activeTool = canvas::ToolKind::Eyedropper;
@@ -650,6 +1168,12 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (pendingFrameTranslateId != 0 && (pendingFrameDx != 0 || pendingFrameDy != 0)) {
+            doc.translateFrameContents(pendingFrameTranslateId, pendingFrameDx, pendingFrameDy);
+            pendingFrameDx = 0;
+            pendingFrameDy = 0;
+        }
+
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         state.isZoomShortcutHeld = (ctrlHeld && spaceHeld);
         state.isScrubZooming = isZooming;
@@ -662,16 +1186,12 @@ int main(int argc, char** argv) {
         if (dt > 0.0001) state.fps = static_cast<float>(0.9 * state.fps + 0.1 * (1.0 / dt));
         if (state.statusToastTimer > 0.0f) state.statusToastTimer -= static_cast<float>(dt);
 
-        if (doc.hasPendingReplay()) {
-            canvas::stepPendingReplay(doc, 8.0);
-        }
-
         // Crash-safe periodic autosave every 60s when running interactively
         if (captureDir.empty()) {
             autosaveAccum += dt;
             if (autosaveAccum >= 60.0) {
                 autosaveAccum = 0.0;
-                canvas::atomicAutosaveICDraw(doc, state.camera, autosavePath);
+                saveDocTo(autosavePath);
                 persistSession();
             }
         }
@@ -697,7 +1217,7 @@ int main(int argc, char** argv) {
         }
         if (actions.wantOpenDialog) {
             std::string chosen = showOpenICDrawDialog();
-            if (!chosen.empty() && canvas::loadProjectICDraw(doc, state.camera, chosen, true)) {
+            if (!chosen.empty() && loadDocFrom(chosen)) {
                 std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
                 state.hasNamedProject = true;
                 state.addRecentFile(chosen);
@@ -708,7 +1228,7 @@ int main(int argc, char** argv) {
             }
         }
         if (!actions.wantOpenRecentPath.empty()) {
-            if (canvas::loadProjectICDraw(doc, state.camera, actions.wantOpenRecentPath, true)) {
+            if (loadDocFrom(actions.wantOpenRecentPath)) {
                 std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", actions.wantOpenRecentPath.c_str());
                 state.hasNamedProject = true;
                 state.addRecentFile(actions.wantOpenRecentPath);
@@ -724,7 +1244,7 @@ int main(int argc, char** argv) {
         if (actions.wantRedo && doc.redo()) state.showToast("Redo");
         if (actions.wantSaveAsDialog) {
             std::string chosen = showSaveICDrawDialog(state.projectPath);
-            if (!chosen.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, chosen)) {
+            if (!chosen.empty() && saveDocTo(chosen)) {
                 std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", chosen.c_str());
                 state.hasNamedProject = true;
                 state.addRecentFile(chosen);
@@ -737,7 +1257,7 @@ int main(int argc, char** argv) {
             std::string target = state.hasNamedProject
                 ? std::string(state.projectPath)
                 : showSaveICDrawDialog(state.projectPath);
-            if (!target.empty() && canvas::atomicAutosaveICDraw(doc, state.camera, target)) {
+            if (!target.empty() && saveDocTo(target)) {
                 std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", target.c_str());
                 state.hasNamedProject = true;
                 state.addRecentFile(target);
@@ -755,29 +1275,74 @@ int main(int argc, char** argv) {
                 state.showToast(std::string("Error loading ") + state.projectPath);
             }
         }
+        if (actions.wantCreateFrame) {
+            const canvas::Vec2 center = state.camera.screenToCanvas({vpPhys().x * 0.5f, vpPhys().y * 0.5f}, vpPhys());
+            const int32_t fx = static_cast<int32_t>(std::round(center.x - actions.newFrameW * 0.5f));
+            const int32_t fy = static_cast<int32_t>(std::round(center.y - actions.newFrameH * 0.5f));
+            std::string fname = actions.newFrameName.empty()
+                ? ("Frame " + std::to_string(doc.artboards().size() + 1))
+                : actions.newFrameName;
+            auto& ab = doc.addArtboard(fname, fx, fy, actions.newFrameW, actions.newFrameH);
+            doc.adoptOverlappingLayersToFrame(ab);
+            doc.markModified();
+            state.showRightDock = true;
+            state.showToast("Created " + fname);
+        }
         if (actions.wantExportArtboard) {
-            if (doc.activeArtboardIndex() >= 0 &&
-                canvas::exportArtboardImage(doc, static_cast<size_t>(doc.activeArtboardIndex()), state.exportPath, actions.exportFormat)) {
-                state.showToast(std::string("Exported ") + state.exportPath);
+            const int abIdx = doc.activeArtboardIndex();
+            if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+                std::string outPath = showExportFileDialog(ab.name.c_str(), actions.exportFormat);
+                if (!outPath.empty()) {
+                    if (canvas::exportArtboardImage(doc, static_cast<size_t>(abIdx), outPath,
+                                                    actions.exportFormat, actions.exportQuality,
+                                                    state.canvasBgSRGB, actions.exportScale)) {
+                        state.showToast("Exported " + outPath);
+                    } else {
+                        state.showToast("Export frame failed");
+                    }
+                }
             } else {
-                state.showToast("Export artboard failed (select an artboard)");
+                state.showToast("Select a frame to export");
             }
         }
         if (actions.wantExportAllArtboards) {
             const char* ext = (actions.exportFormat == canvas::ExportImageFormat::JPEG) ? ".jpg" :
+                              (actions.exportFormat == canvas::ExportImageFormat::PDF)  ? ".pdf" :
                               (actions.exportFormat == canvas::ExportImageFormat::WebP) ? ".webp" : ".png";
             size_t count = 0;
             for (size_t i = 0; i < doc.artboards().size(); ++i) {
                 std::string p = "artboard_" + std::to_string(i + 1) + ext;
-                if (canvas::exportArtboardImage(doc, i, p, actions.exportFormat)) count++;
+                if (canvas::exportArtboardImage(doc, i, p, actions.exportFormat, actions.exportQuality,
+                                                state.canvasBgSRGB, actions.exportScale)) count++;
             }
             state.showToast(count > 0 ? ("Exported " + std::to_string(count) + " artboards") : "No artboards to export");
         }
         if (actions.wantExportFullCanvas) {
-            if (canvas::exportFullCanvasImage(doc, state.exportPath, actions.exportFormat)) {
-                state.showToast("Exported full canvas");
-            } else {
-                state.showToast("Export full canvas failed (canvas empty)");
+            std::string outPath = showExportFileDialog("canvas", actions.exportFormat);
+            if (!outPath.empty()) {
+                if (canvas::exportFullCanvasImage(doc, outPath, actions.exportFormat,
+                                                  actions.exportQuality, state.canvasBgSRGB, actions.exportScale)) {
+                    state.showToast("Exported " + outPath);
+                } else {
+                    state.showToast("Export full canvas failed (canvas empty)");
+                }
+            }
+        }
+        if (actions.wantExportViewport) {
+            std::string outPath = showExportFileDialog("viewport", actions.exportFormat);
+            if (!outPath.empty()) {
+                const canvas::Vec2 vp = vpPhys();
+                if (canvas::exportViewportImage(doc, state.camera,
+                                                static_cast<int>(std::round(vp.x)),
+                                                static_cast<int>(std::round(vp.y)),
+                                                state.canvasBgSRGB, outPath,
+                                                actions.exportFormat, actions.exportQuality,
+                                                actions.exportScale)) {
+                    state.showToast("Exported " + outPath);
+                } else {
+                    state.showToast("Export viewport failed");
+                }
             }
         }
         if (actions.wantImportImage) {
@@ -856,7 +1421,7 @@ int main(int argc, char** argv) {
     }
 
     if (captureDir.empty()) {
-        canvas::atomicAutosaveICDraw(doc, state.camera, autosavePath);
+        saveDocTo(autosavePath);
         persistSession();
     }
 

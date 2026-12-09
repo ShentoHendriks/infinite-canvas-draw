@@ -211,7 +211,10 @@ add_custom_command(TARGET infinite_canvas POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/SF-Pro-Text-Regular.otf"
         "$<TARGET_FILE_DIR:infinite_canvas>/assets/fonts/SF-Pro-Text-Regular.otf"
-    COMMENT "Bundling SF-Pro-Text-Regular.otf next to infinite_canvas.exe"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/lucide.ttf"
+        "$<TARGET_FILE_DIR:infinite_canvas>/assets/fonts/lucide.ttf"
+    COMMENT "Bundling SF-Pro-Text-Regular.otf and lucide.ttf next to infinite_canvas.exe"
 )
 
 if(MSVC)

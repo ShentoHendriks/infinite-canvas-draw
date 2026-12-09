@@ -97,14 +97,20 @@ struct TextLayerData {
     std::string fontPath;
 };
 
-struct VectorStroke {
-    BrushSettings brush;
-    bool alphaLock = false;
-    std::vector<StrokeSample> samples;
+struct ImageLayerData {
+    bool isImageLayer = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    int32_t srcW = 0;
+    int32_t srcH = 0;
+    std::vector<uint8_t> srcRGBA;
 };
 
 struct Layer {
     uint64_t id = 1;
+    uint64_t frameId = 0; // 0 = canvas/root, >0 = belongs to Artboard::id
     std::string name = "Layer 1";
     bool visible = true;
     float opacity = 1.0f;
@@ -112,9 +118,7 @@ struct Layer {
     BlendMode blendMode = BlendMode::Normal;
     SparseTileGrid grid;
     TextLayerData textData;
-    std::vector<VectorStroke> vectorStrokes;
-    size_t replayedStrokeCount = 0;
-    bool hasRasterOnlyEdits = false;
+    ImageLayerData imageData;
 
     explicit Layer(uint64_t layerId, std::string layerName, size_t maxTiles = 2048)
         : id(layerId), name(std::move(layerName)), grid(maxTiles) {}
@@ -140,22 +144,20 @@ struct UndoTransaction {
     uint64_t layerId = 0;
     std::string label;
     std::vector<TileDelta> deltas;
-    std::vector<VectorStroke> addedStrokes;
-    bool hasRasterOnlyEditsBefore = false;
-    bool hasRasterOnlyEditsAfter = false;
 };
 
 class Document {
 public:
     explicit Document(size_t maxResidentTilesPerLayer = 2048, size_t maxUndoDepth = 100)
         : maxResidentTiles_(maxResidentTilesPerLayer), maxUndoDepth_(maxUndoDepth) {
-        addLayer("Background Ink");
+        addLayer("Layer 1");
     }
 
     // --- Layers ---
     Layer& addLayer(const std::string& name) {
         uint64_t id = nextLayerId_++;
-        layers_.push_back(std::make_unique<Layer>(id, name, maxResidentTiles_));
+        std::string finalName = name.empty() ? ("Layer " + std::to_string(layers_.size() + 1)) : name;
+        layers_.push_back(std::make_unique<Layer>(id, std::move(finalName), maxResidentTiles_));
         activeLayerIndex_ = layers_.size() - 1;
         markAllCompositeDirty();
         return *layers_.back();
@@ -167,6 +169,19 @@ public:
         if (activeLayerIndex_ >= layers_.size()) activeLayerIndex_ = layers_.size() - 1;
         markAllCompositeDirty();
         return true;
+    }
+
+    void deleteOrClearLayer(size_t index) {
+        if (index >= layers_.size()) return;
+        if (layers_.size() > 1) {
+            deleteLayer(index);
+            return;
+        }
+        layers_[0]->grid.clear();
+        layers_[0]->imageData = ImageLayerData{};
+        layers_[0]->textData = TextLayerData{};
+        layers_[0]->name = "Layer 1";
+        markAllCompositeDirty();
     }
 
     bool moveLayer(size_t fromIdx, size_t toIdx) {
@@ -219,10 +234,93 @@ public:
 
     void removeArtboard(size_t idx) {
         if (idx >= artboards_.size()) return;
+        uint64_t removedId = artboards_[idx].id;
+        for (auto& l : layers_) {
+            if (l->frameId == removedId) l->frameId = 0;
+        }
         artboards_.erase(artboards_.begin() + static_cast<ptrdiff_t>(idx));
         if (artboards_.empty()) activeArtboardIndex_ = -1;
         else if (activeArtboardIndex_ >= static_cast<int>(artboards_.size())) {
             activeArtboardIndex_ = static_cast<int>(artboards_.size()) - 1;
+        }
+    }
+
+    void deleteFrameAndContents(size_t idx) {
+        if (idx >= artboards_.size()) return;
+        const uint64_t frameId = artboards_[idx].id;
+        std::erase_if(layers_, [frameId](const std::unique_ptr<Layer>& l) {
+            return l && l->frameId == frameId;
+        });
+        if (layers_.empty()) {
+            addLayer("Layer 1");
+        }
+        if (activeLayerIndex_ >= layers_.size()) {
+            activeLayerIndex_ = layers_.size() - 1;
+        }
+        artboards_.erase(artboards_.begin() + static_cast<ptrdiff_t>(idx));
+        if (artboards_.empty()) activeArtboardIndex_ = -1;
+        else if (activeArtboardIndex_ >= static_cast<int>(artboards_.size())) {
+            activeArtboardIndex_ = static_cast<int>(artboards_.size()) - 1;
+        }
+        markAllCompositeDirty();
+    }
+
+    void translateFrameContents(uint64_t frameId, int32_t dx, int32_t dy) {
+        if (frameId == 0 || (dx == 0 && dy == 0)) return;
+        for (auto& l : layers_) {
+            if (!l || l->frameId != frameId) continue;
+            if (l->imageData.isImageLayer) {
+                l->imageData.x += static_cast<float>(dx);
+                l->imageData.y += static_cast<float>(dy);
+            }
+            if (l->textData.isTextLayer) {
+                l->textData.x += static_cast<float>(dx);
+                l->textData.y += static_cast<float>(dy);
+            }
+            if (l->grid.tileCount() > 0) {
+                SparseTileGrid shifted(maxResidentTiles_);
+                l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
+                    const int32_t tx0 = tk.tx * kTileSize;
+                    const int32_t ty0 = tk.ty * kTileSize;
+                    for (int32_t py = 0; py < kTileSize; ++py) {
+                        for (int32_t px = 0; px < kTileSize; ++px) {
+                            const RGBA16F& c = pixels[static_cast<size_t>(py) * kTileSize + static_cast<size_t>(px)];
+                            if (c.a != 0) {
+                                shifted.setPixel(tx0 + px + dx, ty0 + py + dy, c);
+                            }
+                        }
+                    }
+                });
+                l->grid = std::move(shifted);
+            }
+        }
+        markAllCompositeDirty();
+    }
+
+    void adoptOverlappingLayersToFrame(const Artboard& ab) {
+        const int32_t fx0 = ab.x, fy0 = ab.y;
+        const int32_t fx1 = ab.x + ab.width, fy1 = ab.y + ab.height;
+        for (auto& l : layers_) {
+            if (l->frameId != 0 || l->grid.tileCount() == 0) continue;
+            bool overlaps = false;
+            l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
+                if (overlaps) return;
+                int32_t tx0 = tk.tx * kTileSize;
+                int32_t ty0 = tk.ty * kTileSize;
+                if (tx0 + kTileSize <= fx0 || tx0 >= fx1 || ty0 + kTileSize <= fy0 || ty0 >= fy1) return;
+                for (int32_t ly = 0; ly < kTileSize && !overlaps; ++ly) {
+                    int32_t gy = ty0 + ly;
+                    if (gy < fy0 || gy >= fy1) continue;
+                    for (int32_t lx = 0; lx < kTileSize; ++lx) {
+                        int32_t gx = tx0 + lx;
+                        if (gx >= fx0 && gx < fx1 && pixels[static_cast<size_t>(ly) * kTileSize + lx].a != 0) {
+                            overlaps = true;
+                            break;
+                        }
+                    }
+                }
+            });
+            if (overlaps) l->frameId = ab.id;
         }
     }
 
@@ -248,27 +346,6 @@ public:
         pendingLayerId_ = activeLayer().id;
         pendingLabel_ = label;
         pendingBeforeTiles_.clear();
-        pendingAddedStrokes_.clear();
-        pendingRasterOnlyBefore_ = activeLayer().hasRasterOnlyEdits;
-    }
-
-    void recordVectorStroke(VectorStroke stroke) {
-        if (stroke.samples.empty()) return;
-        Layer* layer = inTransaction_ ? findLayerById(pendingLayerId_) : &activeLayer();
-        if (!layer) return;
-        const bool wasFullyReplayed = (layer->replayedStrokeCount == layer->vectorStrokes.size());
-        layer->vectorStrokes.push_back(stroke);
-        if (wasFullyReplayed) {
-            layer->replayedStrokeCount = layer->vectorStrokes.size();
-        }
-        if (inTransaction_) {
-            pendingAddedStrokes_.push_back(std::move(stroke));
-        }
-    }
-
-    void markActiveLayerRasterOnly() {
-        Layer* layer = inTransaction_ ? findLayerById(pendingLayerId_) : &activeLayer();
-        if (layer) layer->hasRasterOnlyEdits = true;
     }
 
     void snapshotTileBeforeEdit(const TileKey& key) {
@@ -286,17 +363,12 @@ public:
         Layer* layer = findLayerById(pendingLayerId_);
         if (!layer || pendingBeforeTiles_.empty()) {
             pendingBeforeTiles_.clear();
-            pendingAddedStrokes_.clear();
             return;
         }
 
         UndoTransaction tx;
         tx.layerId = pendingLayerId_;
         tx.label = pendingLabel_;
-        tx.addedStrokes = std::move(pendingAddedStrokes_);
-        tx.hasRasterOnlyEditsBefore = pendingRasterOnlyBefore_;
-        tx.hasRasterOnlyEditsAfter = layer->hasRasterOnlyEdits;
-        pendingAddedStrokes_.clear();
         for (auto& [tk, beforeTile] : pendingBeforeTiles_) {
             TileDelta d;
             d.key = tk;
@@ -317,13 +389,6 @@ public:
         }
     }
 
-    bool hasPendingReplay() const noexcept {
-        for (const auto& l : layers_) {
-            if (l->replayedStrokeCount < l->vectorStrokes.size()) return true;
-        }
-        return false;
-    }
-
     bool canUndo() const noexcept { return !undoStack_.empty(); }
     bool canRedo() const noexcept { return !redoStack_.empty(); }
     size_t undoDepth() const noexcept { return undoStack_.size(); }
@@ -331,6 +396,7 @@ public:
     bool isUnsaved() const noexcept { return revision_ != savedRevision_ || inTransaction_; }
     void markSaved() noexcept { savedRevision_ = revision_; }
     void markUnsaved() noexcept { savedRevision_ = UINT64_MAX; }
+    void markModified() noexcept { revision_++; }
 
     bool undo() {
         if (inTransaction_) commitTransaction();
@@ -348,11 +414,6 @@ public:
                 }
                 dirtyCompositeTiles_.insert(d.key);
             }
-            for (size_t i = 0; i < tx.addedStrokes.size() && !layer->vectorStrokes.empty(); ++i) {
-                layer->vectorStrokes.pop_back();
-            }
-            layer->replayedStrokeCount = std::min(layer->replayedStrokeCount, layer->vectorStrokes.size());
-            layer->hasRasterOnlyEdits = tx.hasRasterOnlyEditsBefore;
         }
         redoStack_.push_back(std::move(tx));
         revision_++;
@@ -375,14 +436,6 @@ public:
                 }
                 dirtyCompositeTiles_.insert(d.key);
             }
-            const bool wasFullyReplayed = (layer->replayedStrokeCount == layer->vectorStrokes.size());
-            for (const auto& s : tx.addedStrokes) {
-                layer->vectorStrokes.push_back(s);
-            }
-            if (wasFullyReplayed) {
-                layer->replayedStrokeCount = layer->vectorStrokes.size();
-            }
-            layer->hasRasterOnlyEdits = tx.hasRasterOnlyEditsAfter;
         }
         undoStack_.push_back(std::move(tx));
         revision_++;
@@ -554,7 +607,7 @@ public:
         clearHistory();
         nextLayerId_ = 1;
         nextArtboardId_ = 1;
-        addLayer("Background Ink");
+        addLayer("Layer 1");
     }
 
 private:
@@ -572,8 +625,6 @@ private:
     uint64_t pendingLayerId_ = 0;
     std::string pendingLabel_;
     std::unordered_map<TileKey, std::unique_ptr<Tile>, TileKeyHash> pendingBeforeTiles_;
-    std::vector<VectorStroke> pendingAddedStrokes_;
-    bool pendingRasterOnlyBefore_ = false;
     std::deque<UndoTransaction> undoStack_;
     std::deque<UndoTransaction> redoStack_;
 

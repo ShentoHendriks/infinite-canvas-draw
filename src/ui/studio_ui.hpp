@@ -6,6 +6,8 @@
 #include "core/tools_engine.hpp"
 #include "io/project_io.hpp"
 #include "ui/studio_theme.hpp"
+#include <array>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -23,7 +25,9 @@ enum class ToolKind : int {
     SelectLasso = 8,
     Transform = 9,
     Text = 10,
-    Pan = 11
+    Pan = 11,
+    Frame = 12,
+    Select = 13
 };
 
 enum class ColorWheelMode : int {
@@ -50,6 +54,13 @@ struct StudioActions {
     bool wantExportArtboard = false;
     bool wantExportAllArtboards = false;
     bool wantExportFullCanvas = false;
+    bool wantExportViewport = false;
+    int exportQuality = 92;
+    int exportScale = 1;
+    bool wantCreateFrame = false;
+    int newFrameW = 1440;
+    int newFrameH = 1024;
+    std::string newFrameName = "Frame";
     bool wantImportImage = false;
     bool wantUndo = false;
     bool wantRedo = false;
@@ -74,7 +85,48 @@ struct StudioState {
     bool zenMode = false;
     bool shapeFilled = false;
     bool showRightDock = true;
+    bool showLeftToolBar = true;
+    bool showLeftSubSidebar = true;
+    float leftSubSidebarWidth = 228.0f;
+    int subToolCategory = 0; // 0 = Pencil, 1 = Brush, 2 = Pen
+    int lastPencilPresetIdx = 0;
+    int lastPenPresetIdx = 3;
+    int lastBrushPresetIdx = 4;
+    int lastEraserPresetIdx = 7;
+    BrushSettings customPresetBrushes[9]{};
+    bool customPresetsInitialized = false;
+    float layersPanelWidth = 250.0f;
+    int renamingLayerIdx = -1;
+    char renameLayerBuf[128] = {};
+    bool focusLayerRename = false;
+    int customFrameW = 1440;
+    int customFrameH = 1024;
+    int renamingFrameIdx = -1;
+    char renameFrameBuf[128] = {};
+    bool focusFrameRename = false;
+    bool showExportModal = false;
+    int exportSource = 0; // 0 = Full Canvas, 1 = Current Viewport, 2 = Active Frame
+    int exportFormatIdx = 0; // 0 = PNG, 1 = JPG, 2 = PDF
+    int exportQuality = 92;
+    int exportScale = 1;
     int rightDockTab = 0; // 0=Brush, 1=Color, 2=Layers, 3=Boards
+
+    float secondaryColorSRGB[3] = {1.0f, 1.0f, 1.0f};
+    std::vector<std::array<float, 3>> colorHistory;
+    float colorHue = 225.0f;
+    float colorSat = 0.20f;
+    float colorVal = 0.10f;
+
+    void recordColorHistory(const float srgb[3]) {
+        auto approxEq = [](const std::array<float, 3>& a, const float b[3]) {
+            return std::abs(a[0] - b[0]) < 0.015f &&
+                   std::abs(a[1] - b[1]) < 0.015f &&
+                   std::abs(a[2] - b[2]) < 0.015f;
+        };
+        std::erase_if(colorHistory, [&](const std::array<float, 3>& c) { return approxEq(c, srgb); });
+        colorHistory.insert(colorHistory.begin(), {srgb[0], srgb[1], srgb[2]});
+        if (colorHistory.size() > 16) colorHistory.resize(16);
+    }
     int activePresetIdx = 0; // Default: HB Sketch
     bool showMinimap = false; // Hidden by default for clean Procreate/CSP canvas space; toggleable
 
@@ -101,11 +153,20 @@ struct StudioState {
     Vec2 dragEndCanvas{0.0f, 0.0f};
     std::vector<Vec2> pendingLasso;
 
+    // Zero-lag GPU texture preview while moving/resizing an Image Layer
+    bool isLiveImagePreview = false;
+    void* liveImagePreviewTex = nullptr;
+    float liveImgX = 0.0f;
+    float liveImgY = 0.0f;
+    float liveImgW = 0.0f;
+    float liveImgH = 0.0f;
+
     // Project / Export paths
     char projectPath[256] = "Untitled.icdraw";
     bool hasNamedProject = false;
     std::vector<std::string> recentFiles;
     char exportPath[256] = "artwork.png";
+    int exportScaleIdx = 0; // 0=1x, 1=2x, 2=3x, 3=4x
 
     void addRecentFile(const std::string& path) {
         if (path.empty()) return;

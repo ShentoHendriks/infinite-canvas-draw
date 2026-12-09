@@ -57,6 +57,9 @@ public:
     void releaseLayerTiles(uint64_t layerId);
     void clearAllTileTextures();
 
+    SDL_GPUTexture* uploadPreviewRGBA8(const uint8_t* rgba, int32_t w, int32_t h);
+    void releasePreviewTexture();
+
 private:
     struct GPUTileEntry {
         SDL_GPUTexture* texture = nullptr;
@@ -83,6 +86,9 @@ private:
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
     SDL_GPUSampler* tileSampler_ = nullptr;
     SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
+    SDL_GPUTexture* previewTex_ = nullptr;
+    int32_t previewTexW_ = 0;
+    int32_t previewTexH_ = 0;
 
     std::unordered_map<GPUTileKey, GPUTileEntry, GPUTileKeyHash> tileTextures_;
 };

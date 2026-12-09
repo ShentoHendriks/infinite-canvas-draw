@@ -36,9 +36,9 @@ inline void applyStudioTheme(StudioThemeKind kind) {
     ImVec4 border     = obsidian ? ImVec4(0.200f, 0.224f, 0.282f, 0.72f) : ImVec4(0.212f, 0.204f, 0.247f, 0.78f);
     ImVec4 ink        = ImVec4(0.949f, 0.945f, 0.961f, 1.00f); // #F2F1F5
     ImVec4 inkMuted   = ImVec4(0.557f, 0.549f, 0.600f, 1.00f); // #8E8C99
-    ImVec4 accent     = obsidian ? ImVec4(0.180f, 0.420f, 0.850f, 1.00f) : ImVec4(0.706f, 0.325f, 0.035f, 1.00f); // WCAG-AA #B45309
-    ImVec4 accentDim  = obsidian ? ImVec4(0.140f, 0.330f, 0.680f, 0.90f) : ImVec4(0.560f, 0.260f, 0.025f, 0.92f);
-    ImVec4 accentHi   = obsidian ? ImVec4(0.280f, 0.540f, 0.960f, 1.00f) : ImVec4(0.961f, 0.620f, 0.043f, 1.00f); // #F59E0B
+    ImVec4 accent     = ImVec4(0.145f, 0.388f, 0.922f, 1.00f); // Neon dark blue #2563EB
+    ImVec4 accentDim  = ImVec4(0.114f, 0.306f, 0.780f, 0.92f); // #1D4ED8
+    ImVec4 accentHi   = ImVec4(0.231f, 0.510f, 0.965f, 1.00f); // Bright neon blue #3B82F6
 
     c[ImGuiCol_Text]                 = ink;
     c[ImGuiCol_TextDisabled]         = inkMuted;
