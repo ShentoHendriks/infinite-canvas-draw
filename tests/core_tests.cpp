@@ -256,6 +256,23 @@ int main() {
             CHECK(!loadProjectICDraw(td, tc, badTypePath), "Malformed JSON field types rejected safely without throw");
         }
 
+        // Live stroke feedback regression: second dab in same tile during open transaction updates compositeGrid immediately
+        {
+            Document liveDoc;
+            BrushEngine liveBe;
+            BrushSettings liveBs;
+            liveBs.size = 16.0f; liveBs.opacity = 1.0f; liveBs.flow = 1.0f; liveBs.colorR = 0.9f; liveBs.colorG = 0.5f; liveBs.colorB = 0.1f;
+            liveDoc.beginTransaction("LiveDrag");
+            liveBe.stampDab(liveDoc.activeLayer().grid, liveBs, 20.0f, 20.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{},
+                            [&](const TileKey& tk) { liveDoc.snapshotTileBeforeEdit(tk); });
+            (void)liveDoc.compositeGrid(); // Flush frame 1
+            liveBe.stampDab(liveDoc.activeLayer().grid, liveBs, 80.0f, 80.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{},
+                            [&](const TileKey& tk) { liveDoc.snapshotTileBeforeEdit(tk); });
+            const SparseTileGrid& frame2 = liveDoc.compositeGrid(); // Must reflect dab 2 BEFORE commitTransaction()
+            CHECK(frame2.getPixel(80, 80).a != 0, "Second drag dab in same tile renders immediately before mouse release");
+            liveDoc.commitTransaction();
+        }
+
         fs::remove_all(tmpDir);
     }
 

@@ -21,3 +21,5 @@ ts	id	event	commit	hash	note	result
 2026-12-08T23:36:44Z	compositor-undo-io	run	7520a82	7a351c637ce6067a	exit 0, 0.1 s	holds
 2026-12-08T23:36:45Z	tile-bijection-lru	sync	7520a82	73c376e59b634885	Added cold-tile helpers cloneTileAny/getTilePixelsAny in sparse_tile_grid.hpp	holds
 2026-12-08T23:36:45Z	compositor-undo-io	sync	7520a82	7a351c637ce6067a	Fixed Round 2 F1-F6 (cold composite/undo, FT cache, JSON type catch, bilinear transform)	holds
+2026-12-09T00:37:07Z	compositor-undo-io	run	08cba50	359d632cc05d9b52	exit 0, 0.1 s	holds
+2026-12-09T00:37:07Z	compositor-undo-io	sync	08cba50	359d632cc05d9b52	Fixed live drag dirty-tile invalidation in Document::snapshotTileBeforeEdit	holds

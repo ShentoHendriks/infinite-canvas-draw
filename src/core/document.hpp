@@ -239,12 +239,12 @@ public:
     }
 
     void snapshotTileBeforeEdit(const TileKey& key) {
+        dirtyCompositeTiles_.insert(key);
         if (!inTransaction_) return;
         if (pendingBeforeTiles_.find(key) != pendingBeforeTiles_.end()) return;
         Layer* layer = findLayerById(pendingLayerId_);
         if (!layer) return;
         pendingBeforeTiles_.emplace(key, layer->grid.cloneTileAny(key));
-        dirtyCompositeTiles_.insert(key);
     }
 
     void commitTransaction() {
