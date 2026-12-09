@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_sdlgpu3.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -194,11 +195,44 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     pipeInfo.target_info.color_target_descriptions = &colorTarget;
     pipeInfo.target_info.num_color_targets = 1;
 
-    tilePipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pipeInfo);
+    auto setBlend = [&](SDL_GPUBlendFactor srcColor, SDL_GPUBlendFactor dstColor,
+                        SDL_GPUBlendFactor srcAlpha, SDL_GPUBlendFactor dstAlpha) {
+        colorTarget.blend_state.enable_blend = true;
+        colorTarget.blend_state.src_color_blendfactor = srcColor;
+        colorTarget.blend_state.dst_color_blendfactor = dstColor;
+        colorTarget.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+        colorTarget.blend_state.src_alpha_blendfactor = srcAlpha;
+        colorTarget.blend_state.dst_alpha_blendfactor = dstAlpha;
+        colorTarget.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+    };
+
+    bool pipelinesOk = true;
+    for (int mode = 0; mode < 5; ++mode) {
+        switch (mode) {
+            case 1: // Multiply
+                setBlend(SDL_GPU_BLENDFACTOR_DST_COLOR, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                         SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA);
+                break;
+            case 2: // Screen
+                setBlend(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_COLOR,
+                         SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA);
+                break;
+            case 4: // Add
+                setBlend(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE,
+                         SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE);
+                break;
+            default: // Normal (3 = Overlay uses Normal fallback; main uses CPU for Overlay)
+                setBlend(SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                         SDL_GPU_BLENDFACTOR_ONE, SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA);
+                break;
+        }
+        tilePipelines_[mode] = SDL_CreateGPUGraphicsPipeline(device_, &pipeInfo);
+        if (!tilePipelines_[mode]) pipelinesOk = false;
+    }
     SDL_ReleaseGPUShader(device_, vs);
     SDL_ReleaseGPUShader(device_, fs);
 
-    if (!tilePipeline_) {
+    if (!pipelinesOk) {
         std::fprintf(stderr, "SDL_CreateGPUGraphicsPipeline failed: %s\n", SDL_GetError());
         return false;
     }
@@ -230,7 +264,9 @@ void GPURenderer::shutdown() {
     }
     clearAllTileTextures();
     releasePreviewTexture();
-    if (tilePipeline_) { SDL_ReleaseGPUGraphicsPipeline(device_, tilePipeline_); tilePipeline_ = nullptr; }
+    for (auto*& pipeline : tilePipelines_) {
+        if (pipeline) { SDL_ReleaseGPUGraphicsPipeline(device_, pipeline); pipeline = nullptr; }
+    }
     if (quadVertexBuffer_) { SDL_ReleaseGPUBuffer(device_, quadVertexBuffer_); quadVertexBuffer_ = nullptr; }
     if (tileSampler_) { SDL_ReleaseGPUSampler(device_, tileSampler_); tileSampler_ = nullptr; }
     if (tileUploadTransfer_) { SDL_ReleaseGPUTransferBuffer(device_, tileUploadTransfer_); tileUploadTransfer_ = nullptr; }
@@ -483,7 +519,6 @@ bool GPURenderer::renderFrame(SDL_Window* window,
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmdBuf, &colorTarget, 1, nullptr);
 
     // Render sparse RGBA16F tiles for all visible layers
-    SDL_BindGPUGraphicsPipeline(pass, tilePipeline_);
     SDL_GPUBufferBinding vbBind{};
     vbBind.buffer = quadVertexBuffer_;
     vbBind.offset = 0;
@@ -496,6 +531,11 @@ bool GPURenderer::renderFrame(SDL_Window* window,
 
     for (const auto& lv : layers) {
         if (!lv.visible || !lv.grid || lv.opacity <= 0.001f) continue;
+
+        int blendMode = std::clamp(lv.blendMode, 0, 4);
+        if (blendMode == 3) blendMode = 0; // Overlay is handled by CPU compositing in main
+        SDL_BindGPUGraphicsPipeline(pass, tilePipelines_[blendMode]);
+        SDL_BindGPUVertexBuffers(pass, 0, &vbBind, 1);
 
         TileFragUniforms fu{};
         fu.opacity = lv.opacity;

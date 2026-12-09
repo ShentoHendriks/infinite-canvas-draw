@@ -513,6 +513,9 @@ int main(int argc, char** argv) {
     std::vector<canvas::RGBA16F> liftedSelectionPixels;
     uint64_t liftedSelectionLayerId = 0;
     bool hasLiftedSelection = false;
+    canvas::SparseTileGrid selectionGpuGrid{4096};
+    uint64_t selectionGpuLayerId = 0;
+    bool selectionGpuPreview = false;
     std::vector<canvas::TileKey> selectionPreviewTiles;
     std::unordered_map<canvas::TileKey, std::unique_ptr<canvas::Tile>, canvas::TileKeyHash>
         selectionPreviewBaseTiles;
@@ -737,7 +740,13 @@ int main(int argc, char** argv) {
         hasLiftedSelection = true;
         selectionPreviewTiles.clear();
         selectionPreviewBaseTiles.clear();
-        rebuildSelectionPreview(0.0f, 0.0f, 1.0f);
+        selectionPreviewDirty = false;
+        selectionGpuGrid.clear();
+        selectionGpuGrid.fillRegion(state.selection.x, state.selection.y,
+                                    state.selection.w, state.selection.h,
+                                    liftedSelectionPixels);
+        selectionGpuLayerId = layer.id ^ 0x8000000000000000ULL;
+        selectionGpuPreview = true;
         return true;
     };
 
@@ -756,6 +765,9 @@ int main(int argc, char** argv) {
         liftedSelectionLayerId = 0;
         liftedSelectionPixels.clear();
         selectionPreviewDirty = false;
+        selectionGpuPreview = false;
+        selectionGpuLayerId = 0;
+        selectionGpuGrid.clear();
         endSelectionPreview();
     };
 
@@ -799,9 +811,6 @@ int main(int argc, char** argv) {
 
     auto cancelFrameMove = [&]() {
         if (xformFrameId != 0) {
-            if (pendingFrameDx != 0 || pendingFrameDy != 0) {
-                doc.translateFrameContents(xformFrameId, -pendingFrameDx, -pendingFrameDy);
-            }
             for (auto& ab : doc.artboards()) {
                 if (ab.id == xformFrameId) { ab = xformFrameBefore; break; }
             }
@@ -1361,23 +1370,17 @@ int main(int argc, char** argv) {
                     const int32_t newY = static_cast<int32_t>(std::round(ny));
                     const int32_t dx = newX - ab.x;
                     const int32_t dy = newY - ab.y;
-                    const int32_t oldX = ab.x;
-                    const int32_t oldY = ab.y;
                     ab.x = newX;
                     ab.y = newY;
                     ab.width = std::clamp(static_cast<int32_t>(std::round(nw)), 16, 16384);
                     ab.height = std::clamp(static_cast<int32_t>(std::round(nh)), 16, 16384);
                     if (dx != 0 || dy != 0) {
-                        // Move the frame contents with the frame in real time so they render in
-                        // their normal layer order instead of as a front overlay.
-                        markCanvasRectDirty(static_cast<float>(oldX), static_cast<float>(oldY),
-                                            static_cast<float>(ab.width), static_cast<float>(ab.height));
-                        doc.translateFrameContents(ab.id, dx, dy, false);
-                        markCanvasRectDirty(static_cast<float>(ab.x), static_cast<float>(ab.y),
-                                            static_cast<float>(ab.width), static_cast<float>(ab.height));
+                        // The renderer offsets the frame's layers live; commit the real translation
+                        // once on release so layer data and undo stay exact.
                         pendingFrameDx += dx;
                         pendingFrameDy += dy;
                     }
+                    doc.markModified();
                     doc.markModified();
                 }
             } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
@@ -1391,7 +1394,6 @@ int main(int argc, char** argv) {
         } else if (isMovingSelection) {
             state.transformDX = selectionMoveStartDX + (state.cursorCanvasPos.x - selectionMoveStart.x);
             state.transformDY = selectionMoveStartDY + (state.cursorCanvasPos.y - selectionMoveStart.y);
-            selectionPreviewDirty = true;
         } else if (isScalingSelection) {
             const bool hasX = (selectionScaleHandle != 1 && selectionScaleHandle != 5);
             const bool hasY = (selectionScaleHandle != 3 && selectionScaleHandle != 7);
@@ -1416,7 +1418,6 @@ int main(int argc, char** argv) {
             state.transformScale = newScale;
             state.transformDX = newCx - baseCx;
             state.transformDY = newCy - baseCy;
-            selectionPreviewDirty = true;
         } else if (state.isDraggingPreview) {
             state.dragEndCanvas = state.cursorCanvasPos;
             if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -1498,6 +1499,9 @@ int main(int argc, char** argv) {
                 selectionPreviewTiles.clear();
                 selectionPreviewBaseTiles.clear();
                 selectionPreviewDirty = false;
+                selectionGpuPreview = false;
+                selectionGpuLayerId = 0;
+                selectionGpuGrid.clear();
                 hasLiftedSelection = false;
                 liftedSelectionLayerId = 0;
                 liftedSelectionPixels.clear();
@@ -1507,6 +1511,9 @@ int main(int argc, char** argv) {
             }
             if (selectDragMode != SelectDragMode::None) {
                 if (selectTargetIsFrame && xformFrameId != 0) {
+                    if (pendingFrameDx != 0 || pendingFrameDy != 0) {
+                        doc.translateFrameContents(xformFrameId, pendingFrameDx, pendingFrameDy);
+                    }
                     for (const auto& ab : doc.artboards()) {
                         if (ab.id == xformFrameId) {
                             doc.recordFrameTransform(xformFrameId, xformFrameBefore, ab,
@@ -1895,13 +1902,6 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Apply at most one heavy preview update per frame (mouse events can arrive faster than rendering).
-        if (selectionPreviewDirty && hasLiftedSelection) {
-            rebuildSelectionPreview(state.transformDX, state.transformDY,
-                                    isScalingSelection ? state.transformScale : 1.0f);
-            selectionPreviewDirty = false;
-        }
-
         ImGui_ImplSDLGPU3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (state.hasCursorPos && isPenRecentlyActive(now)) {
@@ -2189,44 +2189,72 @@ int main(int argc, char** argv) {
         }
 
         const float bgRGBA[4] = {state.canvasBgSRGB[0], state.canvasBgSRGB[1], state.canvasBgSRGB[2], 1.0f};
-        const canvas::SparseTileGrid* composited = nullptr;
-        if (!imageGpuPreview) {
-            composited = &doc.compositeGrid();
+        bool hasOverlay = false;
+        for (const auto& l : doc.layers()) {
+            if (l && l->visible && l->opacity > 0.001f && l->blendMode == canvas::BlendMode::Overlay) {
+                hasOverlay = true;
+                break;
+            }
         }
+        // GPU compositing is used for normal documents; Overlay needs the CPU compositor.
+        // Image drags always use the GPU path so the drag itself never stalls on CPU blending.
+        const bool useGpuLayers = imageGpuPreview || selectionGpuPreview || xformFrameId != 0 || !hasOverlay;
+
         std::vector<canvas::GPULayerView> layers;
-        bool usedGpuImagePreview = false;
-        if (imageGpuPreview && xformImageLayerId != 0) {
-            // Render every layer individually in stacking order and apply the drag transform to
-            // the image layer on the GPU. This avoids any CPU rasterization/compositing per frame.
+        const canvas::SparseTileGrid* composited = nullptr;
+        if (useGpuLayers) {
             for (const auto& l : doc.layers()) {
-                if (!l || !l->visible || l->opacity <= 0.001f || l->grid.tileCount() == 0) continue;
+                if (!l || !l->visible || l->opacity <= 0.001f) continue;
+                const bool selectionHost = selectionGpuPreview && l->id == liftedSelectionLayerId;
+                if (l->grid.tileCount() == 0 && !selectionHost) continue;
                 canvas::GPULayerView view;
                 view.layerId = l->id;
                 view.grid = &l->grid;
                 view.opacity = l->opacity;
                 view.visible = true;
-                if (l->id == xformImageLayerId) {
+                view.blendMode = static_cast<int>(l->blendMode);
+                if (imageGpuPreview && xformImageLayerId == l->id) {
                     view.pivotX = imageGpuBaseX;
                     view.pivotY = imageGpuBaseY;
                     view.scaleX = std::max(0.01f, l->imageData.width / imageGpuBaseW);
                     view.scaleY = std::max(0.01f, l->imageData.height / imageGpuBaseH);
                     view.offsetX = l->imageData.x - imageGpuBaseX;
                     view.offsetY = l->imageData.y - imageGpuBaseY;
-                    usedGpuImagePreview = true;
+                }
+                if (xformFrameId != 0 && l->frameId == xformFrameId) {
+                    view.offsetX += static_cast<float>(pendingFrameDx);
+                    view.offsetY += static_cast<float>(pendingFrameDy);
                 }
                 layers.push_back(view);
+                if (selectionHost) {
+                    canvas::GPULayerView preview;
+                    preview.layerId = selectionGpuLayerId;
+                    preview.grid = &selectionGpuGrid;
+                    preview.opacity = l->opacity;
+                    preview.visible = true;
+                    preview.blendMode = static_cast<int>(l->blendMode);
+                    preview.pivotX = static_cast<float>(state.selection.x) +
+                                     static_cast<float>(state.selection.w) * 0.5f;
+                    preview.pivotY = static_cast<float>(state.selection.y) +
+                                     static_cast<float>(state.selection.h) * 0.5f;
+                    preview.scaleX = std::max(0.01f, state.transformScale);
+                    preview.scaleY = preview.scaleX;
+                    preview.offsetX = state.transformDX;
+                    preview.offsetY = state.transformDY;
+                    layers.push_back(preview);
+                }
             }
         }
-        if (!usedGpuImagePreview) {
-            if (!composited) composited = &doc.compositeGrid();
+        if (!useGpuLayers) {
+            composited = &doc.compositeGrid();
             layers.push_back({999999ULL, composited, 1.0f, true});
         }
 
-        // Keep per-layer GPU tiles warm while compositing, so the first frame of an image drag
-        // never has to upload every tile at once.
+        // Keep per-layer GPU tiles warm while the CPU fallback is active, so the first GPU
+        // frame never has to upload every tile at once.
         std::vector<canvas::GPULayerView> uploadLayers;
         const std::vector<canvas::GPULayerView>* uploadPtr = nullptr;
-        if (!usedGpuImagePreview) {
+        if (!useGpuLayers) {
             for (const auto& l : doc.layers()) {
                 if (!l || !l->visible || l->opacity <= 0.001f || l->grid.tileCount() == 0) continue;
                 canvas::GPULayerView view;

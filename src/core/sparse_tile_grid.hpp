@@ -149,6 +149,40 @@ public:
         lruIter_.clear();
     }
 
+    // Bulk copy a w*h RGBA16F rectangle into the grid (row memcpy per tile).
+    void fillRegion(int32_t x, int32_t y, int32_t w, int32_t h,
+                    const std::vector<RGBA16F>& pixels) {
+        if (w <= 0 || h <= 0 ||
+            pixels.size() < static_cast<size_t>(w) * static_cast<size_t>(h)) return;
+        auto floorDiv = [](int32_t v, int32_t d) -> int32_t {
+            int32_t q = v / d;
+            if (v % d != 0 && ((v < 0) != (d < 0))) --q;
+            return q;
+        };
+        const int32_t tx0 = floorDiv(x, kTileSize);
+        const int32_t ty0 = floorDiv(y, kTileSize);
+        const int32_t tx1 = floorDiv(x + w - 1, kTileSize);
+        const int32_t ty1 = floorDiv(y + h - 1, kTileSize);
+        for (int32_t ty = ty0; ty <= ty1; ++ty) {
+            for (int32_t tx = tx0; tx <= tx1; ++tx) {
+                Tile& tile = getOrCreateTile({tx, ty});
+                const int32_t tileX0 = tx * kTileSize;
+                const int32_t tileY0 = ty * kTileSize;
+                const int32_t xStart = std::max(x, tileX0);
+                const int32_t xEnd = std::min(x + w, tileX0 + kTileSize);
+                const int32_t yStart = std::max(y, tileY0);
+                const int32_t yEnd = std::min(y + h, tileY0 + kTileSize);
+                for (int32_t py = yStart; py < yEnd; ++py) {
+                    const RGBA16F* src = pixels.data() +
+                        (static_cast<size_t>(py - y) * static_cast<size_t>(w) + static_cast<size_t>(xStart - x));
+                    RGBA16F* dst = &tile.pixels[static_cast<size_t>(py - tileY0) * kTileSize +
+                                                 static_cast<size_t>(xStart - tileX0)];
+                    std::memcpy(dst, src, static_cast<size_t>(xEnd - xStart) * sizeof(RGBA16F));
+                }
+            }
+        }
+    }
+
     // Fast whole-grid translation using row segment copies into a destination grid.
     void translateInto(SparseTileGrid& dst, int32_t dx, int32_t dy) const {
         if (dx == 0 && dy == 0) return;

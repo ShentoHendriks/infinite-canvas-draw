@@ -91,7 +91,7 @@ private:
     std::string driverName_;
     std::string shaderDir_;
 
-    SDL_GPUGraphicsPipeline* tilePipeline_ = nullptr;
+    SDL_GPUGraphicsPipeline* tilePipelines_[5] = {};
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
     SDL_GPUSampler* tileSampler_ = nullptr;
     SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
