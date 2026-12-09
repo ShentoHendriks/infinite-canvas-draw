@@ -495,6 +495,8 @@ int main(int argc, char** argv) {
         ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         state.isZoomShortcutHeld = (ctrlHeld && spaceHeld);
         state.isScrubZooming = isZooming;
+        state.isPanShortcutHeld = (spaceHeld && !ctrlHeld);
+        state.isPanningActive = isPanning;
 
         Uint64 now = SDL_GetTicksNS();
         double dt = static_cast<double>(now - lastTick) / 1e9;

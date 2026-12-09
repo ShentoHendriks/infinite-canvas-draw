@@ -278,6 +278,166 @@ bool verticalProcreateSlider(const char* id, float* val, float vMin, float vMax,
     return changed;
 }
 
+void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    const float cx = std::floor(mp.x) + 0.5f;
+    const float cy = std::floor(mp.y) + 0.5f;
+    const ImU32 darkCol = IM_COL32(28, 29, 34, 240);
+    const ImU32 haloCol = IM_COL32(255, 255, 255, 215);
+    const ImU32 fillCol = IM_COL32(250, 250, 252, 245);
+
+    auto drawDualLine = [&](ImVec2 a, ImVec2 b, float thick = 1.25f) {
+        fg->AddLine(a, b, haloCol, thick + 1.4f);
+        fg->AddLine(a, b, darkCol, thick);
+    };
+
+    // 1. Ctrl + Space: Crisp Magnifying Glass Zoom Cursor
+    if (state.isZoomShortcutHeld || state.isScrubZooming) {
+        const float r = 6.5f;
+        fg->AddCircleFilled(ImVec2(cx, cy), r, IM_COL32(255, 255, 255, 165), 24);
+        fg->AddCircle(ImVec2(cx, cy), r + 0.9f, haloCol, 24, 1.1f);
+        fg->AddCircle(ImVec2(cx, cy), r, darkCol, 24, 1.5f);
+        drawDualLine(ImVec2(cx + 4.7f, cy + 4.7f), ImVec2(cx + 10.8f, cy + 10.8f), 2.1f);
+        fg->AddLine(ImVec2(cx - 2.8f, cy), ImVec2(cx + 2.8f, cy), darkCol, 1.25f);
+        fg->AddLine(ImVec2(cx, cy - 2.8f), ImVec2(cx, cy + 2.8f), darkCol, 1.25f);
+        return;
+    }
+
+    // 2. Space / Pan Tool: Open Hand (hover) or Grabbing Hand (actively panning)
+    if (state.isPanningActive || state.isPanShortcutHeld || state.activeTool == ToolKind::Pan) {
+        if (state.isPanningActive) {
+            // Grabbing (closed/clenched) hand
+            const ImVec2 palm[] = {
+                {cx - 6.0f, cy - 1.5f},
+                {cx - 4.0f, cy - 5.0f},
+                {cx + 5.0f, cy - 5.0f},
+                {cx + 6.5f, cy - 1.5f},
+                {cx + 5.5f, cy + 5.5f},
+                {cx + 3.5f, cy + 7.5f},
+                {cx - 3.5f, cy + 7.5f},
+                {cx - 5.5f, cy + 4.0f},
+                {cx - 8.0f, cy + 1.5f},
+                {cx - 7.5f, cy - 0.5f},
+            };
+            fg->AddConvexPolyFilled(palm, 10, fillCol);
+            fg->AddPolyline(palm, 10, haloCol, ImDrawFlags_Closed, 2.4f);
+            fg->AddPolyline(palm, 10, darkCol, ImDrawFlags_Closed, 1.35f);
+            // Curled finger ridges
+            fg->AddLine(ImVec2(cx - 1.8f, cy - 4.8f), ImVec2(cx - 1.8f, cy - 1.0f), darkCol, 1.15f);
+            fg->AddLine(ImVec2(cx + 0.8f, cy - 4.8f), ImVec2(cx + 0.8f, cy - 1.0f), darkCol, 1.15f);
+            fg->AddLine(ImVec2(cx + 3.2f, cy - 4.8f), ImVec2(cx + 3.2f, cy - 1.2f), darkCol, 1.15f);
+        } else {
+            // Open palm hand
+            const ImVec2 palm[] = {
+                {cx - 5.5f, cy + 1.0f},
+                {cx - 8.5f, cy - 2.0f},
+                {cx - 7.0f, cy - 3.5f},
+                {cx - 4.5f, cy - 1.0f},
+                {cx - 4.5f, cy - 7.5f},
+                {cx - 2.5f, cy - 8.5f},
+                {cx - 1.5f, cy - 2.5f},
+                {cx - 1.2f, cy - 9.5f},
+                {cx + 0.8f, cy - 9.5f},
+                {cx + 1.2f, cy - 2.5f},
+                {cx + 2.0f, cy - 8.5f},
+                {cx + 4.0f, cy - 8.0f},
+                {cx + 3.8f, cy - 2.0f},
+                {cx + 5.0f, cy - 6.0f},
+                {cx + 6.5f, cy - 5.0f},
+                {cx + 5.5f, cy + 3.5f},
+                {cx + 3.5f, cy + 7.5f},
+                {cx - 3.5f, cy + 7.5f},
+            };
+            fg->AddConvexPolyFilled(palm, 18, fillCol);
+            fg->AddPolyline(palm, 18, haloCol, ImDrawFlags_Closed, 2.2f);
+            fg->AddPolyline(palm, 18, darkCol, ImDrawFlags_Closed, 1.3f);
+        }
+        return;
+    }
+
+    // 3. Brush / Eraser Tool: CSP Precision Crosshair (< 4.5px radius) or True Nib Outline
+    if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
+        const float rPx = state.brush.size * 0.5f * state.camera.zoom;
+        if (rPx < 4.5f) {
+            // Clip Studio Paint precision 4-tick crosshair + center mark
+            drawDualLine(ImVec2(cx, cy - 10.5f), ImVec2(cx, cy - 4.5f), 1.2f);
+            drawDualLine(ImVec2(cx, cy + 4.5f),  ImVec2(cx, cy + 10.5f), 1.2f);
+            drawDualLine(ImVec2(cx - 10.5f, cy), ImVec2(cx - 4.5f, cy), 1.2f);
+            drawDualLine(ImVec2(cx + 4.5f, cy),  ImVec2(cx + 10.5f, cy), 1.2f);
+            if (rPx >= 1.6f) {
+                fg->AddCircle(ImVec2(cx, cy), rPx + 0.6f, haloCol, 20, 1.0f);
+                fg->AddCircle(ImVec2(cx, cy), rPx, darkCol, 20, 1.15f);
+            } else {
+                fg->AddRectFilled(ImVec2(cx - 1.5f, cy - 1.5f), ImVec2(cx + 1.5f, cy + 1.5f), haloCol);
+                fg->AddRectFilled(ImVec2(cx - 1.0f, cy - 1.0f), ImVec2(cx + 1.0f, cy + 1.0f), darkCol);
+            }
+            return;
+        }
+
+        const bool isEraser = (state.activeTool == ToolKind::Eraser || state.brush.eraser);
+        const ImU32 contourCol = isEraser ? IM_COL32(185, 28, 28, 230) : darkCol;
+        if (!isEraser && (state.brush.tip == BrushTipKind::GraphitePencil ||
+                          state.brush.tip == BrushTipKind::Graphite6B ||
+                          state.brush.tip == BrushTipKind::FlatCalligraphy)) {
+            constexpr int kSegs = 40;
+            ImVec2 pts[kSegs];
+            const float angleRad = state.brush.angleDeg * 3.14159265f / 180.0f;
+            const float cosA = std::cos(angleRad);
+            const float sinA = std::sin(angleRad);
+            float roundness = std::clamp(state.brush.roundness, 0.1f, 1.0f);
+            if (state.brush.tip == BrushTipKind::FlatCalligraphy) {
+                roundness = std::min(roundness, 0.35f);
+            } else if (state.brush.tip == BrushTipKind::Graphite6B) {
+                roundness = std::min(roundness, 0.68f);
+            } else {
+                roundness = std::min(roundness, 0.78f);
+            }
+            for (int i = 0; i < kSegs; ++i) {
+                const float theta = (6.2831853f * static_cast<float>(i)) / static_cast<float>(kSegs);
+                float lobe = 1.0f;
+                if (state.brush.tip == BrushTipKind::GraphitePencil) {
+                    lobe = 1.0f + 0.16f * std::sin(theta * 3.0f + 0.7f)
+                                + 0.11f * std::cos(theta * 5.0f - 1.3f)
+                                + 0.08f * std::sin(theta * 7.0f + 2.1f);
+                } else if (state.brush.tip == BrushTipKind::Graphite6B) {
+                    lobe = 1.0f + 0.18f * std::cos(theta * 2.0f + 0.4f)
+                                + 0.12f * std::sin(theta * 4.0f - 0.9f)
+                                + 0.09f * std::cos(theta * 6.0f + 1.5f);
+                }
+                const float lx = std::cos(theta) * lobe * rPx;
+                const float ly = std::sin(theta) * lobe * roundness * rPx;
+                pts[i] = ImVec2(cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA);
+            }
+            fg->AddPolyline(pts, kSegs, haloCol, ImDrawFlags_Closed, 2.0f);
+            fg->AddPolyline(pts, kSegs, contourCol, ImDrawFlags_Closed, 1.15f);
+        } else {
+            fg->AddCircle(ImVec2(cx, cy), rPx + 0.7f, haloCol, 36, 1.1f);
+            fg->AddCircle(ImVec2(cx, cy), rPx, contourCol, 36, 1.15f);
+        }
+        return;
+    }
+
+    // 4. Other Canvas Tools (Eyedropper, Fill, Text, Shapes, Selections)
+    if (state.activeTool == ToolKind::Eyedropper) {
+        drawDualLine(ImVec2(cx, cy), ImVec2(cx + 8.5f, cy - 8.5f), 1.4f);
+        drawDualLine(ImVec2(cx + 5.5f, cy - 9.5f), ImVec2(cx + 9.5f, cy - 5.5f), 1.6f);
+        drawDualLine(ImVec2(cx + 8.5f, cy - 8.5f), ImVec2(cx + 12.0f, cy - 12.0f), 2.4f);
+    } else if (state.activeTool == ToolKind::Fill) {
+        drawDualLine(ImVec2(cx - 1.0f, cy), ImVec2(cx + 6.0f, cy - 6.0f), 1.4f);
+        drawDualLine(ImVec2(cx + 6.0f, cy - 6.0f), ImVec2(cx + 11.0f, cy - 1.0f), 1.4f);
+        drawDualLine(ImVec2(cx + 11.0f, cy - 1.0f), ImVec2(cx + 4.0f, cy + 5.0f), 1.4f);
+        drawDualLine(ImVec2(cx + 4.0f, cy + 5.0f), ImVec2(cx - 1.0f, cy), 1.4f);
+        fg->AddCircleFilled(ImVec2(cx - 2.0f, cy + 3.5f), 2.0f, darkCol);
+    } else if (state.activeTool == ToolKind::Text) {
+        drawDualLine(ImVec2(cx, cy - 8.0f), ImVec2(cx, cy + 8.0f), 1.25f);
+        drawDualLine(ImVec2(cx - 3.5f, cy - 8.0f), ImVec2(cx + 3.5f, cy - 8.0f), 1.25f);
+        drawDualLine(ImVec2(cx - 3.5f, cy + 8.0f), ImVec2(cx + 3.5f, cy + 8.0f), 1.25f);
+    } else {
+        drawDualLine(ImVec2(cx - 7.5f, cy), ImVec2(cx + 7.5f, cy), 1.2f);
+        drawDualLine(ImVec2(cx, cy - 7.5f), ImVec2(cx, cy + 7.5f), 1.2f);
+    }
+}
+
 } // namespace
 
 bool isPointOverStudioChrome(float x,
@@ -319,6 +479,9 @@ void renderStudioUI(StudioState& state,
         ImGui::End();
         if (!overZenUI) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+            if (state.hasCursorPos) {
+                drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));
+            }
         }
         return;
     }
@@ -901,6 +1064,9 @@ void renderStudioUI(StudioState& state,
                                                        state, io.DisplaySize.x, io.DisplaySize.y));
     if (!overUI) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        if (state.hasCursorPos) {
+            drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));
+        }
     }
 
     // =========================================================================

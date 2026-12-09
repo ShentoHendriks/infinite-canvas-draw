@@ -114,6 +114,8 @@ struct StudioState {
     bool hasCursorPos = false;
     bool isZoomShortcutHeld = false;
     bool isScrubZooming = false;
+    bool isPanShortcutHeld = false;
+    bool isPanningActive = false;
     Vec2 zoomAnchorScreen{0.0f, 0.0f};
     std::string gpuDriver = "SDL_GPU";
 
