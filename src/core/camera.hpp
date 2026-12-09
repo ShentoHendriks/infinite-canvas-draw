@@ -38,6 +38,17 @@ struct Camera {
         y += (before.y - after.y);
     }
 
+    // Jump to an absolute zoom level while keeping the canvas point under the viewport center
+    // exactly where it is (rotation and flips are preserved).
+    void setZoomAtViewportCenter(float targetZoom, Vec2 viewportSize) noexcept {
+        const Vec2 center{viewportSize.x * 0.5f, viewportSize.y * 0.5f};
+        const Vec2 before = screenToCanvas(center, viewportSize);
+        setZoom(targetZoom);
+        const Vec2 after = screenToCanvas(center, viewportSize);
+        x += (before.x - after.x);
+        y += (before.y - after.y);
+    }
+
     void panByScreenDelta(Vec2 screenDelta) noexcept {
         float sc = physicalScale();
         float c = std::cos(-rotation);

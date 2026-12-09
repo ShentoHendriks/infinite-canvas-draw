@@ -65,6 +65,33 @@ int main() {
     Vec2 sp{512.0f, 333.0f};
     Vec2 sp2 = cam.canvasToScreen(cam.screenToCanvas(sp, vp), vp);
     CHECK(std::abs(sp2.x - sp.x) < 0.01f && std::abs(sp2.y - sp.y) < 0.01f, "Camera round-trip");
+
+    // 100% zoom command keeps the canvas point under the viewport center and all view settings
+    {
+        const Vec2 center{vp.x * 0.5f, vp.y * 0.5f};
+        cam.zoom = 2.35f;
+        cam.rotation = 0.72f;
+        cam.flipX = true;
+        cam.flipY = false;
+        Vec2 centerCanvasBefore = cam.screenToCanvas(center, vp);
+        cam.setZoomAtViewportCenter(1.0f, vp);
+        Vec2 centerCanvasAfter = cam.screenToCanvas(center, vp);
+        CHECK(std::abs(cam.zoom - 1.0f) < 0.001f, "100% zoom sets zoom to 1.0");
+        CHECK(std::abs(centerCanvasBefore.x - centerCanvasAfter.x) < 0.01f &&
+              std::abs(centerCanvasBefore.y - centerCanvasAfter.y) < 0.01f,
+              "100% zoom keeps the viewport-center canvas location");
+        CHECK(std::abs(cam.rotation - 0.72f) < 0.001f && cam.flipX && !cam.flipY,
+              "100% zoom preserves rotation and flips");
+
+        cam.zoom = 0.25f;
+        centerCanvasBefore = cam.screenToCanvas(center, vp);
+        cam.setZoomAtViewportCenter(1.0f, vp);
+        centerCanvasAfter = cam.screenToCanvas(center, vp);
+        CHECK(std::abs(centerCanvasBefore.x - centerCanvasAfter.x) < 0.01f &&
+              std::abs(centerCanvasBefore.y - centerCanvasAfter.y) < 0.01f,
+              "100% zoom in from below also keeps the center location");
+    }
+
     cam.reset();
     CHECK(std::abs(cam.zoom - 1.0f) < 0.001f && std::abs(cam.physicalScale() - 0.55f) < 0.001f,
           "Camera::reset restores 100% default zoom (0.55 physical scale)");

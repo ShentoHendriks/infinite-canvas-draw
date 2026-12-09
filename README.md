@@ -41,7 +41,9 @@ ctest --test-dir build --output-on-failure
 | `M` / `W` / `T` / `X` | Rect Select / Lasso / Transform / Text Layer |
 | `Space` / Middle-drag | Pan infinite canvas |
 | Scroll wheel | Zoom at cursor |
-| `Q` / `R` / `H` / `0` | Rotate CCW / Rotate CW / Flip Horizontal / Reset View |
+| `Q` / `R` / `H` | Rotate CCW / Rotate CW / Flip Horizontal |
+| `0` / `1` | Zoom to 100% around the viewport center |
+| `Shift+0` | Reset view (center, zoom, rotation, flips) |
 | `[` / `]` | Decrease / Increase brush size |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+S` | Save project (`.icdraw`) |

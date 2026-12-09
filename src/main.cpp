@@ -1226,8 +1226,11 @@ int main(int argc, char** argv) {
                 else if (ev.key.key == SDLK_W) state.activeTool = canvas::ToolKind::SelectLasso;
                 else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
                 else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
-                else if (ev.key.key == SDLK_0) state.camera.reset();
-                else if (ev.key.key == SDLK_1) state.camera.setZoom(1.0f);
+                else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
+                else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
+                    // 100% actual size around the viewport center; keeps pan position, rotation and flips.
+                    state.camera.setZoomAtViewportCenter(1.0f, vpPhys());
+                }
                 else if (ev.key.key == SDLK_H) state.camera.flipX = !state.camera.flipX;
                 else if (ev.key.key == SDLK_Q) state.camera.rotation -= 0.261799f;
                 else if (ev.key.key == SDLK_R) state.camera.rotation += 0.261799f;
