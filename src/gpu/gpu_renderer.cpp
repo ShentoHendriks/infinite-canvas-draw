@@ -137,7 +137,7 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
 
     SDL_GPUSamplerCreateInfo sampInfo{};
     sampInfo.min_filter = SDL_GPU_FILTER_LINEAR;
-    sampInfo.mag_filter = SDL_GPU_FILTER_LINEAR;
+    sampInfo.mag_filter = SDL_GPU_FILTER_NEAREST; // Razor-crisp pixels when zoomed in (Clip Studio Paint style)
     sampInfo.mipmap_mode = supportsTileMipmaps_ ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     sampInfo.min_lod = 0.0f;
     sampInfo.max_lod = supportsTileMipmaps_ ? 4.0f : 0.0f;

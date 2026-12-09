@@ -63,7 +63,7 @@ struct StudioState {
     ToolKind activeTool = ToolKind::Brush;
     StudioThemeKind theme = StudioThemeKind::AtelierGraphite;
     ColorWheelMode colorMode = ColorWheelMode::HSV;
-    GuideOverlayMode guideMode = GuideOverlayMode::DotGrid;
+    GuideOverlayMode guideMode = GuideOverlayMode::None;
     SymmetryGuide symmetry;
     SelectionMask selection;
 
@@ -79,10 +79,10 @@ struct StudioState {
     float headerDragMinX = 280.0f;
     float headerDragMaxX = 960.0f;
 
-    // Default pure white (#FFFFFF) canvas background & realistic graphite (#1C1E24) ink
+    // Default pure white (#FFFFFF) canvas background & darker CSP-matched graphite (#141519) ink
     float canvasBgSRGB[3] = {1.0f, 1.0f, 1.0f};
-    float colorSRGB[3] = {0.11f, 0.12f, 0.14f};
-    OKLCH oklch{0.23f, 0.01f, 250.0f};
+    float colorSRGB[3] = {0.08f, 0.085f, 0.10f};
+    OKLCH oklch{0.18f, 0.01f, 250.0f};
     float fillTolerance = 0.08f;
 
     // Transform tool parameters

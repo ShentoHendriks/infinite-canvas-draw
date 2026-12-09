@@ -21,9 +21,9 @@ struct BrushPreset {
 
 inline const std::array<BrushPreset, 8>& studioBrushPresets() noexcept {
     static const std::array<BrushPreset, 8> kPresets = {{
-        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.95f, 0.85f, 0.08f, 0.00f, 0.16f, false, 1.15f},
-        {"6B Soft",     BrushTipKind::GraphitePencil,  22.0f, 0.32f, 0.94f, 0.78f, 0.08f, 0.02f, 0.18f, false, 1.05f},
-        {"0.5 Mech",    BrushTipKind::GraphitePencil,   5.0f, 0.80f, 0.98f, 0.90f, 0.08f, 0.00f, 0.24f, false, 1.15f},
+        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.96f, 0.88f, 0.08f, 0.00f, 0.16f, false, 1.05f},
+        {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.18f, false, 1.00f},
+        {"0.5 Mech",    BrushTipKind::GraphiteMech,     5.0f, 0.82f, 0.98f, 0.92f, 0.08f, 0.00f, 0.24f, false, 1.08f},
         {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.40f, false, 1.00f},
         {"Airbrush",    BrushTipKind::SoftRound,      110.0f, 0.08f, 0.55f, 0.35f, 0.10f, 0.00f, 0.20f, false, 1.00f},
         {"Charcoal",    BrushTipKind::Charcoal,        42.0f, 0.65f, 0.92f, 0.75f, 0.12f, 0.08f, 0.25f, false, 1.10f},

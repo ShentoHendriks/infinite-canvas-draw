@@ -14,30 +14,38 @@ enum class BrushTipKind : int {
     Charcoal = 2,
     FlatCalligraphy = 3,
     SpeckleGrain = 4,
-    GraphitePencil = 5
+    GraphitePencil = 5, // HB Sketch: CSP-style rocky organic nib + speckled graphite grit
+    Graphite6B = 6,     // 6B Soft: broad chiseled/crumbly nib + coarse cold-press valleys
+    GraphiteMech = 7    // 0.5 Mech: tight micro-faceted nib + ultra-fine dense drafting tooth
 };
+
+inline constexpr bool isGraphiteTip(BrushTipKind tip) noexcept {
+    return tip == BrushTipKind::GraphitePencil ||
+           tip == BrushTipKind::Graphite6B ||
+           tip == BrushTipKind::GraphiteMech;
+}
 
 struct BrushSettings {
     float size = 10.0f;          // Diameter in canvas pixels (HB Sketch default at 300 DPI / 35% zoom)
     float hardness = 0.55f;      // 0..1
-    float opacity = 0.95f;       // 0..1
-    float flow = 0.85f;          // 0..1 per dab
+    float opacity = 0.96f;       // 0..1
+    float flow = 0.88f;          // 0..1 per dab
     float spacing = 0.08f;       // Fraction of diameter
     float scatter = 0.0f;        // 0..2 fraction of radius
     float angleDeg = 0.0f;       // Tip rotation in degrees
     float roundness = 1.0f;      // 0.1..1.0 (for flat calligraphy / tilted pencil)
     float stabilizer = 0.16f;    // 0..0.95 lazy mouse smoothing
-    float pressureGamma = 1.15f; // 0.35..3.0 (<1 softer touch, >1 firmer control)
+    float pressureGamma = 1.05f; // 0.35..3.0 (<1 softer touch, >1 firmer control)
     bool pressureSize = true;
     bool pressureOpacity = true;
     bool tiltAngle = false;
     bool eraser = false;
     BrushTipKind tip = BrushTipKind::GraphitePencil;
 
-    // Linear RGB color (default graphite #1C1E24)
-    float colorR = srgbToLinear(0.11f);
-    float colorG = srgbToLinear(0.12f);
-    float colorB = srgbToLinear(0.14f);
+    // Linear RGB color (darker CSP-matched graphite #141519)
+    float colorR = srgbToLinear(0.08f);
+    float colorG = srgbToLinear(0.085f);
+    float colorB = srgbToLinear(0.10f);
 };
 
 struct StrokeSample {
@@ -90,7 +98,7 @@ public:
     static float effectiveBrushSize(const BrushSettings& b, float clampedPressure) noexcept {
         if (!b.pressureSize) return b.size;
         float pCurved = curvedPressure(b, clampedPressure);
-        if (b.tip == BrushTipKind::GraphitePencil) {
+        if (isGraphiteTip(b.tip)) {
             return b.size * (0.28f + 0.72f * std::pow(pCurved, 0.85f));
         }
         return b.size * (0.18f + 0.82f * std::pow(pCurved, 0.85f));
@@ -109,14 +117,14 @@ public:
         float pCurved = curvedPressure(b, clampedPressure);
         float tiltMag = std::clamp(std::sqrt(tiltX * tiltX + tiltY * tiltY), 0.0f, 1.0f);
         float effSize = effectiveBrushSize(b, clampedPressure);
-        if (b.tip == BrushTipKind::GraphitePencil && tiltMag > 0.15f) {
+        if (isGraphiteTip(b.tip) && tiltMag > 0.15f) {
             effSize *= (1.0f + 1.4f * (tiltMag - 0.15f) / 0.85f);
         }
         float radius = std::max(0.5f, effSize * 0.5f);
         float effAlpha = 0.0f;
-        if (b.tip == BrushTipKind::GraphitePencil) {
-            float pDark = b.pressureOpacity ? (0.12f + 0.84f * std::pow(pCurved, 1.05f)) : 0.88f;
-            float targetPerceptual = std::clamp(b.opacity * b.flow * pDark, 0.0f, 0.96f);
+        if (isGraphiteTip(b.tip)) {
+            float pDark = b.pressureOpacity ? (0.16f + 0.84f * std::pow(pCurved, 0.95f)) : 0.92f;
+            float targetPerceptual = std::clamp(b.opacity * b.flow * pDark, 0.0f, 0.97f);
             float targetLinear = 1.0f - std::pow(1.0f - targetPerceptual, 2.2f);
             float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
             float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
@@ -136,23 +144,34 @@ public:
         }
 
         float angleRad = b.angleDeg * 3.14159265f / 180.0f;
-        if ((b.tiltAngle || b.tip == BrushTipKind::GraphitePencil) &&
+        if ((b.tiltAngle || isGraphiteTip(b.tip)) &&
             (std::abs(tiltX) > 0.01f || std::abs(tiltY) > 0.01f)) {
             angleRad = std::atan2(tiltY, tiltX);
+        } else if (b.tip == BrushTipKind::GraphitePencil || b.tip == BrushTipKind::Graphite6B) {
+            // Organic nib rotation jitter so the rocky silhouette never repeats uniformly
+            angleRad += nextRand01() * 6.2831853f;
         }
         float cosA = std::cos(-angleRad);
         float sinA = std::sin(-angleRad);
         float roundness = std::clamp(b.roundness, 0.1f, 1.0f);
         if (b.tip == BrushTipKind::FlatCalligraphy) {
             roundness = std::min(roundness, 0.35f);
+        } else if (b.tip == BrushTipKind::Graphite6B) {
+            roundness = std::min(roundness, std::max(0.28f, 0.68f - 0.28f * tiltMag));
         } else if (b.tip == BrushTipKind::GraphitePencil) {
-            roundness = std::min(roundness, std::max(0.28f, 0.70f - 0.25f * tiltMag));
+            roundness = std::min(roundness, std::max(0.32f, 0.78f - 0.25f * tiltMag));
+        } else if (b.tip == BrushTipKind::GraphiteMech) {
+            roundness = std::min(roundness, std::max(0.50f, 0.92f - 0.20f * tiltMag));
         }
 
-        int32_t minX = static_cast<int32_t>(std::floor(cx - radius - 1.0f));
-        int32_t maxX = static_cast<int32_t>(std::ceil(cx + radius + 1.0f));
-        int32_t minY = static_cast<int32_t>(std::floor(cy - radius - 1.0f));
-        int32_t maxY = static_cast<int32_t>(std::ceil(cy + radius + 1.0f));
+        const bool graphite = isGraphiteTip(b.tip);
+        const float maxDist = graphite ? 1.40f : 1.00f;
+        const float boundR = radius * maxDist;
+
+        int32_t minX = static_cast<int32_t>(std::floor(cx - boundR - 1.0f));
+        int32_t maxX = static_cast<int32_t>(std::ceil(cx + boundR + 1.0f));
+        int32_t minY = static_cast<int32_t>(std::floor(cy - boundR - 1.0f));
+        int32_t maxY = static_cast<int32_t>(std::ceil(cy + boundR + 1.0f));
 
         if (clip.enabled) {
             minX = std::max(minX, clip.x);
@@ -193,9 +212,9 @@ public:
                         float rx = (dx * cosA - dy * sinA) * invR;
                         float ry = ((dx * sinA + dy * cosA) / roundness) * invR;
                         float dist = std::sqrt(rx * rx + ry * ry);
-                        if (dist >= 1.0f) continue;
+                        if (dist >= maxDist) continue;
 
-                        float mask = evalTipMask(b.tip, dist, hardness, pCurved, px, py);
+                        float mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py);
                         float sa = mask * effAlpha;
                         if (sa <= 0.0005f) continue;
 
@@ -316,11 +335,13 @@ private:
         return 0.50f * coarse + 0.32f * medium + 0.18f * micro;
     }
 
-    static float evalTipMask(BrushTipKind tip, float dist, float hardness, float pressure, int32_t px, int32_t py) noexcept {
+    static float evalTipMask(BrushTipKind tip, float rx, float ry, float dist, float hardness, float pressure, int32_t px, int32_t py) noexcept {
         float base = 1.0f;
-        if (dist > hardness) {
+        if (dist > hardness && dist < 1.0f) {
             float t = (dist - hardness) / (1.0f - hardness);
             base = 1.0f - (t * t * (3.0f - 2.0f * t));
+        } else if (dist >= 1.0f) {
+            base = 0.0f;
         }
         switch (tip) {
             case BrushTipKind::HardRound:
@@ -335,21 +356,89 @@ private:
                 return (n > (0.35f + dist * 0.55f)) ? base : 0.0f;
             }
             case BrushTipKind::GraphitePencil: {
-                float coreStart = hardness * 0.65f;
-                float radial = (dist <= coreStart) ? 1.0f : 1.0f - [&]() noexcept {
-                    float t = std::clamp((dist - coreStart) / (1.0f - coreStart), 0.0f, 1.0f);
+                // HB Sketch (CSP-matched): irregular rocky organic nib + crisp 1px/2px speckled grit
+                float theta = std::atan2(ry, rx);
+                float lobe = 1.0f + 0.16f * std::sin(theta * 3.0f + 0.7f)
+                                  + 0.11f * std::cos(theta * 5.0f - 1.3f)
+                                  + 0.08f * std::sin(theta * 7.0f + 2.1f);
+                float dEff = dist / lobe;
+                if (dEff >= 1.0f) return 0.0f;
+
+                float coreStart = hardness * 0.62f;
+                float radial = (dEff <= coreStart) ? 1.0f : 1.0f - [&]() noexcept {
+                    float t = std::clamp((dEff - coreStart) / (1.0f - coreStart), 0.0f, 1.0f);
                     return t * t * (3.0f - 2.0f * t);
                 }();
-                float tooth = paperTooth(px, py);
+
+                float fx = static_cast<float>(px);
+                float fy = static_cast<float>(py);
+                float micro = hashNoise(px, py);
+                float fine = smoothNoise2D(fx * 0.62f + 3.1f, fy * 0.62f - 5.7f);
+                float paper = smoothNoise2D(fx * 0.28f - 9.4f, fy * 0.28f + 4.2f);
+                float grit = 0.52f * micro + 0.28f * fine + 0.20f * paper;
+
                 float pBoost = std::pow(std::clamp(pressure, 0.02f, 1.0f), 0.75f);
-                float grainFloor = 0.12f + 0.48f * pBoost;
-                float grainSpan  = 0.88f - 0.48f * pBoost;
-                float shapedTooth = std::clamp((tooth - 0.24f) / 0.52f, 0.0f, 1.0f);
-                float toothCover = std::clamp(grainFloor + grainSpan * shapedTooth - dist * 0.25f, 0.0f, 1.0f);
-                if (dist > 0.55f) {
+                float threshold = 0.48f - 0.34f * pBoost + dEff * 0.30f;
+                float toothCover = std::clamp((grit - threshold) * 3.8f + 0.32f + 0.46f * pBoost, 0.0f, 1.0f);
+                if (dEff > 0.48f) {
                     float rimSpeckle = hashNoise(px * 3 + 7, py * 3 - 11);
-                    toothCover *= std::clamp(0.45f + 0.55f * rimSpeckle, 0.0f, 1.0f);
+                    toothCover *= std::clamp(0.35f + 0.65f * rimSpeckle, 0.0f, 1.0f);
                 }
+                return std::clamp(radial * toothCover, 0.0f, 1.0f);
+            }
+            case BrushTipKind::Graphite6B: {
+                // 6B Soft: broad chiseled/crumbly nib + coarse cold-press paper valleys & soft ridge clumps
+                float theta = std::atan2(ry, rx);
+                float lobe = 1.0f + 0.18f * std::cos(theta * 2.0f + 0.4f)
+                                  + 0.12f * std::sin(theta * 4.0f - 0.9f)
+                                  + 0.09f * std::cos(theta * 6.0f + 1.5f);
+                float dEff = dist / lobe;
+                if (dEff >= 1.0f) return 0.0f;
+
+                float coreStart = hardness * 0.50f;
+                float radial = (dEff <= coreStart) ? 1.0f : 1.0f - [&]() noexcept {
+                    float t = std::clamp((dEff - coreStart) / (1.0f - coreStart), 0.0f, 1.0f);
+                    return t * t * (3.0f - 2.0f * t);
+                }();
+
+                float fx = static_cast<float>(px);
+                float fy = static_cast<float>(py);
+                float coarse = smoothNoise2D(fx * 0.16f + 11.7f, fy * 0.16f - 3.3f);
+                float mid = smoothNoise2D(fx * 0.36f + 17.3f, fy * 0.36f - 9.1f);
+                float crumb = hashNoise(px, py);
+                float tooth = 0.48f * coarse + 0.28f * mid + 0.24f * crumb;
+
+                float pBoost = std::pow(std::clamp(pressure, 0.02f, 1.0f), 0.70f);
+                float threshold = 0.50f - 0.32f * pBoost + dEff * 0.30f;
+                float toothCover = std::clamp((tooth - threshold) * 3.0f + 0.24f + 0.52f * pBoost, 0.0f, 1.0f);
+                if (dEff > 0.52f) {
+                    float rimCrumb = hashNoise(px / 2 * 5 - 3, py / 2 * 5 + 13);
+                    toothCover *= std::clamp(0.40f + 0.60f * rimCrumb, 0.0f, 1.0f);
+                }
+                return std::clamp(radial * toothCover, 0.0f, 1.0f);
+            }
+            case BrushTipKind::GraphiteMech: {
+                // 0.5 Mech: crisp micro-faceted drafting nib + ultra-fine tight 1px mineral tooth
+                float theta = std::atan2(ry, rx);
+                float lobe = 1.0f + 0.05f * std::sin(theta * 4.0f + 0.3f)
+                                  + 0.04f * std::cos(theta * 7.0f - 0.8f);
+                float dEff = dist / lobe;
+                if (dEff >= 1.0f) return 0.0f;
+
+                float coreStart = hardness * 0.78f;
+                float radial = (dEff <= coreStart) ? 1.0f : 1.0f - [&]() noexcept {
+                    float t = std::clamp((dEff - coreStart) / (1.0f - coreStart), 0.0f, 1.0f);
+                    return t * t * (3.0f - 2.0f * t);
+                }();
+
+                float fx = static_cast<float>(px);
+                float fy = static_cast<float>(py);
+                float tightMicro = hashNoise(px * 2 + 13, py * 2 - 7);
+                float fineTooth = smoothNoise2D(fx * 0.85f - 4.2f, fy * 0.85f + 8.6f);
+                float grit = 0.68f * tightMicro + 0.32f * fineTooth;
+
+                float pBoost = std::pow(std::clamp(pressure, 0.02f, 1.0f), 0.80f);
+                float toothCover = std::clamp(0.38f + 0.36f * pBoost + (grit - 0.45f) * 1.15f - dEff * 0.18f, 0.0f, 1.0f);
                 return std::clamp(radial * toothCover, 0.0f, 1.0f);
             }
             case BrushTipKind::FlatCalligraphy:

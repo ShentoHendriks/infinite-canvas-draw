@@ -335,6 +335,35 @@ int main() {
             CHECK(avgLight >= 0.06f && avgLight <= 0.45f, "Light (0.12) HB Sketch stroke is visible yet subtle");
             CHECK(avgMed > avgLight * 1.4f && avgMed < 0.88f, "Medium (0.45) HB Sketch stroke is distinct mid-tone");
             CHECK(avgHeavy > avgMed * 1.15f && maxHeavy >= 0.82f, "Heavy (0.95) HB Sketch stroke reaches rich dark");
+
+            // Uniqueness check: HB Sketch, 6B Soft, and 0.5 Mech tips yield distinct pixel textures
+            auto stampTipGrid = [&](BrushTipKind tk) {
+                SparseTileGrid g(8);
+                BrushEngine te;
+                BrushSettings tbs;
+                tbs.tip = tk; tbs.size = 20.0f; tbs.opacity = 1.0f; tbs.flow = 0.85f;
+                te.beginStroke({0.0f, 0.0f, 0.7f, 0.0f, 0.0f});
+                te.stampDab(g, tbs, 32.0f, 32.0f, 0.7f, 0.0f, 0.0f, false, ClipRect{});
+                te.endStroke();
+                return g;
+            };
+            SparseTileGrid gHB = stampTipGrid(BrushTipKind::GraphitePencil);
+            SparseTileGrid g6B = stampTipGrid(BrushTipKind::Graphite6B);
+            SparseTileGrid gMech = stampTipGrid(BrushTipKind::GraphiteMech);
+            double diffHB6B = 0.0, diffHBMech = 0.0, diff6BMech = 0.0;
+            for (int y = 20; y <= 44; ++y) {
+                for (int x = 20; x <= 44; ++x) {
+                    float r, g, b, a1, a2, a3;
+                    gHB.getPixel(x, y).toLinear(r, g, b, a1);
+                    g6B.getPixel(x, y).toLinear(r, g, b, a2);
+                    gMech.getPixel(x, y).toLinear(r, g, b, a3);
+                    diffHB6B += std::abs(a1 - a2);
+                    diffHBMech += std::abs(a1 - a3);
+                    diff6BMech += std::abs(a2 - a3);
+                }
+            }
+            CHECK(diffHB6B > 1.0 && diffHBMech > 1.0 && diff6BMech > 1.0,
+                  "Each pencil preset (HB, 6B, Mech) produces a unique brush texture");
         }
 
         // Ctrl+Space scrubby zoom anchor preservation check

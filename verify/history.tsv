@@ -31,3 +31,7 @@ ts	id	event	commit	hash	note	result
 2026-12-09T11:04:53Z	compositor-undo-io	sync	e19e9ab	f4fb6a59a11a7bce	300-DPI 35% default zoom with GPU mipmaps and perceptual pencil pressure curve	holds
 2026-12-09T11:04:58Z	tile-bijection-lru	run	e19e9ab	2667434bd9ba06fe	exit 0, 0.1 s	holds
 2026-12-09T11:04:59Z	tile-bijection-lru	sync	e19e9ab	2667434bd9ba06fe	Updated core_tests for 35% default zoom and 3-level graphite tonal progression	holds
+2026-12-09T11:13:39Z	compositor-undo-io	run	ff90b3d	0421fb5441563a8a	exit 0, 0.1 s	holds
+2026-12-09T11:13:39Z	compositor-undo-io	sync	ff90b3d	0421fb5441563a8a	CSP crisp magnification, darker unique pencil textures, hidden canvas cursor, dot-free canvas	holds
+2026-12-09T11:13:39Z	tile-bijection-lru	run	ff90b3d	2667434bd9ba06fe	exit 0, 0.1 s	holds
+2026-12-09T11:13:39Z	tile-bijection-lru	sync	ff90b3d	2667434bd9ba06fe	Updated core_tests with 3-pencil texture uniqueness	holds

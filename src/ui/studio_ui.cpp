@@ -311,10 +311,15 @@ void renderStudioUI(StudioState& state,
         ImGuiWindowFlags zenFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
                                     ImGuiWindowFlags_NoNav;
+        bool overZenUI = io.WantCaptureMouse;
         if (ImGui::Begin("##ZenPill", nullptr, zenFlags)) {
             ImGui::TextDisabled("ZEN MODE  [Tab]");
+            if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) overZenUI = true;
         }
         ImGui::End();
+        if (!overZenUI) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+        }
         return;
     }
 
@@ -651,7 +656,8 @@ void renderStudioUI(StudioState& state,
                 }
                 ImGui::Separator();
                 static const char* kTipNames[] = {
-                    "Soft Round", "Hard Round", "Charcoal", "Calligraphy", "Speckle", "Graphite Pencil"
+                    "Soft Round", "Hard Round", "Charcoal", "Calligraphy", "Speckle",
+                    "HB Pencil (CSP)", "6B Soft Pencil", "0.5 Mech Pencil"
                 };
                 int tipIdx = static_cast<int>(state.brush.tip);
                 if (ImGui::Combo("Tip", &tipIdx, kTipNames, IM_ARRAYSIZE(kTipNames))) {
@@ -881,37 +887,20 @@ void renderStudioUI(StudioState& state,
     }
 
     // =========================================================================
-    // 5. OPTIONAL NAVIGATOR & ADAPTIVE BRUSH CURSOR RING
+    // 5. OPTIONAL NAVIGATOR & CANVAS CURSOR VISIBILITY
     // =========================================================================
     features::renderCanvasMinimap(state.camera, doc, state.canvasBgSRGB, io.DisplaySize, state.showMinimap);
 
-    if (!io.WantCaptureMouse) {
-        ImVec2 mp = state.hasCursorPos ? ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y) : ImGui::GetMousePos();
-        ImDrawList* fg = ImGui::GetForegroundDrawList();
-        if (state.isScrubZooming || state.isZoomShortcutHeld) {
-            ImVec2 anchor = state.isScrubZooming ? ImVec2(state.zoomAnchorScreen.x, state.zoomAnchorScreen.y) : mp;
-            fg->AddCircle(anchor, 13.0f, IM_COL32(245, 158, 11, 235), 24, 2.0f);
-            fg->AddCircle(anchor, 14.5f, IM_COL32(24, 24, 30, 190), 24, 1.0f);
-            fg->AddLine(ImVec2(anchor.x - 5.0f, anchor.y), ImVec2(anchor.x + 5.0f, anchor.y), IM_COL32(245, 158, 11, 240), 1.6f);
-            fg->AddLine(ImVec2(anchor.x, anchor.y - 5.0f), ImVec2(anchor.x, anchor.y + 5.0f), IM_COL32(245, 158, 11, 240), 1.6f);
-            char zbuf[32];
-            std::snprintf(zbuf, sizeof(zbuf), "%.0f%%", state.camera.zoom * 100.0f);
-            ImVec2 tsz = ImGui::CalcTextSize(zbuf);
-            ImVec2 b0(anchor.x + 16.0f, anchor.y - tsz.y * 0.5f - 4.0f);
-            ImVec2 b1(b0.x + tsz.x + 10.0f, b0.y + tsz.y + 8.0f);
-            fg->AddRectFilled(b0, b1, IM_COL32(29, 28, 32, 230), 4.0f);
-            fg->AddRect(b0, b1, IM_COL32(245, 158, 11, 180), 4.0f);
-            fg->AddText(ImVec2(b0.x + 5.0f, b0.y + 4.0f), IM_COL32(245, 158, 11, 255), zbuf);
-        } else if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
-            float rPx = std::max(2.0f, state.brush.size * 0.5f * state.camera.zoom);
-            if (state.activeTool == ToolKind::Eraser) {
-                fg->AddCircle(mp, rPx, IM_COL32(220, 38, 38, 220), 32, 1.4f);
-            } else {
-                // Dual-contrast cursor ring so it is razor-sharp on pure white and dark paper
-                fg->AddCircle(mp, rPx + 0.75f, IM_COL32(255, 255, 255, 190), 32, 1.0f);
-                fg->AddCircle(mp, rPx, IM_COL32(24, 24, 30, 215), 32, 1.15f);
-            }
-        }
+    const bool overUI =
+        io.WantCaptureMouse ||
+        ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow |
+                               ImGuiHoveredFlags_AllowWhenBlockedByPopup |
+                               ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+        ImGui::IsAnyItemHovered() ||
+        (state.hasCursorPos && isPointOverStudioChrome(state.cursorScreenPos.x, state.cursorScreenPos.y,
+                                                       state, io.DisplaySize.x, io.DisplaySize.y));
+    if (!overUI) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
     }
 
     // =========================================================================
