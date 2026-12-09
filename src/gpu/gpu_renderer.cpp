@@ -199,6 +199,11 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
 
     // Initialize Dear ImGui SDL3 + SDL_GPU3 backends
     ImGui_ImplSDL3_InitForSDLGPU(window_);
+    // Prevent Win32 SetCapture during pen strokes (breaks WM_POINTERCAPTURECHANGED & causes flicker/jumps)
+    ImGui_ImplSDL3_SetMouseCaptureMode(ImGui_ImplSDL3_MouseCaptureMode_Disabled);
+    // Restore DWM-friendly borderless windowed style after ImGui_ImplSDL3_Init flips it
+    SDL_SetHint("SDL_BORDERLESS_WINDOWED_STYLE", "1");
+    SDL_SetGPUSwapchainParameters(device_, window_, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
     ImGui_ImplSDLGPU3_InitInfo imguiInit{};
     imguiInit.Device = device_;
     imguiInit.ColorTargetFormat = swapchainFormat_;
@@ -466,6 +471,10 @@ bool GPURenderer::renderFrame(SDL_Window* window,
 
     float cosR = std::cos(cam.rotation);
     float sinR = std::sin(cam.rotation);
+    int lw = 0, lh = 0;
+    SDL_GetWindowSize(window, &lw, &lh);
+    const float vpW = (lw > 0) ? static_cast<float>(lw) : static_cast<float>(sw);
+    const float vpH = (lh > 0) ? static_cast<float>(lh) : static_cast<float>(sh);
 
     for (const auto& lv : layers) {
         if (!lv.visible || !lv.grid || lv.opacity <= 0.001f) continue;
@@ -481,8 +490,8 @@ bool GPURenderer::renderFrame(SDL_Window* window,
             if (it == tileTextures_.end() || !it->second.texture) continue;
 
             TileVertUniforms vu{};
-            vu.viewportSize[0] = static_cast<float>(sw);
-            vu.viewportSize[1] = static_cast<float>(sh);
+            vu.viewportSize[0] = vpW;
+            vu.viewportSize[1] = vpH;
             vu.camPos[0] = cam.x;
             vu.camPos[1] = cam.y;
             vu.zoom = cam.zoom;

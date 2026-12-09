@@ -299,6 +299,43 @@ int main() {
             }
             CHECK(hasVariation, "GraphitePencil shows non-uniform world-space paper tooth");
             CHECK(sumHeavy > sumLight * 1.5, "GraphitePencil density increases significantly with pressure");
+
+            // Light-pressure continuous HB Sketch stroke visibility check
+            SparseTileGrid strokeGrid(8);
+            BrushEngine se;
+            BrushSettings hb; // Default HB Sketch
+            se.beginStroke({0.0f, 0.0f, 0.25f, 0.0f, 0.0f});
+            se.stampDab(strokeGrid, hb, 0.0f, 0.0f, 0.25f, 0.0f, 0.0f, false, ClipRect{});
+            se.strokeTo(strokeGrid, hb, {80.0f, 0.0f, 0.25f, 0.0f, 0.0f}, false, ClipRect{});
+            se.endStroke();
+            float maxCenterA = 0.0f;
+            for (int x = 10; x <= 70; ++x) {
+                float r, g, b, a;
+                strokeGrid.getPixel(x, 0).toLinear(r, g, b, a);
+                maxCenterA = std::max(maxCenterA, a);
+            }
+            CHECK(maxCenterA >= 0.45f, "Light-pressure (0.25) HB Sketch stroke is clearly visible");
+        }
+
+        // Ctrl+Space scrubby zoom anchor preservation check
+        {
+            Camera zcam;
+            zcam.x = 120.0f; zcam.y = -40.0f; zcam.zoom = 1.0f;
+            Vec2 vp{1440.0f, 900.0f};
+            Vec2 anchor{520.0f, 380.0f};
+            Vec2 canvasBefore = zcam.screenToCanvas(anchor, vp);
+            zcam.zoomAtScreenPoint(std::pow(1.007f, 80.0f), anchor, vp);
+            CHECK(zcam.zoom > 1.5f, "Positive horizontal drag zooms camera in");
+            Vec2 canvasAfterIn = zcam.screenToCanvas(anchor, vp);
+            CHECK(std::abs(canvasBefore.x - canvasAfterIn.x) < 0.05f &&
+                  std::abs(canvasBefore.y - canvasAfterIn.y) < 0.05f,
+                  "Scrubby zoom in preserves canvas point under anchor");
+            zcam.zoomAtScreenPoint(std::pow(1.007f, -120.0f), anchor, vp);
+            CHECK(zcam.zoom < 1.0f, "Negative horizontal drag zooms camera out");
+            Vec2 canvasAfterOut = zcam.screenToCanvas(anchor, vp);
+            CHECK(std::abs(canvasBefore.x - canvasAfterOut.x) < 0.05f &&
+                  std::abs(canvasBefore.y - canvasAfterOut.y) < 0.05f,
+                  "Scrubby zoom out preserves canvas point under anchor");
         }
 
         fs::remove_all(tmpDir);

@@ -280,6 +280,24 @@ bool verticalProcreateSlider(const char* id, float* val, float vMin, float vMax,
 
 } // namespace
 
+bool isPointOverStudioChrome(float x,
+                             float y,
+                             const StudioState& state,
+                             float displayW,
+                             float displayH) noexcept {
+    if (state.zenMode) return false;
+    if (y <= 42.0f || y >= (displayH - 30.0f)) return true;
+    // Left CSP icon rail (x ~12..56, y ~52..500)
+    if (x >= 10.0f && x <= 58.0f && y >= 48.0f && y <= 510.0f) return true;
+    // Procreate vertical size/opacity/undo rail (x ~66..106, centered vertically)
+    const float proY = std::max(54.0f, (displayH - 310.0f) * 0.5f);
+    if (x >= 62.0f && x <= 112.0f && y >= (proY - 6.0f) && y <= (proY + 374.0f)) return true;
+    // Right collapsible CSP dock (286px wide; also guard floating expand tab)
+    if (state.showRightDock && x >= (displayW - 304.0f)) return true;
+    if (!state.showRightDock && x >= (displayW - 44.0f) && y <= 84.0f) return true;
+    return false;
+}
+
 void renderStudioUI(StudioState& state,
                     Document& doc,
                     size_t gpuTiles,
@@ -863,16 +881,32 @@ void renderStudioUI(StudioState& state,
     // =========================================================================
     features::renderCanvasMinimap(state.camera, doc, state.canvasBgSRGB, io.DisplaySize, state.showMinimap);
 
-    if (!io.WantCaptureMouse && (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser)) {
-        ImVec2 mp = ImGui::GetMousePos();
-        float rPx = std::max(2.0f, state.brush.size * 0.5f * state.camera.zoom);
+    if (!io.WantCaptureMouse) {
+        ImVec2 mp = state.hasCursorPos ? ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y) : ImGui::GetMousePos();
         ImDrawList* fg = ImGui::GetForegroundDrawList();
-        if (state.activeTool == ToolKind::Eraser) {
-            fg->AddCircle(mp, rPx, IM_COL32(220, 38, 38, 220), 32, 1.4f);
-        } else {
-            // Dual-contrast cursor ring so it is razor-sharp on pure white and dark paper
-            fg->AddCircle(mp, rPx + 0.75f, IM_COL32(255, 255, 255, 190), 32, 1.0f);
-            fg->AddCircle(mp, rPx, IM_COL32(24, 24, 30, 215), 32, 1.15f);
+        if (state.isScrubZooming || state.isZoomShortcutHeld) {
+            ImVec2 anchor = state.isScrubZooming ? ImVec2(state.zoomAnchorScreen.x, state.zoomAnchorScreen.y) : mp;
+            fg->AddCircle(anchor, 13.0f, IM_COL32(245, 158, 11, 235), 24, 2.0f);
+            fg->AddCircle(anchor, 14.5f, IM_COL32(24, 24, 30, 190), 24, 1.0f);
+            fg->AddLine(ImVec2(anchor.x - 5.0f, anchor.y), ImVec2(anchor.x + 5.0f, anchor.y), IM_COL32(245, 158, 11, 240), 1.6f);
+            fg->AddLine(ImVec2(anchor.x, anchor.y - 5.0f), ImVec2(anchor.x, anchor.y + 5.0f), IM_COL32(245, 158, 11, 240), 1.6f);
+            char zbuf[32];
+            std::snprintf(zbuf, sizeof(zbuf), "%.0f%%", state.camera.zoom * 100.0f);
+            ImVec2 tsz = ImGui::CalcTextSize(zbuf);
+            ImVec2 b0(anchor.x + 16.0f, anchor.y - tsz.y * 0.5f - 4.0f);
+            ImVec2 b1(b0.x + tsz.x + 10.0f, b0.y + tsz.y + 8.0f);
+            fg->AddRectFilled(b0, b1, IM_COL32(29, 28, 32, 230), 4.0f);
+            fg->AddRect(b0, b1, IM_COL32(245, 158, 11, 180), 4.0f);
+            fg->AddText(ImVec2(b0.x + 5.0f, b0.y + 4.0f), IM_COL32(245, 158, 11, 255), zbuf);
+        } else if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
+            float rPx = std::max(2.0f, state.brush.size * 0.5f * state.camera.zoom);
+            if (state.activeTool == ToolKind::Eraser) {
+                fg->AddCircle(mp, rPx, IM_COL32(220, 38, 38, 220), 32, 1.4f);
+            } else {
+                // Dual-contrast cursor ring so it is razor-sharp on pure white and dark paper
+                fg->AddCircle(mp, rPx + 0.75f, IM_COL32(255, 255, 255, 190), 32, 1.0f);
+                fg->AddCircle(mp, rPx, IM_COL32(24, 24, 30, 215), 32, 1.15f);
+            }
         }
     }
 

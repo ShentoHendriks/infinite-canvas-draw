@@ -27,21 +27,22 @@ namespace fs = std::filesystem;
 static void paintCaptureDemoPencilSketch(canvas::Document& doc, canvas::BrushEngine& engine) {
     doc.resetAll();
     canvas::ClipRect noClip{};
-    canvas::BrushSettings pencil;
-    pencil.tip = canvas::BrushTipKind::GraphitePencil;
-    pencil.size = 10.0f;
-    pencil.hardness = 0.55f;
-    pencil.opacity = 0.92f;
-    pencil.flow = 0.62f;
-    pencil.spacing = 0.06f;
-    pencil.colorR = canvas::srgbToLinear(0.14f);
-    pencil.colorG = canvas::srgbToLinear(0.15f);
-    pencil.colorB = canvas::srgbToLinear(0.17f);
+    canvas::BrushSettings pencil; // Uses default HB Sketch (16px GraphitePencil)
 
+    // Light-pressure guide stroke (0.25) to verify tablet legibility
+    for (int i = 0; i <= 40; ++i) {
+        float t = static_cast<float>(i) / 40.0f;
+        canvas::StrokeSample s{-210.0f + t * 420.0f, 130.0f - t * 25.0f, 0.25f, 0.1f, 0.05f};
+        if (i == 0) engine.beginStroke(s);
+        engine.strokeTo(doc.activeLayer().grid, pencil, s, false, noClip);
+    }
+    engine.endStroke();
+
+    // Dynamic-pressure expressive arc (0.25 -> 0.95 -> 0.25)
     for (int i = 0; i <= 80; ++i) {
         float t = static_cast<float>(i) / 80.0f;
         float a = -2.4f + 4.4f * t;
-        float p = 0.25f + 0.75f * std::sin(t * 3.14159265f);
+        float p = 0.25f + 0.70f * std::sin(t * 3.14159265f);
         canvas::StrokeSample s{std::cos(a) * 180.0f, std::sin(a) * 105.0f, p, 0.2f, 0.1f};
         if (i == 0) engine.beginStroke(s);
         engine.strokeTo(doc.activeLayer().grid, pencil, s, false, noClip);
@@ -52,10 +53,14 @@ static void paintCaptureDemoPencilSketch(canvas::Document& doc, canvas::BrushEng
 
 struct HitTestContext {
     canvas::StudioState* state = nullptr;
+    bool* pointerBusy = nullptr;
 };
 
 static SDL_HitTestResult SDLCALL atelierHitTest(SDL_Window* win, const SDL_Point* area, void* data) {
     auto* ctx = static_cast<HitTestContext*>(data);
+    if (ctx && ctx->pointerBusy && *ctx->pointerBusy) {
+        return SDL_HITTEST_NORMAL;
+    }
     int w = 0, h = 0;
     SDL_GetWindowSize(win, &w, &h);
     const bool maximized = (SDL_GetWindowFlags(win) & SDL_WINDOW_MAXIMIZED) != 0;
@@ -94,6 +99,10 @@ int main(int argc, char** argv) {
         }
     }
 
+    SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
+    SDL_SetHint("SDL_BORDERLESS_WINDOWED_STYLE", "1");
+
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -126,9 +135,6 @@ int main(int argc, char** argv) {
     state.syncColorFromSRGB();
     canvas::applyStudioTheme(state.theme);
 
-    HitTestContext hitTestCtx{&state};
-    SDL_SetWindowHitTest(window, atelierHitTest, &hitTestCtx);
-
     canvas::GPURenderer renderer;
     if (!renderer.init(window, shaderDir)) {
         std::fprintf(stderr, "GPURenderer init failed.\n");
@@ -148,10 +154,19 @@ int main(int argc, char** argv) {
     bool running = true;
     bool isPainting = false;
     bool isPanning = false;
+    bool isZooming = false;
     bool spaceHeld = false;
+    bool ctrlHeld = false;
+    bool penInContact = false;
+    Uint64 lastPenEventNs = 0;
+    canvas::Vec2 lastPointerScreen{0.0f, 0.0f};
+    bool pointerBusy = false;
     int captureFrame = 0;
     double autosaveAccum = 0.0;
     Uint64 lastTick = SDL_GetTicksNS();
+
+    HitTestContext hitTestCtx{&state, &pointerBusy};
+    SDL_SetWindowHitTest(window, atelierHitTest, &hitTestCtx);
 
     if (!captureDir.empty()) {
         fs::create_directories(captureDir);
@@ -159,6 +174,10 @@ int main(int argc, char** argv) {
 
     bool penEraserTipActive = false;
     canvas::Vec2 lastSymSample{0.0f, 0.0f};
+    auto isPenRecentlyActive = [&](Uint64 nowNs) -> bool {
+        return penInContact || (lastPenEventNs != 0 && nowNs >= lastPenEventNs && (nowNs - lastPenEventNs) < 250'000'000ULL);
+    };
+
     auto stampWithSymmetry = [&](const canvas::StrokeSample& s, bool isFirst) {
         canvas::Layer& layer = doc.activeLayer();
         canvas::ClipRect clip = doc.activeClipRect();
@@ -200,19 +219,165 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto beginCanvasPointer = [&](float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/) {
+        lastPointerScreen = {sx, sy};
+        canvas::Vec2 cp = state.camera.screenToCanvas({sx, sy}, {io.DisplaySize.x, io.DisplaySize.y});
+        state.cursorCanvasPos = cp;
+        if (ctrlHeld && spaceHeld && isLeftOrPen) {
+            isZooming = true;
+            state.zoomAnchorScreen = {sx, sy};
+            state.isScrubZooming = true;
+        } else if (isMiddleButton || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
+            isPanning = true;
+        } else if (isLeftOrPen) {
+            if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
+                isPainting = true;
+                bool effEraser = state.brush.eraser || penEraserTipActive;
+                doc.beginTransaction(effEraser ? "Erase" : "Brush Stroke");
+                canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, state.lastTiltX, state.lastTiltY};
+                stampWithSymmetry(s, true);
+            } else if (state.activeTool == canvas::ToolKind::Eyedropper) {
+                float r, g, b, a;
+                doc.sampleCompositedLinear(static_cast<int32_t>(std::floor(cp.x)),
+                                           static_cast<int32_t>(std::floor(cp.y)), r, g, b, a);
+                if (a > 0.01f) {
+                    state.colorSRGB[0] = canvas::linearToSrgb(r);
+                    state.colorSRGB[1] = canvas::linearToSrgb(g);
+                    state.colorSRGB[2] = canvas::linearToSrgb(b);
+                    state.syncColorFromSRGB();
+                    state.showToast("Sampled color");
+                }
+            } else if (state.activeTool == canvas::ToolKind::Fill) {
+                size_t n = canvas::floodFill(doc, static_cast<int32_t>(std::floor(cp.x)),
+                                             static_cast<int32_t>(std::floor(cp.y)),
+                                             state.brush.colorR, state.brush.colorG, state.brush.colorB,
+                                             state.brush.opacity, state.fillTolerance);
+                state.showToast("Filled " + std::to_string(n) + " px");
+            } else if (state.activeTool == canvas::ToolKind::Text) {
+                auto& tl = doc.addLayer("Text Layer");
+                tl.textData.isTextLayer = true;
+                tl.textData.text = "Studio Note";
+                tl.textData.x = cp.x;
+                tl.textData.y = cp.y;
+                tl.textData.fontSize = 42.0f;
+                tl.textData.colorSRGB[0] = state.colorSRGB[0];
+                tl.textData.colorSRGB[1] = state.colorSRGB[1];
+                tl.textData.colorSRGB[2] = state.colorSRGB[2];
+                canvas::rasterizeTextLayer(tl);
+                doc.markAllCompositeDirty();
+                state.showToast("Created editable text layer");
+            } else if (state.activeTool == canvas::ToolKind::Line ||
+                       state.activeTool == canvas::ToolKind::Rect ||
+                       state.activeTool == canvas::ToolKind::Ellipse ||
+                       state.activeTool == canvas::ToolKind::SelectRect ||
+                       state.activeTool == canvas::ToolKind::SelectLasso) {
+                state.isDraggingPreview = true;
+                state.dragStartCanvas = cp;
+                state.dragEndCanvas = cp;
+                state.pendingLasso.clear();
+                state.pendingLasso.push_back(cp);
+            }
+        }
+        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview;
+    };
+
+    auto moveCanvasPointer = [&](float sx, float sy, bool /*fromPen*/) {
+        float dx = sx - lastPointerScreen.x;
+        float dy = sy - lastPointerScreen.y;
+        lastPointerScreen = {sx, sy};
+        state.cursorCanvasPos = state.camera.screenToCanvas({sx, sy}, {io.DisplaySize.x, io.DisplaySize.y});
+        if (isZooming) {
+            float factor = std::pow(1.007f, dx);
+            state.camera.zoomAtScreenPoint(factor, state.zoomAnchorScreen, {io.DisplaySize.x, io.DisplaySize.y});
+        } else if (isPanning) {
+            state.camera.panByScreenDelta({dx, dy});
+        } else if (isPainting) {
+            canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
+                                   state.lastPressure, state.lastTiltX, state.lastTiltY};
+            stampWithSymmetry(s, false);
+        } else if (state.isDraggingPreview) {
+            state.dragEndCanvas = state.cursorCanvasPos;
+            if (state.activeTool == canvas::ToolKind::SelectLasso) {
+                state.pendingLasso.push_back(state.cursorCanvasPos);
+            }
+        }
+    };
+
+    auto endCanvasPointer = [&](bool isLeftOrPen, bool isMiddleButton) {
+        if (isLeftOrPen) {
+            if (isZooming) {
+                isZooming = false;
+                state.isScrubZooming = false;
+            }
+            if (isPainting) {
+                isPainting = false;
+                brushEngine.endStroke();
+                doc.commitTransaction();
+            }
+            if (state.isDraggingPreview) {
+                state.isDraggingPreview = false;
+                if (state.activeTool == canvas::ToolKind::Line) {
+                    canvas::rasterizeLine(doc, brushEngine, state.brush,
+                                          state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                          state.dragEndCanvas.x, state.dragEndCanvas.y);
+                } else if (state.activeTool == canvas::ToolKind::Rect) {
+                    canvas::rasterizeRect(doc, brushEngine, state.brush,
+                                          state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                          state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
+                } else if (state.activeTool == canvas::ToolKind::Ellipse) {
+                    canvas::rasterizeEllipse(doc, brushEngine, state.brush,
+                                             state.dragStartCanvas.x, state.dragStartCanvas.y,
+                                             state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
+                } else if (state.activeTool == canvas::ToolKind::SelectRect) {
+                    state.selection.setRect(static_cast<int32_t>(std::floor(state.dragStartCanvas.x)),
+                                            static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
+                                            static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
+                                            static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
+                } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
+                    state.selection.setLasso(state.pendingLasso);
+                }
+            }
+        }
+        if (isMiddleButton || isPanning) {
+            isPanning = false;
+        }
+        pointerBusy = isPainting || isPanning || isZooming || state.isDraggingPreview;
+    };
+
     while (running) {
+        ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            const Uint64 evNow = SDL_GetTicksNS();
+            if (ev.type == SDL_EVENT_MOUSE_MOTION ||
+                ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                SDL_MouseID mwhich = (ev.type == SDL_EVENT_MOUSE_MOTION) ? ev.motion.which : ev.button.which;
+                if (mwhich == SDL_TOUCH_MOUSEID) {
+                    continue;
+                }
+                if (mwhich != SDL_PEN_MOUSEID && isPenRecentlyActive(evNow)) {
+                    // Ignore OS-promoted mouse echo while stylus is active so cursor never jumps
+                    continue;
+                }
+            }
+
             ImGui_ImplSDL3_ProcessEvent(&ev);
+
             if (ev.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                endCanvasPointer(true, true);
+                penInContact = false;
+                spaceHeld = false;
+                ctrlHeld = false;
             } else if (ev.type == SDL_EVENT_KEY_DOWN && !io.WantTextInput) {
-                bool ctrl = (ev.key.mod & SDL_KMOD_CTRL) != 0;
-                if (ctrl && ev.key.key == SDLK_Z) {
+                ctrlHeld = (ev.key.mod & SDL_KMOD_CTRL) != 0;
+                if (ctrlHeld && ev.key.key == SDLK_Z) {
                     if (doc.undo()) state.showToast("Undo");
-                } else if (ctrl && ev.key.key == SDLK_Y) {
+                } else if (ctrlHeld && ev.key.key == SDLK_Y) {
                     if (doc.redo()) state.showToast("Redo");
-                } else if (ctrl && ev.key.key == SDLK_S) {
+                } else if (ctrlHeld && ev.key.key == SDLK_S) {
                     if (canvas::atomicAutosaveICDraw(doc, state.camera, state.projectPath)) {
                         state.showToast(std::string("Saved ") + state.projectPath);
                     }
@@ -236,128 +401,74 @@ int main(int argc, char** argv) {
                 else if (ev.key.key == SDLK_LEFTBRACKET) state.brush.size = std::max(1.0f, state.brush.size * 0.85f);
                 else if (ev.key.key == SDLK_RIGHTBRACKET) state.brush.size = std::min(180.0f, state.brush.size * 1.15f);
             } else if (ev.type == SDL_EVENT_KEY_UP) {
+                ctrlHeld = (ev.key.mod & SDL_KMOD_CTRL) != 0;
                 if (ev.key.key == SDLK_SPACE) spaceHeld = false;
             } else if (ev.type == SDL_EVENT_MOUSE_WHEEL && !io.WantCaptureMouse) {
                 float factor = (ev.wheel.y > 0) ? 1.12f : (1.0f / 1.12f);
-                float mx, my;
-                SDL_GetMouseState(&mx, &my);
+                float mx = state.cursorScreenPos.x, my = state.cursorScreenPos.y;
+                if (!state.hasCursorPos) SDL_GetMouseState(&mx, &my);
                 state.camera.zoomAtScreenPoint(factor, {mx, my}, {io.DisplaySize.x, io.DisplaySize.y});
-            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !io.WantCaptureMouse) {
-                if (ev.button.which != SDL_PEN_MOUSEID) {
-                    state.lastPressure = 1.0f;
-                    state.lastTiltX = 0.0f;
-                    state.lastTiltY = 0.0f;
-                    penEraserTipActive = false;
+            } else if (ev.type == SDL_EVENT_PEN_MOTION) {
+                lastPenEventNs = evNow;
+                penEraserTipActive = (ev.pmotion.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
+                state.cursorScreenPos = {ev.pmotion.x, ev.pmotion.y};
+                state.hasCursorPos = true;
+                moveCanvasPointer(ev.pmotion.x, ev.pmotion.y, true);
+            } else if (ev.type == SDL_EVENT_PEN_AXIS) {
+                lastPenEventNs = evNow;
+                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) state.lastPressure = std::clamp(ev.paxis.value, 0.03f, 1.0f);
+                else if (ev.paxis.axis == SDL_PEN_AXIS_XTILT) state.lastTiltX = ev.paxis.value / 90.0f;
+                else if (ev.paxis.axis == SDL_PEN_AXIS_YTILT) state.lastTiltY = ev.paxis.value / 90.0f;
+            } else if (ev.type == SDL_EVENT_PEN_DOWN) {
+                lastPenEventNs = evNow;
+                penInContact = true;
+                penEraserTipActive = (ev.ptouch.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
+                state.cursorScreenPos = {ev.ptouch.x, ev.ptouch.y};
+                state.hasCursorPos = true;
+                if (!io.WantCaptureMouse &&
+                    !canvas::isPointOverStudioChrome(ev.ptouch.x, ev.ptouch.y, state, io.DisplaySize.x, io.DisplaySize.y)) {
+                    beginCanvasPointer(ev.ptouch.x, ev.ptouch.y, false, true, true);
                 }
-                canvas::Vec2 cp = state.camera.screenToCanvas({ev.button.x, ev.button.y}, {io.DisplaySize.x, io.DisplaySize.y});
-                if (ev.button.button == SDL_BUTTON_MIDDLE || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
-                    isPanning = true;
-                } else if (ev.button.button == SDL_BUTTON_LEFT) {
-                    if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
-                        isPainting = true;
-                        doc.beginTransaction(state.brush.eraser ? "Erase" : "Brush Stroke");
-                        canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, state.lastTiltX, state.lastTiltY};
-                        stampWithSymmetry(s, true);
-                    } else if (state.activeTool == canvas::ToolKind::Eyedropper) {
-                        float r, g, b, a;
-                        doc.sampleCompositedLinear(static_cast<int32_t>(std::floor(cp.x)),
-                                                   static_cast<int32_t>(std::floor(cp.y)), r, g, b, a);
-                        if (a > 0.01f) {
-                            state.colorSRGB[0] = canvas::linearToSrgb(r);
-                            state.colorSRGB[1] = canvas::linearToSrgb(g);
-                            state.colorSRGB[2] = canvas::linearToSrgb(b);
-                            state.syncColorFromSRGB();
-                            state.showToast("Sampled color");
-                        }
-                    } else if (state.activeTool == canvas::ToolKind::Fill) {
-                        size_t n = canvas::floodFill(doc, static_cast<int32_t>(std::floor(cp.x)),
-                                                     static_cast<int32_t>(std::floor(cp.y)),
-                                                     state.brush.colorR, state.brush.colorG, state.brush.colorB,
-                                                     state.brush.opacity, state.fillTolerance);
-                        state.showToast("Filled " + std::to_string(n) + " px");
-                    } else if (state.activeTool == canvas::ToolKind::Text) {
-                        auto& tl = doc.addLayer("Text Layer");
-                        tl.textData.isTextLayer = true;
-                        tl.textData.text = "Studio Note";
-                        tl.textData.x = cp.x;
-                        tl.textData.y = cp.y;
-                        tl.textData.fontSize = 42.0f;
-                        tl.textData.colorSRGB[0] = state.colorSRGB[0];
-                        tl.textData.colorSRGB[1] = state.colorSRGB[1];
-                        tl.textData.colorSRGB[2] = state.colorSRGB[2];
-                        canvas::rasterizeTextLayer(tl);
-                        doc.markAllCompositeDirty();
-                        state.showToast("Created editable text layer");
-                    } else if (state.activeTool == canvas::ToolKind::Line ||
-                               state.activeTool == canvas::ToolKind::Rect ||
-                               state.activeTool == canvas::ToolKind::Ellipse ||
-                               state.activeTool == canvas::ToolKind::SelectRect ||
-                               state.activeTool == canvas::ToolKind::SelectLasso) {
-                        state.isDraggingPreview = true;
-                        state.dragStartCanvas = cp;
-                        state.dragEndCanvas = cp;
-                        state.pendingLasso.clear();
-                        state.pendingLasso.push_back(cp);
+            } else if (ev.type == SDL_EVENT_PEN_UP) {
+                lastPenEventNs = evNow;
+                penInContact = false;
+                penEraserTipActive = (ev.ptouch.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
+                endCanvasPointer(true, false);
+            } else if (ev.type == SDL_EVENT_PEN_PROXIMITY_OUT) {
+                penInContact = false;
+                endCanvasPointer(true, false);
+            } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                if (ev.button.which != SDL_PEN_MOUSEID && !isPenRecentlyActive(evNow)) {
+                    state.cursorScreenPos = {ev.button.x, ev.button.y};
+                    state.hasCursorPos = true;
+                    if (!io.WantCaptureMouse &&
+                        !canvas::isPointOverStudioChrome(ev.button.x, ev.button.y, state, io.DisplaySize.x, io.DisplaySize.y)) {
+                        state.lastPressure = 1.0f;
+                        state.lastTiltX = 0.0f;
+                        state.lastTiltY = 0.0f;
+                        penEraserTipActive = false;
+                        beginCanvasPointer(ev.button.x, ev.button.y,
+                                           ev.button.button == SDL_BUTTON_MIDDLE,
+                                           ev.button.button == SDL_BUTTON_LEFT, false);
                     }
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (ev.button.button == SDL_BUTTON_LEFT) {
-                    if (isPainting) {
-                        isPainting = false;
-                        brushEngine.endStroke();
-                        doc.commitTransaction();
-                    }
-                    if (state.isDraggingPreview) {
-                        state.isDraggingPreview = false;
-                        if (state.activeTool == canvas::ToolKind::Line) {
-                            canvas::rasterizeLine(doc, brushEngine, state.brush,
-                                                  state.dragStartCanvas.x, state.dragStartCanvas.y,
-                                                  state.dragEndCanvas.x, state.dragEndCanvas.y);
-                        } else if (state.activeTool == canvas::ToolKind::Rect) {
-                            canvas::rasterizeRect(doc, brushEngine, state.brush,
-                                                  state.dragStartCanvas.x, state.dragStartCanvas.y,
-                                                  state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
-                        } else if (state.activeTool == canvas::ToolKind::Ellipse) {
-                            canvas::rasterizeEllipse(doc, brushEngine, state.brush,
-                                                     state.dragStartCanvas.x, state.dragStartCanvas.y,
-                                                     state.dragEndCanvas.x, state.dragEndCanvas.y, state.shapeFilled);
-                        } else if (state.activeTool == canvas::ToolKind::SelectRect) {
-                            state.selection.setRect(static_cast<int32_t>(std::floor(state.dragStartCanvas.x)),
-                                                    static_cast<int32_t>(std::floor(state.dragStartCanvas.y)),
-                                                    static_cast<int32_t>(std::ceil(state.dragEndCanvas.x)),
-                                                    static_cast<int32_t>(std::ceil(state.dragEndCanvas.y)));
-                        } else if (state.activeTool == canvas::ToolKind::SelectLasso) {
-                            state.selection.setLasso(state.pendingLasso);
-                        }
-                    }
-                }
-                if (ev.button.button == SDL_BUTTON_MIDDLE || isPanning) {
-                    isPanning = false;
+                if (ev.button.which != SDL_PEN_MOUSEID && !isPenRecentlyActive(evNow)) {
+                    endCanvasPointer(ev.button.button == SDL_BUTTON_LEFT,
+                                     ev.button.button == SDL_BUTTON_MIDDLE);
                 }
             } else if (ev.type == SDL_EVENT_MOUSE_MOTION) {
-                state.cursorCanvasPos = state.camera.screenToCanvas({ev.motion.x, ev.motion.y}, {io.DisplaySize.x, io.DisplaySize.y});
-                if (isPanning) {
-                    state.camera.panByScreenDelta({ev.motion.xrel, ev.motion.yrel});
-                } else if (isPainting) {
-                    canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
-                                           state.lastPressure, state.lastTiltX, state.lastTiltY};
-                    stampWithSymmetry(s, false);
-                } else if (state.isDraggingPreview) {
-                    state.dragEndCanvas = state.cursorCanvasPos;
-                    if (state.activeTool == canvas::ToolKind::SelectLasso) {
-                        state.pendingLasso.push_back(state.cursorCanvasPos);
-                    }
+                if (ev.motion.which != SDL_PEN_MOUSEID && !isPenRecentlyActive(evNow)) {
+                    state.cursorScreenPos = {ev.motion.x, ev.motion.y};
+                    state.hasCursorPos = true;
+                    moveCanvasPointer(ev.motion.x, ev.motion.y, false);
                 }
-            } else if (ev.type == SDL_EVENT_PEN_DOWN || ev.type == SDL_EVENT_PEN_UP) {
-                penEraserTipActive = (ev.ptouch.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
-            } else if (ev.type == SDL_EVENT_PEN_MOTION) {
-                penEraserTipActive = (ev.pmotion.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
-            } else if (ev.type == SDL_EVENT_PEN_AXIS) {
-                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) state.lastPressure = std::clamp(ev.paxis.value, 0.05f, 1.0f);
-                else if (ev.paxis.axis == SDL_PEN_AXIS_XTILT) state.lastTiltX = ev.paxis.value / 90.0f;
-                else if (ev.paxis.axis == SDL_PEN_AXIS_YTILT) state.lastTiltY = ev.paxis.value / 90.0f;
             }
         }
+
+        ctrlHeld = (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+        state.isZoomShortcutHeld = (ctrlHeld && spaceHeld);
+        state.isScrubZooming = isZooming;
 
         Uint64 now = SDL_GetTicksNS();
         double dt = static_cast<double>(now - lastTick) / 1e9;
@@ -376,6 +487,9 @@ int main(int argc, char** argv) {
 
         ImGui_ImplSDLGPU3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
+        if (state.hasCursorPos && isPenRecentlyActive(now)) {
+            io.AddMousePosEvent(state.cursorScreenPos.x, state.cursorScreenPos.y);
+        }
         ImGui::NewFrame();
 
         canvas::StudioActions actions;

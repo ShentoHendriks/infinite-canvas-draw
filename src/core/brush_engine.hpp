@@ -18,25 +18,25 @@ enum class BrushTipKind : int {
 };
 
 struct BrushSettings {
-    float size = 7.0f;           // Diameter in canvas pixels (HB Sketch default)
-    float hardness = 0.58f;      // 0..1
-    float opacity = 0.94f;       // 0..1
-    float flow = 0.54f;          // 0..1 per dab
-    float spacing = 0.07f;       // Fraction of diameter
+    float size = 16.0f;          // Diameter in canvas pixels (HB Sketch default)
+    float hardness = 0.62f;      // 0..1
+    float opacity = 0.98f;       // 0..1
+    float flow = 0.86f;          // 0..1 per dab
+    float spacing = 0.06f;       // Fraction of diameter
     float scatter = 0.0f;        // 0..2 fraction of radius
     float angleDeg = 0.0f;       // Tip rotation in degrees
     float roundness = 1.0f;      // 0.1..1.0 (for flat calligraphy / tilted pencil)
-    float stabilizer = 0.22f;    // 0..0.95 lazy mouse smoothing
+    float stabilizer = 0.18f;    // 0..0.95 lazy mouse smoothing
     bool pressureSize = true;
     bool pressureOpacity = true;
     bool tiltAngle = false;
     bool eraser = false;
     BrushTipKind tip = BrushTipKind::GraphitePencil;
 
-    // Linear RGB color (default graphite #24262B)
-    float colorR = srgbToLinear(0.14f);
-    float colorG = srgbToLinear(0.15f);
-    float colorB = srgbToLinear(0.17f);
+    // Linear RGB color (default graphite #1C1E24)
+    float colorR = srgbToLinear(0.11f);
+    float colorG = srgbToLinear(0.12f);
+    float colorB = srgbToLinear(0.14f);
 };
 
 struct StrokeSample {
@@ -81,6 +81,14 @@ public:
         active_ = false;
     }
 
+    static float effectiveBrushSize(const BrushSettings& b, float clampedPressure) noexcept {
+        if (!b.pressureSize) return b.size;
+        if (b.tip == BrushTipKind::GraphitePencil) {
+            return b.size * (0.52f + 0.48f * std::pow(clampedPressure, 0.65f));
+        }
+        return b.size * (0.28f + 0.72f * std::pow(clampedPressure, 0.80f));
+    }
+
     // Stamp a single dab at (cx, cy) onto grid
     void stampDab(SparseTileGrid& grid,
                   const BrushSettings& b,
@@ -92,12 +100,20 @@ public:
                   const TileTouchCallback& onTileTouch = nullptr) {
         float clampedPressure = std::clamp(pressure, 0.0f, 1.0f);
         float tiltMag = std::clamp(std::sqrt(tiltX * tiltX + tiltY * tiltY), 0.0f, 1.0f);
-        float effSize = b.size * (b.pressureSize ? (0.18f + 0.82f * clampedPressure) : 1.0f);
+        float effSize = effectiveBrushSize(b, clampedPressure);
         if (b.tip == BrushTipKind::GraphitePencil && tiltMag > 0.15f) {
             effSize *= (1.0f + 1.4f * (tiltMag - 0.15f) / 0.85f);
         }
         float radius = std::max(0.5f, effSize * 0.5f);
-        float effAlpha = b.opacity * b.flow * (b.pressureOpacity ? std::clamp(clampedPressure, 0.05f, 1.0f) : 1.0f);
+        float pAlpha = 1.0f;
+        if (b.pressureOpacity) {
+            if (b.tip == BrushTipKind::GraphitePencil) {
+                pAlpha = 0.42f + 0.58f * std::pow(clampedPressure, 0.55f);
+            } else {
+                pAlpha = 0.18f + 0.82f * std::pow(clampedPressure, 0.75f);
+            }
+        }
+        float effAlpha = b.opacity * b.flow * pAlpha;
         if (effAlpha <= 0.0005f) return;
 
         // Apply optional scatter
@@ -226,7 +242,7 @@ public:
         float dx = smoothX_ - lastSampleX_;
         float dy = smoothY_ - lastSampleY_;
         float dist = std::sqrt(dx * dx + dy * dy);
-        float effSize = b.size * (b.pressureSize ? (0.18f + 0.82f * std::clamp(s.pressure, 0.0f, 1.0f)) : 1.0f);
+        float effSize = effectiveBrushSize(b, std::clamp(s.pressure, 0.0f, 1.0f));
         float step = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
 
         if (dist + carryDist_ < step) {
@@ -303,14 +319,17 @@ private:
                 return (n > (0.35f + dist * 0.55f)) ? base : 0.0f;
             }
             case BrushTipKind::GraphitePencil: {
-                float coreStart = hardness * 0.65f;
+                float coreStart = hardness * 0.70f;
                 float radial = (dist <= coreStart) ? 1.0f : 1.0f - [&]() noexcept {
                     float t = std::clamp((dist - coreStart) / (1.0f - coreStart), 0.0f, 1.0f);
                     return t * t * (3.0f - 2.0f * t);
                 }();
                 float tooth = paperTooth(px, py);
-                float threshold = 0.62f - 0.48f * pressure + dist * 0.28f;
-                float toothCover = std::clamp((tooth - threshold) * 3.2f + 0.45f * pressure, 0.0f, 1.0f);
+                float pBoost = std::pow(std::clamp(pressure, 0.05f, 1.0f), 0.60f);
+                float grainFloor = 0.30f + 0.35f * pBoost;
+                float grainSpan  = 0.70f - 0.35f * pBoost;
+                float shapedTooth = std::clamp((tooth - 0.22f) / 0.56f, 0.0f, 1.0f);
+                float toothCover = std::clamp(grainFloor + grainSpan * shapedTooth - dist * 0.22f, 0.0f, 1.0f);
                 if (dist > 0.55f) {
                     float rimSpeckle = hashNoise(px * 3 + 7, py * 3 - 11);
                     toothCover *= std::clamp(0.45f + 0.55f * rimSpeckle, 0.0f, 1.0f);
