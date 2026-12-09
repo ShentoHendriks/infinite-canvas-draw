@@ -268,6 +268,21 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
         bg->AddText(labelPos, labelCol, ab.name.c_str());
     }
 
+    // Live frame-content preview while the frame is being moved (drawn above other layers,
+    // committed back into each layer's original stacking order on release).
+    if (state.isLiveFramePreview && state.liveFramePreviewTex != nullptr &&
+        state.liveFrameW > 0.0f && state.liveFrameH > 0.0f) {
+        const float x0 = state.liveFrameX;
+        const float y0 = state.liveFrameY;
+        const float x1 = x0 + state.liveFrameW;
+        const float y1 = y0 + state.liveFrameH;
+        bg->AddImageQuad((ImTextureID)state.liveFramePreviewTex,
+                         c2s({x0, y0}), c2s({x1, y0}), c2s({x1, y1}), c2s({x0, y1}),
+                         ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f),
+                         ImVec2(1.0f, 1.0f), ImVec2(0.0f, 1.0f),
+                         IM_COL32_WHITE);
+    }
+
     // 3. Symmetry Ruler Axes
     if (state.symmetry.mode != SymmetryMode::None) {
         ImU32 symCol = lightBg ? IM_COL32(5, 150, 105, 170) : IM_COL32(52, 211, 153, 150);

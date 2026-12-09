@@ -492,6 +492,7 @@ int main(int argc, char** argv) {
     std::vector<canvas::RGBA16F> liftedSelectionPixels;
     uint64_t liftedSelectionLayerId = 0;
     bool hasLiftedSelection = false;
+    std::vector<uint64_t> hiddenFramePreviewLayers;
     bool selectionBeforeActive = false;
     int32_t selectionBeforeRect[4] = {0, 0, 0, 0};
     canvas::Vec2 selectionMoveStart{0.0f, 0.0f};
@@ -675,6 +676,59 @@ int main(int argc, char** argv) {
         endSelectionPreview();
     };
 
+    auto beginFramePreview = [&](const canvas::Artboard& ab) {
+        if (ab.width <= 0 || ab.height <= 0) return;
+        if (static_cast<int64_t>(ab.width) * ab.height > 8000000) return;
+        std::vector<uint8_t> rgba;
+        if (!canvas::buildFramePreviewRGBA8(doc, ab.id, ab.x, ab.y, ab.width, ab.height, rgba)) return;
+        SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(rgba.data(), ab.width, ab.height);
+        if (!tex) return;
+        state.isLiveFramePreview = true;
+        state.liveFramePreviewTex = tex;
+        state.liveFrameX = static_cast<float>(ab.x);
+        state.liveFrameY = static_cast<float>(ab.y);
+        state.liveFrameW = static_cast<float>(ab.width);
+        state.liveFrameH = static_cast<float>(ab.height);
+
+        hiddenFramePreviewLayers.clear();
+        for (auto& l : doc.layers()) {
+            if (l && l->visible && l->frameId == ab.id) {
+                l->visible = false;
+                hiddenFramePreviewLayers.push_back(l->id);
+            }
+        }
+        doc.markAllCompositeDirty();
+    };
+
+    auto endFramePreview = [&]() {
+        if (!hiddenFramePreviewLayers.empty()) {
+            for (uint64_t id : hiddenFramePreviewLayers) {
+                for (auto& l : doc.layers()) {
+                    if (l && l->id == id) { l->visible = true; break; }
+                }
+            }
+            hiddenFramePreviewLayers.clear();
+            doc.markAllCompositeDirty();
+        }
+        state.isLiveFramePreview = false;
+        state.liveFramePreviewTex = nullptr;
+    };
+
+    auto cancelFrameMove = [&]() {
+        if (state.isLiveFramePreview) {
+            endFramePreview();
+        }
+        if (xformFrameId != 0) {
+            for (auto& ab : doc.artboards()) {
+                if (ab.id == xformFrameId) { ab = xformFrameBefore; break; }
+            }
+        }
+        xformFrameId = 0;
+        pendingFrameTranslateId = 0;
+        pendingFrameDx = 0;
+        pendingFrameDy = 0;
+    };
+
     struct SelectionSnapshot {
         bool beforeActive = false;
         int32_t before[4] = {0, 0, 0, 0};
@@ -725,6 +779,9 @@ int main(int argc, char** argv) {
             state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
             state.transformScale = 1.0f;
             cancelSelectionLift();
+        }
+        if (state.isLiveFramePreview) {
+            cancelFrameMove();
         }
     };
 
@@ -939,6 +996,7 @@ int main(int argc, char** argv) {
                             xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
                             xformFrameId = xformFrameBefore.id;
                             state.selectedImageLayerId = 0;
+                            beginFramePreview(xformFrameBefore);
                         }
                     } else if (canvas::Layer* imgLayer = selectedImageLayer()) {
                         const auto& img = imgLayer->imageData;
@@ -969,6 +1027,7 @@ int main(int argc, char** argv) {
                             xformFrameBefore = ab;
                             xformFrameId = ab.id;
                             state.selectedImageLayerId = 0;
+                            beginFramePreview(ab);
                             state.showRightDock = true;
                             hit = true;
                             break;
@@ -1179,6 +1238,10 @@ int main(int argc, char** argv) {
                     ab.y = newY;
                     ab.width = std::clamp(static_cast<int32_t>(std::round(nw)), 16, 16384);
                     ab.height = std::clamp(static_cast<int32_t>(std::round(nh)), 16, 16384);
+                    if (state.isLiveFramePreview) {
+                        state.liveFrameX = static_cast<float>(ab.x);
+                        state.liveFrameY = static_cast<float>(ab.y);
+                    }
                     if (dx != 0 || dy != 0) {
                         pendingFrameTranslateId = ab.id;
                         pendingFrameDx += dx;
@@ -1322,6 +1385,9 @@ int main(int argc, char** argv) {
                 pendingFrameTranslateId = 0;
                 pendingFrameDx = 0;
                 pendingFrameDy = 0;
+                if (state.isLiveFramePreview) {
+                    endFramePreview();
+                }
 
                 if (!selectTargetIsFrame && xformImageLayerId != 0 &&
                     selectedImageLayer() && selectedImageLayer()->id == xformImageLayerId) {
@@ -1451,6 +1517,7 @@ int main(int argc, char** argv) {
 
             if (ev.type == SDL_EVENT_QUIT) {
                 cancelActiveSelectionEdit();
+                cancelFrameMove();
                 running = false;
             } else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
                 endCanvasPointer(true, true);
@@ -1570,6 +1637,9 @@ int main(int argc, char** argv) {
                     state.transformScale = 1.0f;
                     cancelSelectionLift();
                 }
+                else if (ev.key.key == SDLK_ESCAPE && state.isLiveFramePreview) {
+                    cancelFrameMove();
+                }
                 else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
                 else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
                     // 100% actual size around the viewport center; keeps pan position, rotation and flips.
@@ -1678,7 +1748,7 @@ int main(int argc, char** argv) {
             autosaveAccum += dt;
             if (autosaveAccum >= 60.0) {
                 autosaveAccum = 0.0;
-                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection) {
+                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection && !state.isLiveFramePreview) {
                     saveDocTo(autosavePath);
                     persistSession();
                 }
@@ -1906,6 +1976,7 @@ int main(int argc, char** argv) {
         }
         if (actions.wantClose) {
             cancelActiveSelectionEdit();
+            cancelFrameMove();
             running = false;
         }
         state.isMaximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;

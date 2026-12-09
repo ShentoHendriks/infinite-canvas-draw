@@ -165,6 +165,13 @@ struct StudioState {
     // Live GPU preview while moving/scaling a pixel selection
     bool isLiveSelectionPreview = false;
     void* liveSelectionTex = nullptr;
+    // Live GPU preview while moving a frame's contents
+    bool isLiveFramePreview = false;
+    void* liveFramePreviewTex = nullptr;
+    float liveFrameX = 0.0f;
+    float liveFrameY = 0.0f;
+    float liveFrameW = 0.0f;
+    float liveFrameH = 0.0f;
     // Layer that was active before selecting an image/frame; restored when the selection clears
     uint64_t lastLayerBeforeSelection = 0;
 

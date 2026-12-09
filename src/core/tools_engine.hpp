@@ -372,6 +372,49 @@ inline bool buildLiftedPreviewRGBA8(const std::vector<RGBA16F>& lifted,
     return true;
 }
 
+inline bool buildFramePreviewRGBA8(const Document& doc,
+                                   uint64_t frameId,
+                                   int32_t x, int32_t y, int32_t w, int32_t h,
+                                   std::vector<uint8_t>& out) {
+    out.clear();
+    if (w <= 0 || h <= 0) return false;
+    const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
+    std::vector<float> linear(pixelCount * 4u, 0.0f);
+    bool any = false;
+
+    for (const auto& layer : doc.layers()) {
+        if (!layer || !layer->visible || layer->frameId != frameId ||
+            layer->opacity <= 0.0001f) {
+            continue;
+        }
+        for (int32_t row = 0; row < h; ++row) {
+            for (int32_t col = 0; col < w; ++col) {
+                const RGBA16F px = layer->grid.getPixel(x + col, y + row);
+                if (px.a == 0) continue;
+                any = true;
+                const size_t idx = static_cast<size_t>(row) * static_cast<size_t>(w) + static_cast<size_t>(col);
+                float sr, sg, sb, sa;
+                px.toLinear(sr, sg, sb, sa);
+                compositePixelLinear(linear[idx * 4u + 0u], linear[idx * 4u + 1u],
+                                     linear[idx * 4u + 2u], linear[idx * 4u + 3u],
+                                     sr, sg, sb, sa, layer->opacity, layer->blendMode);
+            }
+        }
+    }
+    if (!any) return false;
+
+    out.resize(pixelCount * 4u);
+    for (size_t i = 0; i < pixelCount; ++i) {
+        const float a = std::clamp(linear[i * 4u + 3u], 0.0f, 1.0f);
+        if (a <= 0.0005f) continue;
+        out[i * 4u + 0u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 0u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 1u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 1u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 2u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 2u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 3u] = static_cast<uint8_t>(std::round(a * 255.0f));
+    }
+    return true;
+}
+
 // --- Bounded Flood Fill (never hangs on infinite empty canvas or huge artboards) ---
 inline size_t floodFill(Document& doc,
                         int32_t startX, int32_t startY,
