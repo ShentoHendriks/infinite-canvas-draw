@@ -1,5 +1,6 @@
 #include "ui/studio_ui.hpp"
 #include "features/brush_presets.hpp"
+#include "ui/atelier_logo.hpp"
 #include "ui/studio_icons.hpp"
 #include "imgui.h"
 #include <algorithm>
@@ -682,11 +683,11 @@ void renderStudioUI(StudioState& state,
         hdl->AddLine(ImVec2(0.0f, headerH - 1.0f), ImVec2(io.DisplaySize.x, headerH - 1.0f),
                      IM_COL32(54, 52, 63, 210), 1.0f);
 
-        ImVec2 logoPos(14.0f, headerH * 0.5f);
-        ui::drawStudioIcon(hdl, logoPos, 14.0f, ui::StudioIcon::AtelierLogo, IM_COL32(59, 130, 246, 255), 1.0f);
+        ImVec2 logoPos(15.0f, headerH * 0.5f);
+        ui::drawAtelierLogo(hdl, logoPos, 17.0f, 1.0f);
 
         const float textH = ImGui::GetTextLineHeight();
-        ImGui::SetCursorPos(ImVec2(28.0f, (headerH - textH) * 0.5f));
+        ImGui::SetCursorPos(ImVec2(30.0f, (headerH - textH) * 0.5f));
         ImGui::TextUnformatted("Atelier");
 
         std::string docName = (state.projectPath[0] != '\0')
@@ -1092,25 +1093,135 @@ void renderStudioUI(StudioState& state,
                 if (!state.importedBrushes.empty()) {
                     ImGui::Spacing();
                     ImGui::TextDisabled("IMPORTED BRUSHES");
+                    int moveFrom = -1, moveTo = -1, deleteIdx = -1;
                     for (size_t i = 0; i < state.importedBrushes.size(); ++i) {
                         auto& imp = state.importedBrushes[i];
-                        const bool selected = (state.activeImportedBrushIdx == static_cast<int>(i));
-                        if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.145f, 0.388f, 0.922f, 1.0f));
-                        std::string label = imp.name + "##ImportedBrush" + std::to_string(i);
-                        if (ImGui::Button(label.c_str(), ImVec2(innerW, 24.0f))) {
-                            const float cr = state.brush.colorR;
-                            const float cg = state.brush.colorG;
-                            const float cb = state.brush.colorB;
-                            state.brush = imp.settings;
-                            state.brush.colorR = cr;
-                            state.brush.colorG = cg;
-                            state.brush.colorB = cb;
-                            state.brush.eraser = false;
-                            state.activeTool = ToolKind::Brush;
-                            state.activePresetIdx = -1;
-                            state.activeImportedBrushIdx = static_cast<int>(i);
+                        const int idx = static_cast<int>(i);
+                        const bool selected = (state.activeImportedBrushIdx == idx);
+                        ImVec2 rMin = ImGui::GetCursorScreenPos();
+                        const float rowH = 34.0f;
+                        ImDrawList* dl = ImGui::GetWindowDrawList();
+                        ImU32 rowBg = selected ? IM_COL32(37, 99, 235, 165) : IM_COL32(42, 42, 50, 210);
+                        dl->AddRectFilled(rMin, ImVec2(rMin.x + innerW, rMin.y + rowH), rowBg, 4.0f);
+
+                        const float iconSize = 28.0f;
+                        ImVec2 iMin(rMin.x + 4.0f, rMin.y + (rowH - iconSize) * 0.5f);
+                        ImVec2 iMax(iMin.x + iconSize, iMin.y + iconSize);
+                        dl->AddRectFilled(iMin, iMax, IM_COL32(26, 27, 32, 255), 3.0f);
+                        if (imp.iconTex != 0) {
+                            dl->AddImage(static_cast<ImTextureID>(imp.iconTex), iMin, iMax);
                         }
-                        if (selected) ImGui::PopStyleColor();
+
+                        if (state.renamingImportedBrushIdx == idx) {
+                            ImGui::SetCursorScreenPos(ImVec2(rMin.x + 38.0f,
+                                rMin.y + (rowH - ImGui::GetFrameHeight()) * 0.5f));
+                            ImGui::SetNextItemWidth(innerW - 42.0f);
+                            if (state.focusImportedBrushRename) {
+                                ImGui::SetKeyboardFocusHere();
+                                state.focusImportedBrushRename = false;
+                            }
+                            const bool commit = ImGui::InputText("##RenameImportedBrush",
+                                state.renameImportedBrushBuf, sizeof(state.renameImportedBrushBuf),
+                                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+                            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                                state.renamingImportedBrushIdx = -1;
+                            } else if (commit || (!ImGui::IsItemActive() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))) {
+                                std::string trimmed = state.renameImportedBrushBuf;
+                                while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+                                const size_t firstNonWs = trimmed.find_first_not_of(" \t");
+                                if (firstNonWs == std::string::npos) {
+                                    trimmed = "Brush " + std::to_string(idx + 1);
+                                } else if (firstNonWs > 0) {
+                                    trimmed = trimmed.substr(firstNonWs);
+                                }
+                                if (imp.name != trimmed) {
+                                    imp.name = std::move(trimmed);
+                                    state.brushLibraryDirty = true;
+                                }
+                                state.renamingImportedBrushIdx = -1;
+                            }
+                        } else {
+                            const float ty = rMin.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+                            dl->AddText(ImVec2(rMin.x + 38.0f, ty), IM_COL32(238, 240, 246, 250),
+                                        imp.name.c_str());
+
+                            ImGui::SetCursorScreenPos(rMin);
+                            const std::string rowId = "##ImportedBrushRow" + std::to_string(i);
+                            if (ImGui::InvisibleButton(rowId.c_str(), ImVec2(innerW, rowH))) {
+                                const float cr = state.brush.colorR;
+                                const float cg = state.brush.colorG;
+                                const float cb = state.brush.colorB;
+                                state.brush = imp.settings;
+                                state.brush.colorR = cr;
+                                state.brush.colorG = cg;
+                                state.brush.colorB = cb;
+                                state.brush.eraser = false;
+                                state.activeTool = ToolKind::Brush;
+                                state.activePresetIdx = -1;
+                                state.activeImportedBrushIdx = idx;
+                            }
+                            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                                state.renamingImportedBrushIdx = idx;
+                                std::snprintf(state.renameImportedBrushBuf,
+                                              sizeof(state.renameImportedBrushBuf), "%s", imp.name.c_str());
+                                state.focusImportedBrushRename = true;
+                            }
+                            if (ImGui::BeginPopupContextItem(("##ImportedBrushCtx" + std::to_string(i)).c_str())) {
+                                if (ImGui::MenuItem("Rename")) {
+                                    state.renamingImportedBrushIdx = idx;
+                                    std::snprintf(state.renameImportedBrushBuf,
+                                                  sizeof(state.renameImportedBrushBuf), "%s", imp.name.c_str());
+                                    state.focusImportedBrushRename = true;
+                                }
+                                ImGui::Separator();
+                                if (ImGui::MenuItem("Move Up", nullptr, false, idx > 0)) {
+                                    moveFrom = idx;
+                                    moveTo = idx - 1;
+                                }
+                                if (ImGui::MenuItem("Move Down", nullptr, false,
+                                        idx + 1 < static_cast<int>(state.importedBrushes.size()))) {
+                                    moveFrom = idx;
+                                    moveTo = idx + 1;
+                                }
+                                ImGui::Separator();
+                                if (ImGui::MenuItem("Delete")) deleteIdx = idx;
+                                ImGui::EndPopup();
+                            }
+                        }
+                    }
+
+                    if (moveFrom >= 0 && moveTo >= 0) {
+                        std::swap(state.importedBrushes[static_cast<size_t>(moveFrom)],
+                                  state.importedBrushes[static_cast<size_t>(moveTo)]);
+                        if (state.activeImportedBrushIdx == moveFrom) {
+                            state.activeImportedBrushIdx = moveTo;
+                        } else if (state.activeImportedBrushIdx == moveTo) {
+                            state.activeImportedBrushIdx = moveFrom;
+                        }
+                        state.brushLibraryDirty = true;
+                    }
+
+                    if (deleteIdx >= 0 && deleteIdx < static_cast<int>(state.importedBrushes.size())) {
+                        auto& victim = state.importedBrushes[static_cast<size_t>(deleteIdx)];
+                        if (victim.iconTex != 0) {
+                            state.pendingBrushTextureRelease.push_back(victim.iconTex);
+                        }
+                        if (!victim.iconFile.empty()) {
+                            state.pendingBrushFileRemove.push_back(victim.iconFile);
+                        }
+                        for (const auto& tipFile : victim.tipFiles) {
+                            if (!tipFile.empty()) state.pendingBrushFileRemove.push_back(tipFile);
+                        }
+                        state.importedBrushes.erase(state.importedBrushes.begin() + deleteIdx);
+                        if (state.activeImportedBrushIdx == deleteIdx) {
+                            state.activeImportedBrushIdx = -1;
+                        } else if (state.activeImportedBrushIdx > deleteIdx) {
+                            --state.activeImportedBrushIdx;
+                        }
+                        if (state.renamingImportedBrushIdx == deleteIdx) {
+                            state.renamingImportedBrushIdx = -1;
+                        }
+                        state.brushLibraryDirty = true;
                     }
                 }
             }

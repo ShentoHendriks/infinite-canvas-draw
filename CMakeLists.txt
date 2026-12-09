@@ -114,6 +114,7 @@ target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static freetype)
 # --- Pure Core + I/O Engine Library (zero GPU/UI dependencies) ---
 add_library(canvas_engine STATIC
     src/core/text_renderer.cpp
+    src/core/brush_library.cpp
     src/io/project_io.cpp
 )
 target_include_directories(canvas_engine PUBLIC
@@ -196,6 +197,7 @@ add_custom_target(compile_shaders ALL DEPENDS ${COMPILED_SHADERS})
 add_executable(infinite_canvas WIN32
     src/main.cpp
     src/gpu/gpu_renderer.cpp
+    src/ui/atelier_logo.cpp
     src/ui/studio_ui.cpp
 )
 add_dependencies(infinite_canvas compile_shaders)

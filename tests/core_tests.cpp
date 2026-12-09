@@ -1,4 +1,5 @@
 #include "core/brush_engine.hpp"
+#include "core/brush_library.hpp"
 #include "core/camera.hpp"
 #include "core/color_space.hpp"
 #include "core/document.hpp"
@@ -457,6 +458,47 @@ int main() {
         brushEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
         brushEngine.stampDab(brushDoc.activeLayer().grid, bs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
         CHECK(brushDoc.activeLayer().grid.getPixel(20, 16).a != 0, "Imported brush tip stamps pixels");
+
+        // Brush library persistence: tips, generated icon and settings round-trip.
+        {
+            const fs::path libDir = tmpDir / "brush_library";
+            canvas::BrushLibraryEntry entry;
+            entry.id = 7;
+            entry.name = "Test cloud";
+            entry.settings.size = 123.0f;
+            entry.settings.spacing = 0.45f;
+            entry.settings.randomRotation = 0.8f;
+            entry.settings.sizeJitter = 0.2f;
+            entry.settings.blendByDarken = true;
+            auto libTip = std::make_shared<canvas::BrushTipBitmap>();
+            libTip->width = 16;
+            libTip->height = 16;
+            libTip->alpha.assign(16u * 16u, 200);
+            entry.settings.customTip = libTip;
+            entry.settings.customTips = {libTip};
+
+            CHECK(canvas::persistBrushFiles(libDir.string(), entry),
+                  "Brush library writes tip and icon files");
+            CHECK(!entry.iconFile.empty() && !entry.tipFiles.empty(),
+                  "Brush library records icon and tip filenames");
+            CHECK(fs::exists(libDir / entry.iconFile),
+                  "Brush library icon exists on disk");
+            CHECK(canvas::saveBrushLibrary(libDir.string(), {entry}),
+                  "Brush library index saved");
+
+            std::vector<canvas::BrushLibraryEntry> loaded;
+            CHECK(canvas::loadBrushLibrary(libDir.string(), loaded) && loaded.size() == 1,
+                  "Brush library index loaded");
+            CHECK(!loaded.empty() && loaded[0].name == "Test cloud" &&
+                  std::abs(loaded[0].settings.size - 123.0f) < 0.01f &&
+                  std::abs(loaded[0].settings.spacing - 0.45f) < 0.001f &&
+                  loaded[0].settings.blendByDarken,
+                  "Brush library restores name and settings");
+            CHECK(!loaded.empty() && loaded[0].settings.customTips.size() == 1 &&
+                  loaded[0].settings.customTips[0]->width == 16,
+                  "Brush library restores the tip bitmap");
+        }
+
         fs::remove_all(tmpDir);
     }
 

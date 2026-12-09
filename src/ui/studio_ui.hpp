@@ -1,5 +1,6 @@
 #pragma once
 #include "core/brush_engine.hpp"
+#include "core/brush_library.hpp"
 #include "core/camera.hpp"
 #include "core/color_space.hpp"
 #include "core/document.hpp"
@@ -129,12 +130,15 @@ struct StudioState {
         if (colorHistory.size() > 16) colorHistory.resize(16);
     }
     int activePresetIdx = 0; // Default: HB Sketch
-    struct ImportedBrushPreset {
-        std::string name;
-        BrushSettings settings;
-    };
-    std::vector<ImportedBrushPreset> importedBrushes;
+    std::vector<BrushLibraryEntry> importedBrushes;
     int activeImportedBrushIdx = -1;
+    // Persisted brush-library mutations requested by the UI; main.cpp saves/releases textures.
+    bool brushLibraryDirty = false;
+    std::vector<uintptr_t> pendingBrushTextureRelease;
+    std::vector<std::string> pendingBrushFileRemove;
+    int renamingImportedBrushIdx = -1;
+    char renameImportedBrushBuf[128] = {};
+    bool focusImportedBrushRename = false;
     bool showMinimap = false; // Hidden by default for clean Procreate/CSP canvas space; toggleable
 
     // Custom frameless window state & drag hit-test bounds
