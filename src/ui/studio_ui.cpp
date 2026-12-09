@@ -377,6 +377,15 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
         bool hasSelBox = false;
         float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
         const int abIdx = doc.activeArtboardIndex();
+        const Layer* selImage = nullptr;
+        if (state.selectedImageLayerId != 0) {
+            for (const auto& l : doc.layers()) {
+                if (l && l->id == state.selectedImageLayerId && l->imageData.isImageLayer) {
+                    selImage = l.get();
+                    break;
+                }
+            }
+        }
         if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
             const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
             bx = static_cast<float>(ab.x);
@@ -384,8 +393,8 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
             bw = static_cast<float>(ab.width);
             bh = static_cast<float>(ab.height);
             hasSelBox = true;
-        } else if (!doc.layers().empty() && doc.activeLayer().imageData.isImageLayer) {
-            const auto& img = doc.activeLayer().imageData;
+        } else if (selImage) {
+            const auto& img = selImage->imageData;
             bx = img.x;
             by = img.y;
             bw = img.width;
@@ -1383,6 +1392,7 @@ void renderStudioUI(StudioState& state,
                 Layer& created = doc.addLayer(newName);
                 created.frameId = activeFrameId;
                 doc.recordLayerAdded(doc.layers().size() - 1);
+                state.selectedImageLayerId = 0;
                 doc.markModified();
                 state.renamingLayerIdx = -1;
             }
@@ -1394,6 +1404,7 @@ void renderStudioUI(StudioState& state,
                                      canDel ? "Delete Active Layer" : "Cannot delete last layer", true, 14.0f)) {
                 if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
                     doc.markModified();
+                    state.selectedImageLayerId = 0;
                     state.renamingLayerIdx = -1;
                 }
             }
@@ -1465,7 +1476,13 @@ void renderStudioUI(StudioState& state,
             }
 
             // Transform Inspector when Select tool has a Frame or Image Layer active
-            const bool hasSelImage = (!hasActiveFrame && !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer);
+            const bool hasSelImage = (!hasActiveFrame && state.selectedImageLayerId != 0 &&
+                [&]() {
+                    for (const auto& l : doc.layers()) {
+                        if (l && l->id == state.selectedImageLayerId && l->imageData.isImageLayer) return true;
+                    }
+                    return false;
+                }());
             if (state.activeTool == ToolKind::Select && (hasActiveFrame || hasSelImage)) {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
@@ -1500,7 +1517,12 @@ void renderStudioUI(StudioState& state,
                         doc.markModified();
                     }
                 } else {
-                    auto& layer = doc.activeLayer();
+                    Layer* selLayer = nullptr;
+                    for (auto& l : doc.layers()) {
+                        if (l && l->id == state.selectedImageLayerId) { selLayer = l.get(); break; }
+                    }
+                    if (!selLayer) selLayer = &doc.activeLayer();
+                    auto& layer = *selLayer;
                     auto& img = layer.imageData;
                     const float beforeX = img.x, beforeY = img.y, beforeW = img.width, beforeH = img.height;
                     int ix = static_cast<int>(std::round(img.x));
@@ -1557,6 +1579,7 @@ void renderStudioUI(StudioState& state,
                     }
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                         doc.setActiveArtboardIndex(static_cast<int>(fi));
+                        state.selectedImageLayerId = 0;
                         state.renamingLayerIdx = -1;
                     }
                     ui::drawStudioIcon(pdl, ImVec2(rowStart.x + 14.0f, rowStart.y + rowH * 0.5f),
@@ -1747,6 +1770,12 @@ void renderStudioUI(StudioState& state,
                     ImGui::InvisibleButton("##LayerRow", ImVec2(std::max(40.0f, availW - 30.0f), rowH));
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
                         doc.setActiveLayerIndex(idx);
+                        if (layer->imageData.isImageLayer) {
+                            doc.setActiveArtboardIndex(-1);
+                            state.selectedImageLayerId = layer->id;
+                        } else {
+                            state.selectedImageLayerId = 0;
+                        }
                     }
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                         state.renamingLayerIdx = static_cast<int>(idx);
@@ -1882,6 +1911,7 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::Button("Delete Frame", ImVec2(-1.0f, 22.0f))) {
                     doc.deleteFrameRecorded(static_cast<size_t>(activeAbIdx));
                     doc.markModified();
+                    state.selectedImageLayerId = 0;
                     state.renamingFrameIdx = -1;
                 }
                 ImGui::PopStyleVar();

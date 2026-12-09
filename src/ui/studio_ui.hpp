@@ -160,6 +160,8 @@ struct StudioState {
     float liveImgY = 0.0f;
     float liveImgW = 0.0f;
     float liveImgH = 0.0f;
+    // Image layer explicitly picked with the Select tool (0 = nothing selected)
+    uint64_t selectedImageLayerId = 0;
 
     // Project / Export paths
     char projectPath[256] = "Untitled.icdraw";
