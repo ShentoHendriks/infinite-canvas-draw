@@ -483,7 +483,15 @@ int main(int argc, char** argv) {
     bool running = true;
     bool isPainting = false;
     bool isMovingSelection = false;
+    bool isScalingSelection = false;
+    int selectionScaleHandle = -1;
+    float selScaleAnchorX = 0.0f, selScaleAnchorY = 0.0f;
+    float selScaleOrigCenterX = 0.0f, selScaleOrigCenterY = 0.0f;
+    float selScaleOrigW = 1.0f, selScaleOrigH = 1.0f;
+    float selScaleStartScale = 1.0f;
     canvas::Vec2 selectionMoveStart{0.0f, 0.0f};
+    float selectionMoveStartDX = 0.0f;
+    float selectionMoveStartDY = 0.0f;
     bool isPanning = false;
     bool isZooming = false;
     bool spaceHeld = false;
@@ -603,6 +611,26 @@ int main(int argc, char** argv) {
         if (state.selectedImageLayerId == 0) return;
         state.selectedImageLayerId = 0;
         restoreLayerBeforeSelection();
+    };
+
+    auto beginSelectionPreview = [&]() {
+        if (!state.selection.active || state.selection.w <= 0 || state.selection.h <= 0) return;
+        // Skip the live bitmap preview for enormous selections so memory stays bounded;
+        // the outline/handles still preview the transform in real time.
+        if (static_cast<int64_t>(state.selection.w) * state.selection.h > 8000000) return;
+        std::vector<uint8_t> rgba;
+        if (!canvas::buildSelectionPreviewRGBA8(doc, state.selection, rgba)) return;
+        SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(
+            rgba.data(), state.selection.w, state.selection.h);
+        if (tex) {
+            state.isLiveSelectionPreview = true;
+            state.liveSelectionTex = tex;
+        }
+    };
+
+    auto endSelectionPreview = [&]() {
+        state.isLiveSelectionPreview = false;
+        state.liveSelectionTex = nullptr;
     };
 
     auto getFbScale = [&]() -> float {
@@ -845,20 +873,84 @@ int main(int argc, char** argv) {
                         state.liveImgH = img.height;
                     }
                 }
-            } else if ((state.activeTool == canvas::ToolKind::SelectRect ||
-                        state.activeTool == canvas::ToolKind::Transform) &&
-                       state.selection.active && !state.selection.mask.empty() &&
-                       state.selection.contains(static_cast<int32_t>(std::floor(cp.x)),
-                                                 static_cast<int32_t>(std::floor(cp.y)))) {
-                // Drag inside an existing selection to move its pixels across all visible layers.
-                isMovingSelection = true;
-                selectionMoveStart = cp;
-                state.transformDX = 0.0f;
-                state.transformDY = 0.0f;
+            } else if (state.activeTool == canvas::ToolKind::SelectRect ||
+                       state.activeTool == canvas::ToolKind::Transform) {
+                bool started = false;
+                if (state.selection.active && !state.selection.mask.empty() &&
+                    state.selection.lassoPoints.empty()) {
+                    const float baseCx = static_cast<float>(state.selection.x) +
+                                         static_cast<float>(state.selection.w) * 0.5f;
+                    const float baseCy = static_cast<float>(state.selection.y) +
+                                         static_cast<float>(state.selection.h) * 0.5f;
+                    const float startCx = baseCx + state.transformDX;
+                    const float startCy = baseCy + state.transformDY;
+                    const float startHw = static_cast<float>(state.selection.w) * 0.5f * state.transformScale;
+                    const float startHh = static_cast<float>(state.selection.h) * 0.5f * state.transformScale;
+                    const float rot = state.transformRotDeg * 3.14159265f / 180.0f;
+                    const float cR = std::cos(rot), sR = std::sin(rot);
+                    auto selToScreen = [&](float lx, float ly) -> canvas::Vec2 {
+                        canvas::Vec2 p = state.camera.canvasToScreen(
+                            {startCx + lx * cR - ly * sR, startCy + lx * sR + ly * cR}, vpPhys());
+                        return {p.x / fb, p.y / fb};
+                    };
+                    const canvas::Vec2 hs[8] = {
+                        selToScreen(-startHw, -startHh),
+                        selToScreen(0.0f, -startHh),
+                        selToScreen(startHw, -startHh),
+                        selToScreen(startHw, 0.0f),
+                        selToScreen(startHw, startHh),
+                        selToScreen(0.0f, startHh),
+                        selToScreen(-startHw, startHh),
+                        selToScreen(-startHw, 0.0f)
+                    };
+                    int hitHandle = -1;
+                    for (int hi = 0; hi < 8; ++hi) {
+                        if (std::abs(sx - hs[hi].x) <= 8.0f && std::abs(sy - hs[hi].y) <= 8.0f) {
+                            hitHandle = hi;
+                            break;
+                        }
+                    }
+                    if (hitHandle >= 0) {
+                        isScalingSelection = true;
+                        selectionScaleHandle = hitHandle;
+                        selScaleOrigCenterX = startCx;
+                        selScaleOrigCenterY = startCy;
+                        selScaleOrigW = static_cast<float>(state.selection.w) * state.transformScale;
+                        selScaleOrigH = static_cast<float>(state.selection.h) * state.transformScale;
+                        selScaleStartScale = state.transformScale;
+                        const float ax[8] = {startCx + startHw, startCx, startCx - startHw, startCx - startHw,
+                                             startCx - startHw, startCx, startCx + startHw, startCx + startHw};
+                        const float ay[8] = {startCy + startHh, startCy + startHh, startCy + startHh, startCy,
+                                             startCy - startHh, startCy - startHh, startCy - startHh, startCy};
+                        selScaleAnchorX = ax[hitHandle];
+                        selScaleAnchorY = ay[hitHandle];
+                        state.transformDX = startCx - baseCx;
+                        state.transformDY = startCy - baseCy;
+                        beginSelectionPreview();
+                        started = true;
+                    } else if (cp.x >= state.selection.x && cp.x <= state.selection.x + state.selection.w &&
+                               cp.y >= state.selection.y && cp.y <= state.selection.y + state.selection.h) {
+                        // Drag inside an existing selection to move its pixels across all visible layers.
+                        isMovingSelection = true;
+                        selectionMoveStart = cp;
+                        selectionMoveStartDX = state.transformDX;
+                        selectionMoveStartDY = state.transformDY;
+                        beginSelectionPreview();
+                        started = true;
+                    }
+                }
+                if (!started) {
+                    state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                    state.transformScale = 1.0f;
+                    state.isDraggingPreview = true;
+                    state.dragStartCanvas = cp;
+                    state.dragEndCanvas = cp;
+                    state.pendingLasso.clear();
+                    state.pendingLasso.push_back(cp);
+                }
             } else if (state.activeTool == canvas::ToolKind::Line ||
                        state.activeTool == canvas::ToolKind::Rect ||
                        state.activeTool == canvas::ToolKind::Ellipse ||
-                       state.activeTool == canvas::ToolKind::SelectRect ||
                        state.activeTool == canvas::ToolKind::SelectLasso ||
                        state.activeTool == canvas::ToolKind::Frame) {
                 state.isDraggingPreview = true;
@@ -868,7 +960,7 @@ int main(int argc, char** argv) {
                 state.pendingLasso.push_back(cp);
             }
         }
-        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     auto moveCanvasPointer = [&](float sx, float sy, bool /*fromPen*/) {
@@ -974,8 +1066,32 @@ int main(int argc, char** argv) {
                 doc.markModified();
             }
         } else if (isMovingSelection) {
-            state.transformDX = state.cursorCanvasPos.x - selectionMoveStart.x;
-            state.transformDY = state.cursorCanvasPos.y - selectionMoveStart.y;
+            state.transformDX = selectionMoveStartDX + (state.cursorCanvasPos.x - selectionMoveStart.x);
+            state.transformDY = selectionMoveStartDY + (state.cursorCanvasPos.y - selectionMoveStart.y);
+        } else if (isScalingSelection) {
+            const bool hasX = (selectionScaleHandle != 1 && selectionScaleHandle != 5);
+            const bool hasY = (selectionScaleHandle != 3 && selectionScaleHandle != 7);
+            float factorX = 1.0f, factorY = 1.0f;
+            if (hasX && selScaleOrigW > 0.5f) {
+                factorX = std::abs(state.cursorCanvasPos.x - selScaleAnchorX) / selScaleOrigW;
+            }
+            if (hasY && selScaleOrigH > 0.5f) {
+                factorY = std::abs(state.cursorCanvasPos.y - selScaleAnchorY) / selScaleOrigH;
+            }
+            float factor = 1.0f;
+            if (hasX && hasY) factor = std::max(factorX, factorY);
+            else if (hasX) factor = factorX;
+            else if (hasY) factor = factorY;
+            const float startScale = std::max(0.05f, selScaleStartScale);
+            const float newScale = std::clamp(startScale * factor, 0.05f, 8.0f);
+            const float ratio = newScale / startScale;
+            const float newCx = selScaleAnchorX + (selScaleOrigCenterX - selScaleAnchorX) * ratio;
+            const float newCy = selScaleAnchorY + (selScaleOrigCenterY - selScaleAnchorY) * ratio;
+            const float baseCx = static_cast<float>(state.selection.x) + static_cast<float>(state.selection.w) * 0.5f;
+            const float baseCy = static_cast<float>(state.selection.y) + static_cast<float>(state.selection.h) * 0.5f;
+            state.transformScale = newScale;
+            state.transformDX = newCx - baseCx;
+            state.transformDY = newCy - baseCy;
         } else if (state.isDraggingPreview) {
             state.dragEndCanvas = state.cursorCanvasPos;
             if (state.activeTool == canvas::ToolKind::SelectLasso) {
@@ -998,21 +1114,44 @@ int main(int argc, char** argv) {
                 }
                 doc.commitTransaction();
             }
-            if (isMovingSelection) {
+            if (isMovingSelection || isScalingSelection) {
+                const bool wasScaling = isScalingSelection;
                 isMovingSelection = false;
+                isScalingSelection = false;
+                selectionScaleHandle = -1;
+                endSelectionPreview();
+
                 const float dx = state.transformDX;
                 const float dy = state.transformDY;
-                state.transformDX = 0.0f;
-                state.transformDY = 0.0f;
-                if (std::abs(dx) >= 0.5f || std::abs(dy) >= 0.5f) {
-                    size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, 1.0f, 0.0f);
+                const float scale = state.transformScale;
+                state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                state.transformScale = 1.0f;
+
+                const bool changed = wasScaling
+                    ? (std::abs(scale - 1.0f) > 0.001f)
+                    : (std::abs(dx) >= 0.5f || std::abs(dy) >= 0.5f);
+                if (changed) {
+                    const size_t movedLayers = canvas::transformVisibleSelection(doc, state.selection, dx, dy, scale, 0.0f);
                     if (movedLayers > 0) {
-                        state.selection.x += static_cast<int32_t>(std::llround(dx));
-                        state.selection.y += static_cast<int32_t>(std::llround(dy));
+                        if (wasScaling) {
+                            const float baseCx = static_cast<float>(state.selection.x) +
+                                                 static_cast<float>(state.selection.w) * 0.5f;
+                            const float baseCy = static_cast<float>(state.selection.y) +
+                                                 static_cast<float>(state.selection.h) * 0.5f;
+                            const int32_t newW = std::max(1, static_cast<int32_t>(std::lround(state.selection.w * scale)));
+                            const int32_t newH = std::max(1, static_cast<int32_t>(std::lround(state.selection.h * scale)));
+                            const int32_t newX = static_cast<int32_t>(std::lround(baseCx + dx - newW * 0.5f));
+                            const int32_t newY = static_cast<int32_t>(std::lround(baseCy + dy - newH * 0.5f));
+                            state.selection.setRect(newX, newY, newX + newW, newY + newH);
+                        } else {
+                            state.selection.x += static_cast<int32_t>(std::llround(dx));
+                            state.selection.y += static_cast<int32_t>(std::llround(dy));
+                        }
                         state.selectedImageLayerId = 0;
                         doc.markAllCompositeDirty();
                         doc.markModified();
-                        state.showToast("Moved selection on " + std::to_string(movedLayers) + " layer(s)");
+                        state.showToast(std::string(wasScaling ? "Scaled" : "Moved") +
+                                        " selection on " + std::to_string(movedLayers) + " layer(s)");
                     }
                 }
             }
@@ -1122,7 +1261,7 @@ int main(int argc, char** argv) {
         if (isMiddleButton || isPanning) {
             isPanning = false;
         }
-        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+        pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
     };
 
     while (running) {
@@ -1263,6 +1402,14 @@ int main(int argc, char** argv) {
                 else if (ev.key.key == SDLK_W) state.activeTool = canvas::ToolKind::SelectLasso;
                 else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
                 else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
+                else if (ev.key.key == SDLK_ESCAPE && (isMovingSelection || isScalingSelection)) {
+                    isMovingSelection = false;
+                    isScalingSelection = false;
+                    selectionScaleHandle = -1;
+                    state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+                    state.transformScale = 1.0f;
+                    endSelectionPreview();
+                }
                 else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
                 else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
                     // 100% actual size around the viewport center; keeps pan position, rotation and flips.

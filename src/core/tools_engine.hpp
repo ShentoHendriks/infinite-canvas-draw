@@ -273,6 +273,51 @@ inline size_t transformVisibleSelection(Document& doc,
     return layerCount;
 }
 
+// Composite the currently selected pixels of all visible layers into an RGBA8 preview image
+// (used for the live move/scale preview while dragging a rectangle selection).
+inline bool buildSelectionPreviewRGBA8(const Document& doc,
+                                       const SelectionMask& sel,
+                                       std::vector<uint8_t>& out) {
+    out.clear();
+    if (!sel.active || sel.w <= 0 || sel.h <= 0) return false;
+    const size_t pixelCount = static_cast<size_t>(sel.w) * static_cast<size_t>(sel.h);
+    std::vector<float> linear(pixelCount * 4u, 0.0f);
+
+    for (const auto& layer : doc.layers()) {
+        if (!layer || !layer->visible || layer->opacity <= 0.0001f) continue;
+        for (int32_t row = 0; row < sel.h; ++row) {
+            for (int32_t col = 0; col < sel.w; ++col) {
+                const size_t idx = static_cast<size_t>(row) * static_cast<size_t>(sel.w) + static_cast<size_t>(col);
+                if (sel.mask[idx] == 0) continue;
+                const RGBA16F px = layer->grid.getPixel(sel.x + col, sel.y + row);
+                if (px.a == 0) continue;
+                float sr, sg, sb, sa;
+                px.toLinear(sr, sg, sb, sa);
+                float& dr = linear[idx * 4u + 0u];
+                float& dg = linear[idx * 4u + 1u];
+                float& db = linear[idx * 4u + 2u];
+                float& da = linear[idx * 4u + 3u];
+                compositePixelLinear(dr, dg, db, da, sr, sg, sb, sa,
+                                     layer->opacity, layer->blendMode);
+            }
+        }
+    }
+
+    out.resize(pixelCount * 4u);
+    for (size_t i = 0; i < pixelCount; ++i) {
+        const float a = std::clamp(linear[i * 4u + 3u], 0.0f, 1.0f);
+        if (a <= 0.0005f) {
+            out[i * 4u + 0u] = out[i * 4u + 1u] = out[i * 4u + 2u] = out[i * 4u + 3u] = 0u;
+            continue;
+        }
+        out[i * 4u + 0u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 0u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 1u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 1u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 2u] = static_cast<uint8_t>(std::round(std::clamp(linearToSrgb(linear[i * 4u + 2u]), 0.0f, 1.0f) * 255.0f));
+        out[i * 4u + 3u] = static_cast<uint8_t>(std::round(a * 255.0f));
+    }
+    return true;
+}
+
 // --- Bounded Flood Fill (never hangs on infinite empty canvas or huge artboards) ---
 inline size_t floodFill(Document& doc,
                         int32_t startX, int32_t startY,

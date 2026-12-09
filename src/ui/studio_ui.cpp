@@ -298,35 +298,68 @@ void drawCanvasOverlays(const StudioState& state, const Document& doc, ImVec2 vp
     // 4. Active Selection Outline & Transform Preview
     ImDrawList* fg = ImGui::GetForegroundDrawList();
     if (state.selection.active) {
-        ImU32 selCol = IM_COL32(217, 119, 6, 235);
-        if (state.selection.lassoPoints.size() >= 3) {
+        const ImU32 selCol = IM_COL32(217, 119, 6, 235);
+        const bool isRect = (state.selection.lassoPoints.size() < 3);
+        const float selCX = static_cast<float>(state.selection.x) + static_cast<float>(state.selection.w) * 0.5f + state.transformDX;
+        const float selCY = static_cast<float>(state.selection.y) + static_cast<float>(state.selection.h) * 0.5f + state.transformDY;
+        const float hw = static_cast<float>(state.selection.w) * 0.5f * state.transformScale;
+        const float hh = static_cast<float>(state.selection.h) * 0.5f * state.transformScale;
+        const float rad = state.transformRotDeg * 3.14159265f / 180.0f;
+        const float cs = std::cos(rad), sn = std::sin(rad);
+        auto xcorner = [&](float lx, float ly) -> ImVec2 {
+            return c2s({selCX + lx * cs - ly * sn, selCY + lx * sn + ly * cs});
+        };
+
+        if (!isRect) {
             std::vector<ImVec2> pts;
             pts.reserve(state.selection.lassoPoints.size());
-            for (const auto& p : state.selection.lassoPoints) {
-                pts.push_back(c2s(p));
-            }
+            for (const auto& p : state.selection.lassoPoints) pts.push_back(c2s(p));
             fg->AddPolyline(pts.data(), static_cast<int>(pts.size()), selCol, ImDrawFlags_Closed, 1.8f);
         } else {
-            fg->AddQuad(c2s({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y)}),
-                        c2s({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y)}),
-                        c2s({static_cast<float>(state.selection.x + state.selection.w), static_cast<float>(state.selection.y + state.selection.h)}),
-                        c2s({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y + state.selection.h)}),
-                        selCol, 1.8f);
-        }
+            const ImVec2 c0 = xcorner(-hw, -hh);
+            const ImVec2 c1 = xcorner(hw, -hh);
+            const ImVec2 c2 = xcorner(hw, hh);
+            const ImVec2 c3 = xcorner(-hw, hh);
 
-        if (state.activeTool == ToolKind::Transform) {
-            float cx = static_cast<float>(state.selection.x) + static_cast<float>(state.selection.w) * 0.5f;
-            float cy = static_cast<float>(state.selection.y) + static_cast<float>(state.selection.h) * 0.5f;
-            float hw = static_cast<float>(state.selection.w) * 0.5f * state.transformScale;
-            float hh = static_cast<float>(state.selection.h) * 0.5f * state.transformScale;
-            float rad = state.transformRotDeg * 3.14159265f / 180.0f;
-            float c = std::cos(rad), s = std::sin(rad);
-            auto xformCorner = [&](float lx, float ly) -> ImVec2 {
-                return c2s({cx + state.transformDX + lx * c - ly * s,
-                            cy + state.transformDY + lx * s + ly * c});
-            };
-            fg->AddQuad(xformCorner(-hw, -hh), xformCorner(hw, -hh), xformCorner(hw, hh), xformCorner(-hw, hh),
-                        IM_COL32(37, 99, 235, 235), 2.0f);
+            // Hide the original pixels and draw the lifted selection image while dragging.
+            if (state.isLiveSelectionPreview && state.liveSelectionTex && state.selection.lassoPoints.empty()) {
+                const float bgR = std::clamp(state.canvasBgSRGB[0], 0.0f, 1.0f);
+                const float bgG = std::clamp(state.canvasBgSRGB[1], 0.0f, 1.0f);
+                const float bgB = std::clamp(state.canvasBgSRGB[2], 0.0f, 1.0f);
+                const ImU32 bgCol = IM_COL32(static_cast<int>(bgR * 255.0f),
+                                             static_cast<int>(bgG * 255.0f),
+                                             static_cast<int>(bgB * 255.0f), 255);
+                bg->AddRectFilled(c2s({static_cast<float>(state.selection.x), static_cast<float>(state.selection.y)}),
+                                  c2s({static_cast<float>(state.selection.x + state.selection.w),
+                                       static_cast<float>(state.selection.y + state.selection.h)}),
+                                  bgCol);
+                bg->AddImageQuad((ImTextureID)state.liveSelectionTex,
+                                 c0, c1, c2, c3,
+                                 ImVec2(0.0f, 0.0f), ImVec2(1.0f, 0.0f),
+                                 ImVec2(1.0f, 1.0f), ImVec2(0.0f, 1.0f),
+                                 IM_COL32_WHITE);
+            }
+
+            fg->AddQuad(c0, c1, c2, c3, selCol, 1.8f);
+
+            if (state.activeTool == ToolKind::SelectRect || state.activeTool == ToolKind::Transform) {
+                const ImVec2 handles[8] = {
+                    c0,
+                    ImVec2((c0.x + c1.x) * 0.5f, (c0.y + c1.y) * 0.5f),
+                    c1,
+                    ImVec2((c1.x + c2.x) * 0.5f, (c1.y + c2.y) * 0.5f),
+                    c2,
+                    ImVec2((c2.x + c3.x) * 0.5f, (c2.y + c3.y) * 0.5f),
+                    c3,
+                    ImVec2((c3.x + c0.x) * 0.5f, (c3.y + c0.y) * 0.5f)
+                };
+                for (const ImVec2& h : handles) {
+                    fg->AddRectFilled(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
+                                      IM_COL32(255, 255, 255, 255), 1.0f);
+                    fg->AddRect(ImVec2(h.x - 4.0f, h.y - 4.0f), ImVec2(h.x + 4.0f, h.y + 4.0f),
+                                selCol, 1.0f, 0, 1.5f);
+                }
+            }
         }
     }
 
