@@ -224,7 +224,11 @@ add_custom_command(TARGET infinite_canvas POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/lucide.ttf"
         "$<TARGET_FILE_DIR:infinite_canvas>/assets/fonts/lucide.ttf"
-    COMMENT "Bundling SF-Pro-Text-Regular.otf and lucide.ttf next to infinite_canvas.exe"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:infinite_canvas>/assets/brushes"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/brushes/hb_sketch.abr"
+        "$<TARGET_FILE_DIR:infinite_canvas>/assets/brushes/hb_sketch.abr"
+    COMMENT "Bundling fonts and the default HB Sketch brush"
 )
 
 if(MSVC)

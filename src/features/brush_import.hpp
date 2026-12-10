@@ -293,8 +293,16 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
     std::vector<ImportedBrush> result;
     BeReader r(data);
     const uint8_t* sig = r.raw(4);
-    if (!sig || std::memcmp(sig, "8BIM", 4) != 0) return result;
-    const uint16_t version = r.u16();
+    if (!sig) return result;
+    uint16_t version = 0;
+    if (std::memcmp(sig, "8BIM", 4) == 0) {
+        version = r.u16();
+    } else {
+        // Some exported ABRs omit the leading "8BIM" and start at version/subversion.
+        r.seek(0);
+        version = r.u16();
+        if (version == 0 || version > 100) return result;
+    }
     std::string baseName = path;
     const size_t slash = baseName.find_last_of("/\\");
     if (slash != std::string::npos) baseName = baseName.substr(slash + 1);

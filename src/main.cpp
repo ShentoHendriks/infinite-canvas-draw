@@ -1,6 +1,7 @@
 #include "core/brush_engine.hpp"
 #include "core/brush_library.hpp"
 #include "features/brush_import.hpp"
+#include "features/brush_presets.hpp"
 #include "core/camera.hpp"
 #include "core/color_space.hpp"
 #include "core/document.hpp"
@@ -366,6 +367,18 @@ int main(int argc, char** argv) {
     std::string shaderDir = (exeDir / "shaders").string();
     if (!fs::exists(shaderDir)) shaderDir = "build/shaders";
 
+    // Install the bundled ABR as the default HB Sketch pencil preset.
+    {
+        std::string hbAbr = (exeDir / "assets" / "brushes" / "hb_sketch.abr").string();
+        if (!fs::exists(hbAbr)) hbAbr = "assets/brushes/hb_sketch.abr";
+        if (fs::exists(hbAbr)) {
+            auto abr = canvas::features::importBrushFile(hbAbr);
+            if (!abr.empty()) {
+                canvas::features::installPresetTip(0, abr[0].settings, true);
+            }
+        }
+    }
+
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -492,6 +505,14 @@ int main(int argc, char** argv) {
         if (ts.customPresetBrushes.size() == 9) {
             for (size_t i = 0; i < 9; ++i) state.customPresetBrushes[i] = ts.customPresetBrushes[i];
             state.customPresetsInitialized = true;
+            // Older projects saved HB Sketch without the bundled custom tip; attach it now
+            // while keeping the project's own size/opacity settings.
+            const auto& defaultPresets = canvas::features::studioBrushPresets();
+            if (state.customPresetBrushes[0].customTip == nullptr &&
+                defaultPresets[0].customTip != nullptr) {
+                state.customPresetBrushes[0].customTip = defaultPresets[0].customTip;
+                state.customPresetBrushes[0].tip = defaultPresets[0].tip;
+            }
             state.brush = state.customPresetBrushes[static_cast<size_t>(state.activePresetIdx)];
         }
         state.syncColorFromSRGB();

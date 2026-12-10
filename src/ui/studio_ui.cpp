@@ -843,6 +843,10 @@ void renderStudioUI(StudioState& state,
                     features::applyPresetToBrush(presets[i], state.customPresetBrushes[i]);
                 }
                 state.customPresetsInitialized = true;
+                if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
+                    // Adopt the preset's tip (e.g. the installed HB Sketch pencil) as the default.
+                    state.brush = state.customPresetBrushes[state.activePresetIdx];
+                }
             }
             // Keep active preset's customized settings synced (including [ / ] size shortcuts)
             if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
@@ -888,9 +892,18 @@ void renderStudioUI(StudioState& state,
                     state.subToolCategory = cat;
                 }
             };
-            const bool brushMode = (state.activeTool == ToolKind::Brush && !state.brush.eraser);
-            const bool isPenActive = brushMode && (state.brush.tip == BrushTipKind::HardRound || state.brush.tip == BrushTipKind::FlatCalligraphy);
-            const bool isPencilActive = brushMode && isGraphiteTip(state.brush.tip);
+            const bool importedActive = (state.activeImportedBrushIdx >= 0);
+            const bool brushMode =
+                (state.activeTool == ToolKind::Brush && !state.brush.eraser && !importedActive);
+            const bool isPenActive = brushMode &&
+                (state.brush.tip == BrushTipKind::HardRound ||
+                 state.brush.tip == BrushTipKind::FlatCalligraphy);
+            const bool activePresetPencil =
+                (state.activePresetIdx >= 0 &&
+                 state.activePresetIdx < static_cast<int>(presets.size()) &&
+                 presets[state.activePresetIdx].pencil);
+            const bool isPencilActive =
+                brushMode && (isGraphiteTip(state.brush.tip) || activePresetPencil);
             const bool isBrushActive = brushMode && !isPenActive && !isPencilActive;
 
             drawPresetToolBtn("T_Pen",    ui::StudioIcon::Pen,    state.lastPenPresetIdx,    2, isPenActive,    "Pen (Inker)");
@@ -899,7 +912,7 @@ void renderStudioUI(StudioState& state,
 
             // Imported / custom brushes, directly below the standard brush.
             {
-                const bool customActive = state.customBrushMode;
+                const bool customActive = state.customBrushMode || importedActive;
                 if (ui::studioIconButton("T_CustomBrush", ui::StudioIcon::CustomBrush,
                                          ImVec2(30.0f, 30.0f), customActive,
                                          "Custom brushes")) {
@@ -1045,7 +1058,12 @@ void renderStudioUI(StudioState& state,
             // --- 1. SUB TOOL PRESET LIST (filtered to active tool group only) ---
             if (!state.customBrushMode) {
                 static StrokePreviewCache sPresetCaches[16];
-                const bool showPencils = (state.activeTool == ToolKind::Brush && isGraphiteTip(state.brush.tip));
+                const bool activePresetPencil =
+                    (state.activePresetIdx >= 0 &&
+                     state.activePresetIdx < static_cast<int>(presets.size()) &&
+                     presets[state.activePresetIdx].pencil);
+                const bool showPencils = (state.activeTool == ToolKind::Brush &&
+                                          (isGraphiteTip(state.brush.tip) || activePresetPencil));
                 const bool showPens    = (state.activeTool == ToolKind::Brush &&
                                           (state.brush.tip == BrushTipKind::HardRound || state.brush.tip == BrushTipKind::FlatCalligraphy));
                 const bool showBrushes = (state.activeTool == ToolKind::Brush && !showPencils && !showPens);
@@ -1054,7 +1072,7 @@ void renderStudioUI(StudioState& state,
                 int shownCount = 0;
                 for (size_t i = 0; i < presets.size(); ++i) {
                     const auto& pr = presets[i];
-                    const bool prPencil = !pr.eraser && isGraphiteTip(pr.tip);
+                    const bool prPencil = !pr.eraser && (pr.pencil || isGraphiteTip(pr.tip));
                     const bool prPen    = !pr.eraser && (pr.tip == BrushTipKind::HardRound || pr.tip == BrushTipKind::FlatCalligraphy);
                     const bool prBrush  = !pr.eraser && !prPencil && !prPen;
                     const bool prEraser = pr.eraser;
@@ -1075,6 +1093,7 @@ void renderStudioUI(StudioState& state,
 
                     BrushSettings pbs;
                     pbs.tip = pr.tip;
+                    pbs.customTip = pr.customTip;
                     pbs.size = pr.size;
                     pbs.hardness = pr.hardness;
                     pbs.opacity = pr.opacity;

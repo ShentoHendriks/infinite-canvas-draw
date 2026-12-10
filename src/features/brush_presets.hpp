@@ -2,6 +2,7 @@
 #include "core/brush_engine.hpp"
 #include "imgui.h"
 #include <array>
+#include <memory>
 
 namespace canvas::features {
 
@@ -17,11 +18,13 @@ struct BrushPreset {
     float stabilizer;
     bool eraser;
     float pressureGamma;
+    std::shared_ptr<const BrushTipBitmap> customTip;
+    bool pencil = false; // pencil-category hint for custom-tip presets
 };
 
-inline const std::array<BrushPreset, 9>& studioBrushPresets() noexcept {
-    static const std::array<BrushPreset, 9> kPresets = {{
-        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.96f, 0.88f, 0.08f, 0.00f, 0.16f, false, 1.05f},
+inline std::array<BrushPreset, 9>& mutableStudioBrushPresets() noexcept {
+    static std::array<BrushPreset, 9> kPresets = {{
+        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.96f, 0.88f, 0.08f, 0.00f, 0.16f, false, 1.05f, {}, true},
         {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.18f, false, 1.00f},
         {"0.5 Mech",    BrushTipKind::GraphiteMech,     5.0f, 0.82f, 0.98f, 0.92f, 0.08f, 0.00f, 0.24f, false, 1.08f},
         {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.40f, false, 1.00f},
@@ -34,8 +37,22 @@ inline const std::array<BrushPreset, 9>& studioBrushPresets() noexcept {
     return kPresets;
 }
 
+inline const std::array<BrushPreset, 9>& studioBrushPresets() noexcept {
+    return mutableStudioBrushPresets();
+}
+
+// Installs a custom tip into a studio preset (used for the default HB Sketch pencil).
+inline void installPresetTip(int index, const BrushSettings& src, bool pencilCategory) {
+    auto& presets = mutableStudioBrushPresets();
+    if (index < 0 || index >= static_cast<int>(presets.size())) return;
+    BrushPreset& p = presets[static_cast<size_t>(index)];
+    p.customTip = src.customTip;
+    p.tip = BrushTipKind::SoftRound; // use the custom-tip engine path
+    p.pencil = pencilCategory;
+}
+
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
-    brush.customTip.reset();
+    brush.customTip = p.customTip;
     brush.tip = p.tip;
     brush.size = p.size;
     brush.hardness = p.hardness;
@@ -61,7 +78,7 @@ inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, in
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
         }
         if (ImGui::Button(presets[i].name, ImVec2(btnW, 25.0f))) {
-            brush.customTip.reset();
+            brush.customTip = presets[i].customTip;
             brush.tip = presets[i].tip;
             brush.size = presets[i].size;
             brush.hardness = presets[i].hardness;
