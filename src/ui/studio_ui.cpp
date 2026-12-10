@@ -859,6 +859,7 @@ void renderStudioUI(StudioState& state,
                 state.brush.colorB = cb;
                 state.activePresetIdx = targetIdx;
                 state.activeImportedBrushIdx = -1;
+                state.customBrushMode = false;
                 state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
             };
 
@@ -867,6 +868,7 @@ void renderStudioUI(StudioState& state,
                 if (ui::studioIconButton(id, icon, ImVec2(30.0f, 30.0f), active, tip)) {
                     state.activeTool = k;
                     state.brush.eraser = (k == ToolKind::Eraser);
+                    state.customBrushMode = false;
                 }
             };
 
@@ -897,13 +899,13 @@ void renderStudioUI(StudioState& state,
 
             // Imported / custom brushes, directly below the standard brush.
             {
-                const bool customActive = (state.activeImportedBrushIdx >= 0);
+                const bool customActive = state.customBrushMode;
                 if (ui::studioIconButton("T_CustomBrush", ui::StudioIcon::CustomBrush,
                                          ImVec2(30.0f, 30.0f), customActive,
-                                         "Imported brushes")) {
-                    if (state.importedBrushes.empty()) {
-                        state.showToast("No imported brushes yet - use Import ABR / SUT Brush");
-                    } else {
+                                         "Custom brushes")) {
+                    state.customBrushMode = !state.customBrushMode;
+                    state.showLeftSubSidebar = true;
+                    if (state.customBrushMode && !state.importedBrushes.empty()) {
                         int target = state.activeImportedBrushIdx;
                         if (target < 0 || target >= static_cast<int>(state.importedBrushes.size())) {
                             target = 0;
@@ -920,8 +922,6 @@ void renderStudioUI(StudioState& state,
                         state.activeTool = ToolKind::Brush;
                         state.activePresetIdx = -1;
                         state.activeImportedBrushIdx = target;
-                        state.subToolCategory = 1;
-                        state.showLeftSubSidebar = true;
                     }
                 }
             }
@@ -1031,7 +1031,7 @@ void renderStudioUI(StudioState& state,
 
             // Top collapse bar
             ImGui::SetCursorPos(ImVec2(8.0f, 4.0f));
-            ImGui::TextUnformatted("Sub Tool");
+            ImGui::TextUnformatted(state.customBrushMode ? "Custom Brushes" : "Sub Tool");
             ImGui::SameLine(sbW - 30.0f);
             if (ImGui::Button("<<##HideCSP", ImVec2(24.0f, 18.0f))) {
                 state.showLeftSubSidebar = false;
@@ -1043,7 +1043,7 @@ void renderStudioUI(StudioState& state,
             const auto& presets = features::studioBrushPresets();
 
             // --- 1. SUB TOOL PRESET LIST (filtered to active tool group only) ---
-            {
+            if (!state.customBrushMode) {
                 static StrokePreviewCache sPresetCaches[16];
                 const bool showPencils = (state.activeTool == ToolKind::Brush && isGraphiteTip(state.brush.tip));
                 const bool showPens    = (state.activeTool == ToolKind::Brush &&
@@ -1100,6 +1100,7 @@ void renderStudioUI(StudioState& state,
                         state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
                         state.activePresetIdx = static_cast<int>(i);
                         state.activeImportedBrushIdx = -1;
+                        state.customBrushMode = false;
                         if (prEraser) state.lastEraserPresetIdx = static_cast<int>(i);
                         else if (prPencil) state.lastPencilPresetIdx = static_cast<int>(i);
                         else if (prPen) state.lastPenPresetIdx = static_cast<int>(i);
@@ -1121,9 +1122,17 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetTooltip("Import Photoshop .abr, Clip Studio .sut, or a PNG/JPG brush tip");
                 }
-                if (!state.importedBrushes.empty()) {
-                    ImGui::Spacing();
+                ImGui::Spacing();
+                if (state.customBrushMode) {
+                    ImGui::TextDisabled("ONLY YOUR CUSTOM BRUSHES");
+                } else {
                     ImGui::TextDisabled("IMPORTED BRUSHES");
+                }
+                if (state.importedBrushes.empty()) {
+                    ImGui::TextDisabled(state.customBrushMode
+                        ? "No custom brushes yet - import one below."
+                        : "No imported brushes yet.");
+                } else {
                     static StrokePreviewCache sImportedCaches[32];
                     int moveFrom = -1, moveTo = -1, deleteIdx = -1;
                     for (size_t i = 0; i < state.importedBrushes.size(); ++i) {
@@ -1176,7 +1185,14 @@ void renderStudioUI(StudioState& state,
 
                             ImGui::SetCursorScreenPos(rMin);
                             const std::string rowId = "##ImportedBrushRow" + std::to_string(i);
-                            if (ImGui::InvisibleButton(rowId.c_str(), ImVec2(innerW, rowH))) {
+                            ImGui::PushStyleColor(ImGuiCol_Header, IM_COL32(0, 0, 0, 0));
+                            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(0, 0, 0, 0));
+                            ImGui::PushStyleColor(ImGuiCol_HeaderActive, IM_COL32(0, 0, 0, 0));
+                            const bool rowClicked = ImGui::Selectable(
+                                rowId.c_str(), selected, ImGuiSelectableFlags_AllowOverlap,
+                                ImVec2(innerW, rowH));
+                            ImGui::PopStyleColor(3);
+                            if (rowClicked) {
                                 const float cr = state.brush.colorR;
                                 const float cg = state.brush.colorG;
                                 const float cb = state.brush.colorB;
@@ -1188,6 +1204,7 @@ void renderStudioUI(StudioState& state,
                                 state.activeTool = ToolKind::Brush;
                                 state.activePresetIdx = -1;
                                 state.activeImportedBrushIdx = idx;
+                                state.showToast("Selected " + imp.name);
                             }
                             if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                                 state.renamingImportedBrushIdx = idx;
@@ -1252,6 +1269,7 @@ void renderStudioUI(StudioState& state,
                 }
             }
 
+            if (!state.customBrushMode) {
             ImGui::Spacing();
             ImGui::Separator();
 
@@ -1510,6 +1528,7 @@ void renderStudioUI(StudioState& state,
                         }
                     }
                 }
+            }
             }
 
             ImGui::EndChild();
@@ -2377,6 +2396,20 @@ void renderStudioUI(StudioState& state,
         if (state.hasCursorPos) {
             drawCanvasCursor(state, ImVec2(state.cursorScreenPos.x, state.cursorScreenPos.y));
         }
+    }
+
+    // Status toast (e.g. "No imported brushes yet").
+    if (state.statusToastTimer > 0.0f && !state.statusToast.empty()) {
+        const float alpha = std::clamp(state.statusToastTimer, 0.0f, 1.0f);
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const ImVec2 ts = ImGui::CalcTextSize(state.statusToast.c_str());
+        const ImVec2 pos((ImGui::GetIO().DisplaySize.x - ts.x) * 0.5f,
+                         ImGui::GetIO().DisplaySize.y - 58.0f);
+        fg->AddRectFilled(ImVec2(pos.x - 10.0f, pos.y - 6.0f),
+                          ImVec2(pos.x + ts.x + 10.0f, pos.y + ts.y + 6.0f),
+                          IM_COL32(20, 20, 25, static_cast<int>(alpha * 225.0f)), 6.0f);
+        fg->AddText(pos, IM_COL32(242, 241, 245, static_cast<int>(alpha * 255.0f)),
+                    state.statusToast.c_str());
     }
 }
 

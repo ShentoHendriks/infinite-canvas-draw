@@ -132,6 +132,8 @@ struct StudioState {
     int activePresetIdx = 0; // Default: HB Sketch
     std::vector<BrushLibraryEntry> importedBrushes;
     int activeImportedBrushIdx = -1;
+    // When true the sub-tool sidebar shows only the imported/custom brush list.
+    bool customBrushMode = false;
     // Persisted brush-library mutations requested by the UI; main.cpp saves/releases textures.
     bool brushLibraryDirty = false;
     std::vector<std::string> pendingBrushFileRemove;
