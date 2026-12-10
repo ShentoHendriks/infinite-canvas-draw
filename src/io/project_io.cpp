@@ -35,7 +35,8 @@ constexpr uint32_t kFormatVersionV3 = 3;
 constexpr uint32_t kFormatVersionV4 = 4;
 constexpr uint32_t kFormatVersionV5 = 5;
 constexpr uint32_t kFormatVersionV6 = 6; // v6: WebP image-layer sources + raster blobs
-constexpr uint32_t kFormatVersion = 7;   // v7: fast zstd image sources, no duplicated raster blobs
+constexpr uint32_t kFormatVersionV7 = 7; // v7: fast zstd image sources, no duplicated raster blobs
+constexpr uint32_t kFormatVersion = 8;   // v8: raster WebP sources keep straight (non-premultiplied) alpha
 
 void writeU32(std::ofstream& out, uint32_t v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(v));
@@ -532,10 +533,11 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
                     const int32_t gy = tk.ty * kTileSize + ly - minY;
                     const size_t idx = (static_cast<size_t>(gy) * w + static_cast<size_t>(gx)) * 4;
                     float a = std::clamp(halfToFloat(p.a), 0.0f, 1.0f);
-                    float invA = (a > 1e-5f) ? (1.0f / a) : 0.0f;
-                    float r = linearToSrgb(halfToFloat(p.r) * invA);
-                    float g = linearToSrgb(halfToFloat(p.g) * invA);
-                    float b = linearToSrgb(halfToFloat(p.b) * invA);
+                    // Tiles store straight (non-premultiplied) linear RGB. Keep it straight in the
+                    // WebP source too, otherwise bright channels clamp and blue edges turn teal.
+                    float r = linearToSrgb(halfToFloat(p.r));
+                    float g = linearToSrgb(halfToFloat(p.g));
+                    float b = linearToSrgb(halfToFloat(p.b));
                     rgba[idx + 0] = static_cast<uint8_t>(std::round(std::clamp(r, 0.0f, 1.0f) * 255.0f));
                     rgba[idx + 1] = static_cast<uint8_t>(std::round(std::clamp(g, 0.0f, 1.0f) * 255.0f));
                     rgba[idx + 2] = static_cast<uint8_t>(std::round(std::clamp(b, 0.0f, 1.0f) * 255.0f));
@@ -633,7 +635,7 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
         (version != kFormatVersionV1 && version != kFormatVersionV2 &&
          version != kFormatVersionV3 && version != kFormatVersionV4 &&
          version != kFormatVersionV5 && version != kFormatVersionV6 &&
-         version != kFormatVersion)) {
+         version != kFormatVersionV7 && version != kFormatVersion)) {
         return false;
     }
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
@@ -838,10 +840,16 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                         for (uint32_t x = 0; x < w; ++x) {
                             const uint8_t* sp = decoded + (static_cast<size_t>(y) * w + x) * 4;
                             if (sp[3] == 0) continue;
-                            float a = static_cast<float>(sp[3]) / 255.0f;
+                            const float a = static_cast<float>(sp[3]) / 255.0f;
                             float r = srgbToLinear(static_cast<float>(sp[0]) / 255.0f) * a;
                             float g = srgbToLinear(static_cast<float>(sp[1]) / 255.0f) * a;
                             float b = srgbToLinear(static_cast<float>(sp[2]) / 255.0f) * a;
+                            if (a > 0.02f && a < 0.995f) {
+                                constexpr float kClampEps = 0.004f;
+                                if (std::abs(r - a) < kClampEps) r = 1.0f;
+                                if (std::abs(g - a) < kClampEps) g = 1.0f;
+                                if (std::abs(b - a) < kClampEps) b = 1.0f;
+                            }
                             RGBA16F px{floatToHalf(r), floatToHalf(g), floatToHalf(b), floatToHalf(a)};
                             it->second->grid.setPixel(minX + static_cast<int32_t>(x),
                                                       minY + static_cast<int32_t>(y), px);
@@ -851,8 +859,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                 WebPFree(decoded);
             }
         }
-    } else if (version == kFormatVersion || version == kFormatVersionV6 ||
-               version == kFormatVersionV3) {
+    } else if (version == kFormatVersion || version == kFormatVersionV7 ||
+               version == kFormatVersionV6 || version == kFormatVersionV3) {
         uint32_t layerImgCount = 0;
         if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
         for (uint32_t i = 0; i < layerImgCount; ++i) {
@@ -880,10 +888,21 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                     for (uint32_t x = 0; x < w; ++x) {
                         const uint8_t* sp = decoded + (static_cast<size_t>(y) * w + x) * 4;
                         if (sp[3] == 0) continue;
-                        float a = static_cast<float>(sp[3]) / 255.0f;
-                        float r = srgbToLinear(static_cast<float>(sp[0]) / 255.0f) * a;
-                        float g = srgbToLinear(static_cast<float>(sp[1]) / 255.0f) * a;
-                        float b = srgbToLinear(static_cast<float>(sp[2]) / 255.0f) * a;
+                        const float a = static_cast<float>(sp[3]) / 255.0f;
+                        float r = srgbToLinear(static_cast<float>(sp[0]) / 255.0f);
+                        float g = srgbToLinear(static_cast<float>(sp[1]) / 255.0f);
+                        float b = srgbToLinear(static_cast<float>(sp[2]) / 255.0f);
+                        if (version != kFormatVersion) {
+                            // v7 and older divided color by alpha before storing. Undo that and
+                            // repair bright channels that were clamped back to exactly alpha.
+                            r *= a; g *= a; b *= a;
+                            if (a > 0.02f && a < 0.995f) {
+                                constexpr float kClampEps = 0.004f;
+                                if (std::abs(r - a) < kClampEps) r = 1.0f;
+                                if (std::abs(g - a) < kClampEps) g = 1.0f;
+                                if (std::abs(b - a) < kClampEps) b = 1.0f;
+                            }
+                        }
                         RGBA16F px{floatToHalf(r), floatToHalf(g), floatToHalf(b), floatToHalf(a)};
                         it->second->grid.setPixel(minX + static_cast<int32_t>(x),
                                                   minY + static_cast<int32_t>(y), px);
@@ -893,8 +912,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
             WebPFree(decoded);
         }
 
-        // v7: fast zstd image sources; raster tiles are rebuilt from them on open.
-        if (version == kFormatVersion) {
+        // v7/v8: fast zstd image sources; raster tiles are rebuilt from them on open.
+        if (version == kFormatVersion || version == kFormatVersionV7) {
             uint32_t imageSourceCount = 0;
             if (!readU32(in, imageSourceCount) || imageSourceCount > 4096u) return false;
             for (uint32_t i = 0; i < imageSourceCount; ++i) {

@@ -499,6 +499,56 @@ int main() {
                   "Brush library restores the tip bitmap");
         }
 
+        // Straight-alpha round-trip: bright colored brush edges must not turn teal after reload.
+        {
+            Document alphaDoc;
+            BrushSettings abs;
+            abs.tip = BrushTipKind::SoftRound;
+            abs.size = 40.0f;
+            abs.opacity = 1.0f;
+            abs.flow = 1.0f;
+            abs.colorR = 0.03f;
+            abs.colorG = 0.39f;
+            abs.colorB = 1.0f;
+            abs.pressureSize = false;
+            abs.pressureOpacity = false;
+            BrushEngine abe;
+            abe.beginStroke({40.0f, 40.0f, 1.0f, 0.0f, 0.0f});
+            abe.stampDab(alphaDoc.activeLayer().grid, abs, 40.0f, 40.0f, 1.0f, 0.0f, 0.0f,
+                         false, ClipRect{});
+            abe.endStroke();
+
+            int edgeX = -1, edgeY = -1;
+            for (int y = 0; y < 80 && edgeX < 0; ++y) {
+                for (int x = 0; x < 80; ++x) {
+                    const RGBA16F p = alphaDoc.activeLayer().grid.getPixel(x, y);
+                    const float a = halfToFloat(p.a);
+                    if (a > 0.25f && a < 0.75f) {
+                        edgeX = x;
+                        edgeY = y;
+                        break;
+                    }
+                }
+            }
+            CHECK(edgeX >= 0, "brush produces a partial-alpha edge");
+
+            const std::string alphaPath = (tmpDir / "alpha_roundtrip.icdraw").string();
+            Camera alphaCam;
+            CHECK(saveProjectICDraw(alphaDoc, alphaCam, alphaPath, nullptr),
+                  "straight-alpha project saved");
+            Document reloaded;
+            Camera reloadedCam;
+            CHECK(loadProjectICDraw(reloaded, reloadedCam, alphaPath, nullptr),
+                  "straight-alpha project reloaded");
+            if (edgeX >= 0 && !reloaded.layers().empty()) {
+                const RGBA16F rp = reloaded.activeLayer().grid.getPixel(edgeX, edgeY);
+                const float ra = halfToFloat(rp.a);
+                const float rb = halfToFloat(rp.b);
+                CHECK(ra > 0.2f && ra < 0.8f, "edge alpha survives reload");
+                CHECK(rb > 0.9f, "bright brush edge stays blue after reload (no teal fringe)");
+            }
+        }
+
         fs::remove_all(tmpDir);
     }
 
