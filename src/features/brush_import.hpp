@@ -1874,11 +1874,18 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
                 stbi_image_free(gray);
                 const double texScale = std::max(plistNum(settings, "textureScale", 1.0), 1.0 / 32.0);
                 const double zoom = std::clamp(plistNum(settings, "textureZoom", 1.0), 0.0, 1.0);
-                // Moving-tile period (brushconv Grain::moving_tile): cropped (zoom=1)
-                // keeps a constant canvas period; following interpolates by stamp span.
-                const double follow = 0.70710678 / texScale;
-                const double cropped = s.size / std::max(362.038 * texScale, 362.038 / 32.0 / 128.0);
-                double period = s.size / std::max(follow * (1.0 - zoom) + cropped * zoom, 1e-3);
+                // Grain tile period (brushconv): a canvas-fixed (texturized) grain tiles
+                // at imageWidth * scale / sqrt(2); a moving grain follows the moving-tile
+                // formula (cropped constant vs stamp-following by zoom).
+                const double texApplication = plistNum(settings, "textureApplication", 1.0);
+                double period;
+                if (texApplication < 0.5) {
+                    const double follow = 0.70710678 / texScale;
+                    const double cropped = s.size / std::max(362.038 * texScale, 362.038 / 32.0 / 128.0);
+                    period = s.size / std::max(follow * (1.0 - zoom) + cropped * zoom, 1e-3);
+                } else {
+                    period = static_cast<double>(gw) * texScale / 1.41421356;
+                }
                 period = std::clamp(period, 8.0, 20000.0);
                 const double scalePct = grain.width > 0
                     ? 100.0 * period / static_cast<double>(grain.width)

@@ -606,6 +606,9 @@ int main() {
                           "Procreate paintSize maps to a pen-like size");
                     CHECK(pro[0].settings.blendByDarken,
                           "Procreate grain accumulation uses darken compensation");
+                    CHECK(pro[0].settings.texture->tileH > 4000.0f &&
+                          pro[0].settings.texture->tileH < 5000.0f,
+                          "Texturized grain period is imageWidth*scale/sqrt(2) (4467px)");
                 }
             }
         }
