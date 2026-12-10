@@ -42,6 +42,7 @@ enum class StudioIcon {
     Plus,
     Trash,
     CollapseRight,
+    CollapseLeft,
     Eye,
     EyeOff,
     Frame,
@@ -89,6 +90,7 @@ inline const char* lucideGlyphUtf8(StudioIcon icon) noexcept {
         case StudioIcon::Plus:          return "\xEE\x84\xBD"; // U+E13D plus
         case StudioIcon::Trash:         return "\xEE\x86\x8E"; // U+E18E trash-2
         case StudioIcon::CollapseRight: return "\xEE\x81\xB3"; // U+E073 chevrons-right
+        case StudioIcon::CollapseLeft:  return "\xEE\x81\xB2"; // U+E072 chevrons-left
         case StudioIcon::Eye:           return "\xEE\x82\xBA"; // U+E0BA eye
         case StudioIcon::EyeOff:        return "\xEE\x82\xBB"; // U+E0BB eye-off
         case StudioIcon::Frame:         return "\xEE\x8A\x91"; // U+E291 frame
@@ -110,19 +112,20 @@ inline bool studioIconButton(const char* id, StudioIcon icon, ImVec2 btnSize,
                              bool active, const char* tooltip,
                              bool dangerHover = false, float iconSize = 15.0f) {
     ImGui::PushID(id);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
     if (active) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.145f, 0.388f, 0.922f, 0.24f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.231f, 0.510f, 0.965f, 0.36f));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.231f, 0.510f, 0.965f, 0.35f));
+        // Photoshop selected tool: solid Spectrum-blue square, white glyph.
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.322f, 0.639f, 0.976f, 1.00f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.478f, 0.722f, 1.000f, 0.60f));
     } else if (dangerHover) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.863f, 0.149f, 0.149f, 0.90f));
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.725f, 0.110f, 0.110f, 1.00f));
     } else {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.23f, 0.28f, 0.78f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.28f, 0.34f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.271f, 0.271f, 0.271f, 0.95f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.180f, 0.180f, 0.180f, 1.00f));
     }
     if (!active) ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 
@@ -130,8 +133,8 @@ inline bool studioIconButton(const char* id, StudioIcon icon, ImVec2 btnSize,
     ImVec2 rMin = ImGui::GetItemRectMin();
     ImVec2 rMax = ImGui::GetItemRectMax();
     ImVec2 center((rMin.x + rMax.x) * 0.5f, (rMin.y + rMax.y) * 0.5f);
-    ImU32 iconCol = active ? IM_COL32(96, 165, 250, 255)
-                           : (ImGui::IsItemHovered() ? IM_COL32(250, 250, 252, 255) : IM_COL32(214, 212, 224, 235));
+    ImU32 iconCol = active ? IM_COL32(255, 255, 255, 255)
+                           : (ImGui::IsItemHovered() ? IM_COL32(242, 242, 242, 255) : IM_COL32(204, 204, 204, 235));
     drawStudioIcon(ImGui::GetWindowDrawList(), center, iconSize, icon, iconCol);
 
     if (!active) ImGui::PopStyleVar();

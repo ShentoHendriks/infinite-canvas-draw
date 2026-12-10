@@ -10,7 +10,7 @@ struct Vec2 {
 };
 
 struct Camera {
-    static constexpr float kBaseScale = 0.55f;  // 100% display zoom equals 0.55 physical px per canvas unit
+    static constexpr float kBaseScale = 1.0f;  // 100% display zoom = 1 physical px per canvas unit (true 1:1)
     static constexpr float kDefaultZoom = 1.0f; // 100% default reference zoom
     static constexpr float kMinZoom = 0.04f;
     static constexpr float kMaxZoom = 100.0f;
@@ -74,6 +74,19 @@ struct Camera {
         if (flipX) rx = -rx;
         if (flipY) ry = -ry;
         return {x + rx, y + ry};
+    }
+
+    // Linear part of canvasToScreen (flips, then rotation, no translation/scale):
+    // maps a canvas-space direction/offset such as a brush dab outline to screen
+    // axes so the outline rotates and mirrors with the view like the canvas does.
+    Vec2 canvasVectorToScreen(Vec2 v) const noexcept {
+        float rx = v.x;
+        float ry = v.y;
+        if (flipX) rx = -rx;
+        if (flipY) ry = -ry;
+        float c = std::cos(rotation);
+        float s = std::sin(rotation);
+        return {rx * c - ry * s, rx * s + ry * c};
     }
 
     Vec2 canvasToScreen(Vec2 canvasPt, Vec2 viewportSize) const noexcept {

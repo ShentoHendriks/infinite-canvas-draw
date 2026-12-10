@@ -13,11 +13,51 @@ namespace canvas {
 
 namespace {
 
+// Photoshop blend-mode menu groups (display order only; enum values unchanged).
+struct BlendMenuItem { BlendMode mode; const char* label; };
+struct BlendMenuGroup { const char* name; const BlendMenuItem* items; int count; };
+inline const BlendMenuGroup* blendMenuGroups(int& groupCount) {
+    static constexpr BlendMenuItem gNormal[] = {
+        {BlendMode::Normal, "Normal"}, {BlendMode::Dissolve, "Dissolve"}};
+    static constexpr BlendMenuItem gDarken[] = {
+        {BlendMode::Darken, "Darken"}, {BlendMode::Multiply, "Multiply"},
+        {BlendMode::ColorBurn, "Color Burn"}, {BlendMode::LinearBurn, "Linear Burn"},
+        {BlendMode::DarkerColor, "Darker Color"}};
+    static constexpr BlendMenuItem gLighten[] = {
+        {BlendMode::Lighten, "Lighten"}, {BlendMode::Screen, "Screen"},
+        {BlendMode::ColorDodge, "Color Dodge"}, {BlendMode::Add, "Linear Dodge (Add)"},
+        {BlendMode::LighterColor, "Lighter Color"}};
+    static constexpr BlendMenuItem gContrast[] = {
+        {BlendMode::Overlay, "Overlay"}, {BlendMode::SoftLight, "Soft Light"},
+        {BlendMode::HardLight, "Hard Light"}, {BlendMode::VividLight, "Vivid Light"},
+        {BlendMode::LinearLight, "Linear Light"}, {BlendMode::PinLight, "Pin Light"},
+        {BlendMode::HardMix, "Hard Mix"}};
+    static constexpr BlendMenuItem gInvert[] = {
+        {BlendMode::Difference, "Difference"}, {BlendMode::Exclusion, "Exclusion"}};
+    static constexpr BlendMenuItem gComponent[] = {
+        {BlendMode::Hue, "Hue"}, {BlendMode::Saturation, "Saturation"},
+        {BlendMode::Color, "Color"}, {BlendMode::Luminosity, "Luminosity"}};
+    static constexpr BlendMenuGroup groups[] = {
+        {"", gNormal, 2}, {"Darken", gDarken, 5}, {"Lighten", gLighten, 5},
+        {"Contrast", gContrast, 7}, {"Invert", gInvert, 2}, {"Component", gComponent, 4}};
+    groupCount = static_cast<int>(std::size(groups));
+    return groups;
+}
+
+inline const char* blendMenuLabel(BlendMode m) {
+    int gc = 0;
+    const BlendMenuGroup* groups = blendMenuGroups(gc);
+    for (int g = 0; g < gc; ++g)
+        for (int i = 0; i < groups[g].count; ++i)
+            if (groups[g].items[i].mode == m) return groups[g].items[i].label;
+    return blendModeName(m);
+}
+
 bool minimalFilledSlider(const char* label, float* val, float vMin, float vMax,
                          float width, const char* fmt, bool logScale = false) {
     ImGui::PushID(label);
     const float labelH = ImGui::GetTextLineHeight();
-    const float trackH = 6.0f;
+    const float trackH = 4.0f;
     const float totalH = labelH + 4.0f + trackH + 4.0f;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -26,8 +66,8 @@ bool minimalFilledSlider(const char* label, float* val, float vMin, float vMax,
     std::snprintf(valBuf, sizeof(valBuf), fmt, *val);
     ImVec2 valSz = ImGui::CalcTextSize(valBuf);
 
-    dl->AddText(p0, IM_COL32(204, 208, 220, 230), label);
-    dl->AddText(ImVec2(p0.x + width - valSz.x, p0.y), IM_COL32(238, 242, 252, 245), valBuf);
+    dl->AddText(p0, IM_COL32(200, 200, 200, 255), label);
+    dl->AddText(ImVec2(p0.x + width - valSz.x, p0.y), IM_COL32(236, 236, 236, 255), valBuf);
 
     ImVec2 tMin(p0.x, p0.y + labelH + 4.0f);
     ImVec2 tMax(p0.x + width, tMin.y + trackH);
@@ -52,14 +92,20 @@ bool minimalFilledSlider(const char* label, float* val, float vMin, float vMax,
         ? std::clamp(std::log(std::max(*val, vMin) / std::max(0.1f, vMin)) / std::log(vMax / std::max(0.1f, vMin)), 0.0f, 1.0f)
         : std::clamp((*val - vMin) / (vMax - vMin), 0.0f, 1.0f);
 
-    dl->AddRectFilled(tMin, tMax, IM_COL32(44, 46, 54, 225), 3.0f);
+    // Photoshop inspector slider: thin dark track, Spectrum-blue fill,
+    // always-visible light rectangular thumb with a dark outline.
+    dl->AddRectFilled(tMin, tMax, IM_COL32(20, 20, 20, 255), 2.0f);
     float fillW = std::max(trackH, norm * width);
     if (norm > 0.001f) {
-        dl->AddRectFilled(tMin, ImVec2(tMin.x + fillW, tMax.y), IM_COL32(148, 152, 166, 240), 3.0f);
+        dl->AddRectFilled(tMin, ImVec2(tMin.x + fillW, tMax.y), IM_COL32(55, 142, 240, 255), 2.0f);
     }
-    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
-        float thumbX = std::clamp(tMin.x + norm * width, tMin.x + 3.0f, tMax.x - 3.0f);
-        dl->AddCircleFilled(ImVec2(thumbX, (tMin.y + tMax.y) * 0.5f), 4.5f, IM_COL32(226, 228, 236, 255));
+    {
+        float thumbX = std::clamp(tMin.x + norm * width, tMin.x + 5.0f, tMax.x - 5.0f);
+        const float thumbY0 = tMin.y - 4.0f, thumbY1 = tMax.y + 4.0f;
+        dl->AddRectFilled(ImVec2(thumbX - 5.0f, thumbY0), ImVec2(thumbX + 5.0f, thumbY1),
+                          IM_COL32(232, 232, 232, 255), 3.0f);
+        dl->AddRect(ImVec2(thumbX - 5.0f, thumbY0), ImVec2(thumbX + 5.0f, thumbY1),
+                    IM_COL32(12, 12, 12, 255), 3.0f, 0, 1.0f);
     }
 
     ImGui::SetCursorScreenPos(ImVec2(p0.x, p0.y + totalH));
@@ -103,6 +149,28 @@ uint64_t hashBrushPreviewKey(const BrushSettings& b, int w, int h) noexcept {
         k = mix(k, static_cast<uint32_t>(std::round(pt[1] * 1000.0f)));
     }
     k = mix(k, static_cast<uint32_t>(std::round(b.textureDepthPct * 10.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.angleDeg * 10.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.roundness * 1000.0f)));
+    k = mix(k, b.tiltAngle ? 1u : 0u);
+    k = mix(k, b.barrelAngle ? 1u : 0u);
+    k = mix(k, b.initialDirection ? 1u : 0u);
+    k = mix(k, static_cast<uint32_t>(std::round(b.directionRotation * 1000.0f)));
+    k = mix(k, static_cast<uint32_t>(b.angleFadeSteps));
+    k = mix(k, static_cast<uint32_t>(b.angleSweep));
+    k = mix(k, static_cast<uint32_t>(std::round(b.angleSweepMin * 1000.0f)));
+    k = mix(k, b.tiltSize ? 1u : 0u);
+    k = mix(k, b.tiltRoundness ? 1u : 0u);
+    k = mix(k, static_cast<uint32_t>(std::round(b.roundnessMin * 1000.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.taperInPx * 10.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.taperRatio * 1000.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.taperOutPx * 10.0f)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.taperOutRatio * 1000.0f)));
+    k = mix(k, b.patternSequential ? 1u : 0u);
+    k = mix(k, static_cast<uint32_t>(b.textureBlendMode));
+    k = mix(k, b.textureEachTip ? 1u : 0u);
+    k = mix(k, static_cast<uint32_t>(std::round(b.textureBrightness)));
+    k = mix(k, static_cast<uint32_t>(std::round(b.textureContrast)));
+    k = mix(k, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(b.texture.get()) & 0xFFFFFFFFu));
     k = mix(k, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(b.customTip.get()) & 0xFFFFFFFFu));
     k = mix(k, static_cast<uint32_t>(b.customTips.size()));
     for (const auto& t : b.customTips) {
@@ -201,10 +269,14 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
         Vec2 p = cam.canvasToScreen(c, vp);
         return ImVec2(p.x / fbScale, p.y / fbScale);
     };
-    const bool lightBg = isLightCanvas(state.canvasBgSRGB);
+    const bool lightBg = !state.showCanvasBg || isLightCanvas(state.canvasBgSRGB);
+    // While a frame is selected, canvas chrome (guides, outlines, labels,
+    // other frames) is hidden entirely — only the page and the work on it.
+    const bool frameActive = (doc.activeArtboardIndex() >= 0 &&
+                              doc.activeArtboardIndex() < static_cast<int>(doc.artboards().size()));
 
     // 1. Infinite Grid / Perspective Guides (adaptive contrast for white vs dark paper)
-    if (state.guideMode == GuideOverlayMode::DotGrid || state.guideMode == GuideOverlayMode::SquareGrid) {
+    if (!frameActive && (state.guideMode == GuideOverlayMode::DotGrid || state.guideMode == GuideOverlayMode::SquareGrid)) {
         float spacing = 64.0f;
         const float logicalZoom = cam.physicalScale() / fbScale;
         while (spacing * logicalZoom < 24.0f) spacing *= 2.0f;
@@ -226,7 +298,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
 
         if (state.guideMode == GuideOverlayMode::DotGrid && (x1 - x0) * (y1 - y0) <= 6000) {
             ImU32 dotCol = lightBg ? IM_COL32(30, 41, 59, 44) : IM_COL32(140, 152, 175, 42);
-            ImU32 originCol = lightBg ? IM_COL32(217, 119, 6, 140) : IM_COL32(245, 158, 11, 105);
+            ImU32 originCol = lightBg ? IM_COL32(55, 142, 240, 140) : IM_COL32(96, 165, 250, 105);
             for (int32_t gy = y0; gy <= y1; ++gy) {
                 for (int32_t gx = x0; gx <= x1; ++gx) {
                     ImVec2 sp = c2s({gx * spacing, gy * spacing});
@@ -243,9 +315,9 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
                 bg->AddLine(c2s({minX, gy * spacing}), c2s({maxX, gy * spacing}), lineCol, 1.0f);
             }
         }
-    } else if (state.guideMode == GuideOverlayMode::Perspective1Pt || state.guideMode == GuideOverlayMode::Perspective2Pt) {
-        ImU32 perspCol = lightBg ? IM_COL32(37, 99, 235, 72) : IM_COL32(96, 165, 250, 58);
-        ImU32 horizonCol = lightBg ? IM_COL32(217, 119, 6, 130) : IM_COL32(245, 158, 11, 95);
+    } else if (!frameActive && (state.guideMode == GuideOverlayMode::Perspective1Pt || state.guideMode == GuideOverlayMode::Perspective2Pt)) {
+        ImU32 perspCol = lightBg ? IM_COL32(55, 142, 240, 72) : IM_COL32(96, 165, 250, 58);
+        ImU32 horizonCol = lightBg ? IM_COL32(55, 142, 240, 130) : IM_COL32(96, 165, 250, 95);
         bg->AddLine(c2s({-4000.0f, 0.0f}), c2s({4000.0f, 0.0f}), horizonCol, 1.2f);
 
         auto drawRays = [&](Vec2 vpCanvas) {
@@ -265,7 +337,37 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
         }
     }
 
-    // 2. Named Artboard Frames
+    // 1b. Focus backdrop: while a frame is selected/active, everything
+    // outside it is fully hidden behind an opaque backdrop so only the page
+    // is visible (focus mode). The backdrop is a 3x3 grid of quads around
+    // the frame sharing exact vertices, so coverage is watertight: no
+    // hairline seams, no double-covered bands.
+    if (frameActive) {
+        const auto& ab = doc.artboards()[static_cast<size_t>(doc.activeArtboardIndex())];
+        const float fx0 = static_cast<float>(ab.x);
+        const float fy0 = static_cast<float>(ab.y);
+        const float fx1 = fx0 + static_cast<float>(ab.width);
+        const float fy1 = fy0 + static_cast<float>(ab.height);
+        const float m = 4.0f * (std::max(vpSize.x, vpSize.y) * fbScale) /
+                            std::max(cam.physicalScale(), 1e-4f) + 1000.0f;
+        const float xs[4] = {fx0 - m, fx0, fx1, fx1 + m};
+        const float ys[4] = {fy0 - m, fy0, fy1, fy1 + m};
+        ImVec2 gp[4][4];
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 4; ++i) gp[j][i] = c2s({xs[i], ys[j]});
+        }
+        const ImU32 dimCol = IM_COL32(18, 19, 23, 255); // opaque graphite backdrop
+        for (int j = 0; j < 3; ++j) {
+            for (int i = 0; i < 3; ++i) {
+                if (i == 1 && j == 1) continue; // the frame itself stays clear
+                bg->AddQuadFilled(gp[j][i], gp[j][i + 1], gp[j + 1][i + 1], gp[j + 1][i], dimCol);
+            }
+        }
+    }
+
+    // 2. Named Artboard Frames (outlines + name labels hidden while a frame
+    // is selected: the artist is inside the page, not looking at frames)
+    if (!frameActive) {
     for (size_t i = 0; i < doc.artboards().size(); ++i) {
         const auto& ab = doc.artboards()[i];
         bool isActive = (static_cast<int>(i) == doc.activeArtboardIndex());
@@ -276,7 +378,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
         ImVec2 p3 = c2s({static_cast<float>(ab.x), static_cast<float>(ab.y + ab.height)});
 
         ImU32 borderCol = isActive
-            ? IM_COL32(37, 99, 235, 225)
+            ? IM_COL32(55, 142, 240, 225)
             : (lightBg ? IM_COL32(71, 85, 105, 110) : IM_COL32(148, 163, 184, 105));
         float thickness = isActive ? 1.5f : 1.0f;
 
@@ -284,14 +386,15 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
 
         // Top-left low-opacity Figma-style frame label
         ImU32 labelCol = isActive
-            ? (lightBg ? IM_COL32(37, 99, 235, 200) : IM_COL32(96, 165, 250, 210))
+            ? (lightBg ? IM_COL32(55, 142, 240, 200) : IM_COL32(96, 165, 250, 210))
             : (lightBg ? IM_COL32(30, 41, 59, 130) : IM_COL32(226, 232, 240, 125));
         ImVec2 labelPos(p0.x, p0.y - ImGui::GetFontSize() - 4.0f);
         bg->AddText(labelPos, labelCol, ab.name.c_str());
     }
+    }
 
     // 3. Symmetry Ruler Axes
-    if (state.symmetry.mode != SymmetryMode::None) {
+    if (!frameActive && state.symmetry.mode != SymmetryMode::None) {
         ImU32 symCol = lightBg ? IM_COL32(5, 150, 105, 170) : IM_COL32(52, 211, 153, 150);
         bg->AddCircle(c2s({state.symmetry.pivotX, state.symmetry.pivotY}), 6.0f, symCol, 16, 1.5f);
 
@@ -320,7 +423,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
     // 4. Active Selection Outline & Transform Preview
     ImDrawList* fg = ImGui::GetForegroundDrawList();
     if (state.selection.active) {
-        const ImU32 selCol = IM_COL32(37, 99, 235, 235);
+        const ImU32 selCol = IM_COL32(55, 142, 240, 235);
         const bool isRect = (state.selection.lassoPoints.size() < 3);
         const float selCX = static_cast<float>(state.selection.x) + static_cast<float>(state.selection.w) * 0.5f + state.transformDX;
         const float selCY = static_cast<float>(state.selection.y) + static_cast<float>(state.selection.h) * 0.5f + state.transformDY;
@@ -369,9 +472,9 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
                     if (hovered || pressed) {
                         fg->AddRectFilled(ImVec2(h.x - half - 3.0f, h.y - half - 3.0f),
                                           ImVec2(h.x + half + 3.0f, h.y + half + 3.0f),
-                                          IM_COL32(37, 99, 235, 70), 3.0f);
+                                          IM_COL32(55, 142, 240, 70), 3.0f);
                     }
-                    const ImU32 fill = pressed ? IM_COL32(37, 99, 235, 255) : IM_COL32(255, 255, 255, 255);
+                    const ImU32 fill = pressed ? IM_COL32(55, 142, 240, 255) : IM_COL32(255, 255, 255, 255);
                     const ImU32 border = pressed ? IM_COL32(255, 255, 255, 255)
                                                  : (hovered ? IM_COL32(59, 130, 246, 255) : selCol);
                     fg->AddRectFilled(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
@@ -385,7 +488,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
 
     // 5. Interactive Shape / Selection Drag Preview
     if (state.isDraggingPreview) {
-        ImU32 prevCol = (state.activeTool == ToolKind::Frame) ? IM_COL32(37, 99, 235, 235) : IM_COL32(37, 99, 235, 220);
+        ImU32 prevCol = (state.activeTool == ToolKind::Frame) ? IM_COL32(55, 142, 240, 235) : IM_COL32(55, 142, 240, 220);
         ImVec2 s0 = c2s(state.dragStartCanvas);
         ImVec2 s1 = c2s(state.dragEndCanvas);
         if (state.activeTool == ToolKind::Line) {
@@ -394,7 +497,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
             ImVec2 rMin(std::min(s0.x, s1.x), std::min(s0.y, s1.y));
             ImVec2 rMax(std::max(s0.x, s1.x), std::max(s0.y, s1.y));
             if (state.activeTool == ToolKind::Frame) {
-                fg->AddRectFilled(rMin, rMax, IM_COL32(37, 99, 235, 22));
+                fg->AddRectFilled(rMin, rMax, IM_COL32(55, 142, 240, 22));
             }
             fg->AddRect(rMin, rMax, prevCol, 0.0f, 0, 1.5f);
             if (state.activeTool == ToolKind::Frame) {
@@ -417,9 +520,12 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
         }
     }
 
-    // 6. Select Tool: Figma-style bounding box + 8 resize handles for active Frame or Image Layer
-    if (state.activeTool == ToolKind::Select) {
+    // 6. Transform Tool only: resize handles for the active Frame (handles
+    // only, no outline/label) or Image Layer. Under every other tool a
+    // selected frame shows no transform chrome at all.
+    if (state.activeTool == ToolKind::Transform) {
         bool hasSelBox = false;
+        bool isFrameBox = false; // frame boxes draw handles only (no outline/label)
         float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
         const int abIdx = doc.activeArtboardIndex();
         const Layer* selImage = nullptr;
@@ -438,6 +544,7 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
             bw = static_cast<float>(ab.width);
             bh = static_cast<float>(ab.height);
             hasSelBox = true;
+            isFrameBox = true;
         } else if (selImage) {
             const auto& img = selImage->imageData;
             bx = img.x;
@@ -451,8 +558,8 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
             ImVec2 tr = c2s({bx + bw, by});
             ImVec2 br = c2s({bx + bw, by + bh});
             ImVec2 bl = c2s({bx, by + bh});
-            const ImU32 selCol = IM_COL32(37, 99, 235, 240);
-            fg->AddQuad(tl, tr, br, bl, selCol, 1.5f);
+            const ImU32 selCol = IM_COL32(55, 142, 240, 240);
+            if (!isFrameBox) fg->AddQuad(tl, tr, br, bl, selCol, 1.5f);
 
             const ImVec2 handles[8] = {
                 tl,
@@ -477,9 +584,9 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
                 if (hovered || pressed) {
                     fg->AddRectFilled(ImVec2(h.x - half - 3.0f, h.y - half - 3.0f),
                                       ImVec2(h.x + half + 3.0f, h.y + half + 3.0f),
-                                      IM_COL32(37, 99, 235, 70), 3.0f);
+                                      IM_COL32(55, 142, 240, 70), 3.0f);
                 }
-                const ImU32 fill = pressed ? IM_COL32(37, 99, 235, 255) : IM_COL32(255, 255, 255, 255);
+                const ImU32 fill = pressed ? IM_COL32(55, 142, 240, 255) : IM_COL32(255, 255, 255, 255);
                 const ImU32 border = pressed ? IM_COL32(255, 255, 255, 255)
                                              : (hovered ? IM_COL32(59, 130, 246, 255) : selCol);
                 fg->AddRectFilled(ImVec2(h.x - half, h.y - half), ImVec2(h.x + half, h.y + half),
@@ -488,12 +595,14 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
                             border, 1.5f, 0, pressed ? 2.0f : 1.5f);
             }
 
-            char dimLbl[48];
-            std::snprintf(dimLbl, sizeof(dimLbl), "%d x %d",
-                          static_cast<int>(std::round(bw)), static_cast<int>(std::round(bh)));
-            fg->AddText(ImVec2((bl.x + br.x) * 0.5f - ImGui::CalcTextSize(dimLbl).x * 0.5f,
-                               std::max(bl.y, br.y) + 6.0f),
-                        IM_COL32(59, 130, 246, 240), dimLbl);
+            if (!isFrameBox) {
+                char dimLbl[48];
+                std::snprintf(dimLbl, sizeof(dimLbl), "%d x %d",
+                              static_cast<int>(std::round(bw)), static_cast<int>(std::round(bh)));
+                fg->AddText(ImVec2((bl.x + br.x) * 0.5f - ImGui::CalcTextSize(dimLbl).x * 0.5f,
+                                   std::max(bl.y, br.y) + 6.0f),
+                            IM_COL32(59, 130, 246, 240), dimLbl);
+            }
         }
     }
 }
@@ -505,7 +614,7 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
     const float cx = std::floor(mp.x * dpiScale) / dpiScale + 0.5f * hair;
     const float cy = std::floor(mp.y * dpiScale) / dpiScale + 0.5f * hair;
 
-    const bool lightBg = isLightCanvas(state.canvasBgSRGB);
+    const bool lightBg = !state.showCanvasBg || isLightCanvas(state.canvasBgSRGB);
     const ImU32 primaryCol = lightBg ? IM_COL32(28, 29, 34, 225) : IM_COL32(238, 240, 244, 225);
     const ImU32 darkCol = IM_COL32(24, 25, 30, 240);
     const ImU32 fillCol = IM_COL32(252, 252, 254, 245);
@@ -572,10 +681,31 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
         return;
     }
 
-    // 3. Brush / Eraser Tool: Razor-thin 1px CSP Precision Crosshair (< 1.5px radius) or 1px Nib Outline
+    // 3. Brush / Eraser Tool: 1px outline of the NEXT dab, from the same engine
+    // geometry stampDab stamps with (BrushEngine::dabOutline): pressure-sized
+    // diameter, tilt-driven angle/squash/widening, per-tip roundness clamps, the
+    // graphite lobe edge, and the traced alpha silhouette of custom tips, then
+    // mapped through the camera flip/rotation so it matches the canvas on screen.
+    // Razor-thin 1px CSP Precision Crosshair when the dab is under 1.5px on screen.
     if (state.activeTool == ToolKind::Brush || state.activeTool == ToolKind::Eraser) {
-        const float rPx = (state.brush.size * 0.5f * state.camera.physicalScale()) / dpiScale;
-        if (rPx < 1.5f) {
+        // Pressure at/below the pen's no-contact floor would collapse the outline
+        // to the pressure minimum while hovering/aiming; show the nominal dab
+        // there (Photoshop/CSP hover convention). In-stroke pressure is live.
+        float cursorPressure = std::clamp(state.lastPressure, 0.0f, 1.0f);
+        if (cursorPressure <= 0.02f) cursorPressure = 1.0f;
+
+        constexpr int kSegs = 48;
+        static thread_local std::vector<std::array<float, 2>> outlinePts;
+        BrushEngine::dabOutline(state.brush, cursorPressure, state.lastTiltX, state.lastTiltY,
+                                kSegs, outlinePts, 0.0f, 0.0f, state.lastBarrelRad, state.hasBarrel);
+        const float scalePx = state.camera.physicalScale() / dpiScale;
+
+        float maxRPx = 0.0f;
+        for (const auto& p : outlinePts) {
+            const Vec2 so = state.camera.canvasVectorToScreen({p[0], p[1]});
+            maxRPx = std::max(maxRPx, std::sqrt(so.x * so.x + so.y * so.y) * scalePx);
+        }
+        if (maxRPx < 1.5f) {
             // Exact 1-physical-pixel axis-aligned 4-tick CSP crosshair + 1px center dot
             const float halfH = 0.5f * hair;
             fg->AddRectFilled(ImVec2(cx - halfH, cy - 9.0f), ImVec2(cx + halfH, cy - 4.0f), primaryCol);
@@ -588,63 +718,14 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
 
         const bool isEraser = (state.activeTool == ToolKind::Eraser || state.brush.eraser);
         const ImU32 contourCol = isEraser ? IM_COL32(200, 38, 38, 225) : primaryCol;
-        const bool hasCustomTip = (state.brush.customTip && state.brush.customTip->valid()) ||
-                                  !state.brush.customTips.empty();
-        if (hasCustomTip) {
-            // Custom tips stamp their full rectangle: show the rotated stamp outline
-            // (size x roundness*size) instead of a circle that would clip it.
-            const float angleRad = state.brush.angleDeg * 3.14159265f / 180.0f;
-            const float cosA = std::cos(angleRad);
-            const float sinA = std::sin(angleRad);
-            const float roundness = std::clamp(state.brush.roundness, 0.1f, 1.0f);
-            const float hx = rPx;
-            const float hy = rPx * roundness;
-            const ImVec2 corners[4] = {
-                ImVec2(cx - hx, cy - hy), ImVec2(cx + hx, cy - hy),
-                ImVec2(cx + hx, cy + hy), ImVec2(cx - hx, cy + hy)};
-            ImVec2 pts[4];
-            for (int i = 0; i < 4; ++i) {
-                const float lx = corners[i].x - cx;
-                const float ly = corners[i].y - cy;
-                pts[i] = ImVec2(cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA);
-            }
-            fg->AddPolyline(pts, 4, contourCol, ImDrawFlags_Closed, hair);
-        } else if (!isEraser && (state.brush.tip == BrushTipKind::GraphitePencil ||
-                          state.brush.tip == BrushTipKind::Graphite6B ||
-                          state.brush.tip == BrushTipKind::FlatCalligraphy)) {
-            constexpr int kSegs = 40;
-            ImVec2 pts[kSegs];
-            const float angleRad = state.brush.angleDeg * 3.14159265f / 180.0f;
-            const float cosA = std::cos(angleRad);
-            const float sinA = std::sin(angleRad);
-            float roundness = std::clamp(state.brush.roundness, 0.1f, 1.0f);
-            if (state.brush.tip == BrushTipKind::FlatCalligraphy) {
-                roundness = std::min(roundness, 0.35f);
-            } else if (state.brush.tip == BrushTipKind::Graphite6B) {
-                roundness = std::min(roundness, 0.68f);
-            } else {
-                roundness = std::min(roundness, 0.78f);
-            }
-            for (int i = 0; i < kSegs; ++i) {
-                const float theta = (6.2831853f * static_cast<float>(i)) / static_cast<float>(kSegs);
-                float lobe = 1.0f;
-                if (state.brush.tip == BrushTipKind::GraphitePencil) {
-                    lobe = 1.0f + 0.16f * std::sin(theta * 3.0f + 0.7f)
-                                + 0.11f * std::cos(theta * 5.0f - 1.3f)
-                                + 0.08f * std::sin(theta * 7.0f + 2.1f);
-                } else if (state.brush.tip == BrushTipKind::Graphite6B) {
-                    lobe = 1.0f + 0.18f * std::cos(theta * 2.0f + 0.4f)
-                                + 0.12f * std::sin(theta * 4.0f - 0.9f)
-                                + 0.09f * std::cos(theta * 6.0f + 1.5f);
-                }
-                const float lx = std::cos(theta) * lobe * rPx;
-                const float ly = std::sin(theta) * lobe * roundness * rPx;
-                pts[i] = ImVec2(cx + lx * cosA - ly * sinA, cy + lx * sinA + ly * cosA);
-            }
-            fg->AddPolyline(pts, kSegs, contourCol, ImDrawFlags_Closed, hair);
-        } else {
-            fg->AddCircle(ImVec2(cx, cy), rPx, contourCol, 36, hair);
+        ImVec2 pts[kSegs];
+        const int nPts = std::min<int>(kSegs, static_cast<int>(outlinePts.size()));
+        for (int i = 0; i < nPts; ++i) {
+            const Vec2 so = state.camera.canvasVectorToScreen(
+                {outlinePts[static_cast<size_t>(i)][0], outlinePts[static_cast<size_t>(i)][1]});
+            pts[i] = ImVec2(cx + so.x * scalePx, cy + so.y * scalePx);
         }
+        if (nPts > 2) fg->AddPolyline(pts, nPts, contourCol, ImDrawFlags_Closed, hair);
         return;
     }
 
@@ -680,11 +761,40 @@ bool isPointOverStudioChrome(float x,
     if (y <= 58.0f || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) return true;
     const float toolRailW = state.showLeftToolBar ? 40.0f : 0.0f;
     if (state.showLeftToolBar && x <= toolRailW) return true;
-    if (state.showLeftSubSidebar && x <= (toolRailW + state.leftSubSidebarWidth + 4.0f)) return true;
-    if (!state.showLeftSubSidebar && x <= (toolRailW + 26.0f) && y <= 92.0f) return true;
+    if (state.activeTool != ToolKind::Frame && state.showLeftSubSidebar &&
+        x <= (toolRailW + state.leftSubSidebarWidth + 4.0f)) return true;
+    if (state.activeTool != ToolKind::Frame && !state.showLeftSubSidebar &&
+        x <= (toolRailW + 28.0f) && y <= 92.0f) return true;
     if (state.showRightDock && x >= (displayW - state.layersPanelWidth - 4.0f)) return true;
     if (!state.showRightDock && x >= (displayW - 44.0f) && y >= 62.0f && y <= 104.0f) return true;
     return false;
+}
+
+void activateStudioPreset(StudioState& state, int presetIdx) {
+    const auto& presets = features::studioBrushPresets();
+    if (presetIdx < 0 || presetIdx >= static_cast<int>(presets.size())) return;
+    if (!state.customPresetsInitialized) {
+        for (size_t i = 0; i < presets.size(); ++i) {
+            state.customPresetBrushes[i] = state.brush;
+            features::applyPresetToBrush(presets[i], state.customPresetBrushes[i]);
+        }
+        state.customPresetsInitialized = true;
+    }
+    const float cr = state.brush.colorR;
+    const float cg = state.brush.colorG;
+    const float cb = state.brush.colorB;
+    state.brush = state.customPresetBrushes[presetIdx];
+    // Eraser-ness comes from the preset definition, never the stored copy,
+    // so the Eraser rail button / E key always activates the Eraser tool.
+    state.brush.eraser = presets[static_cast<size_t>(presetIdx)].eraser;
+    state.brush.colorR = cr;
+    state.brush.colorG = cg;
+    state.brush.colorB = cb;
+    state.activePresetIdx = presetIdx;
+    state.activeImportedBrushIdx = -1;
+    state.customBrushMode = false;
+    state.showLeftSubSidebar = true;
+    state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
 }
 
 void renderStudioUI(StudioState& state,
@@ -732,14 +842,42 @@ void renderStudioUI(StudioState& state,
         const float btnH = headerH;
         const float controlsW = btnW * 3.0f;
         const float rightStartX = std::max(120.0f, io.DisplaySize.x - controlsW);
+
+        // Exit Frame lives in the titlebar (never on the canvas) while a
+        // frame is selected; reserve its width left of the window controls.
+        const int hdrAbIdx = doc.activeArtboardIndex();
+        const bool hdrHasFrame = (hdrAbIdx >= 0 &&
+                                  hdrAbIdx < static_cast<int>(doc.artboards().size()));
+        const float exitBtnW = hdrHasFrame ? (ImGui::CalcTextSize("Exit Frame").x + 20.0f) : 0.0f;
+        const float reserveRight = hdrHasFrame ? (exitBtnW + 6.0f) : 0.0f;
+
         const float centerX = std::clamp((io.DisplaySize.x - centerTextW) * 0.5f,
-                                         92.0f, std::max(92.0f, rightStartX - centerTextW - 12.0f));
+                                         92.0f, std::max(92.0f, rightStartX - reserveRight - centerTextW - 12.0f));
 
         ImGui::SetCursorPos(ImVec2(centerX, (headerH - textH) * 0.5f));
         ImGui::TextUnformatted(centerBuf);
 
+        if (hdrHasFrame) {
+            const auto& hdrAb = doc.artboards()[static_cast<size_t>(hdrAbIdx)];
+            const float exitBtnH = 20.0f;
+            ImGui::SetCursorPos(ImVec2(rightStartX - exitBtnW - 6.0f, (headerH - exitBtnH) * 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.17f, 0.20f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.16f, 0.48f, 0.88f, 1.0f));
+            if (ImGui::Button("Exit Frame", ImVec2(exitBtnW, exitBtnH))) {
+                actions.wantExitFrame = true;
+            }
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar();
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("%s (%dx%d) — press to exit (Esc works too)",
+                                  hdrAb.name.c_str(), hdrAb.width, hdrAb.height);
+            }
+        }
+
         state.headerDragMinX = 28.0f;
-        state.headerDragMaxX = rightStartX;
+        state.headerDragMaxX = rightStartX - reserveRight;
 
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
         ImGui::SetCursorPos(ImVec2(rightStartX, 0.0f));
@@ -820,6 +958,9 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::MenuItem("Import Brushes...")) {
                     actions.wantImportBrushes = true;
                 }
+                if (ImGui::MenuItem("Calibrate Sensitivity...")) {
+                    state.showPenCalibration = true;
+                }
                 if (ImGui::MenuItem("Export...", "Ctrl+Shift+E")) {
                     state.showExportModal = true;
                 }
@@ -876,36 +1017,60 @@ void renderStudioUI(StudioState& state,
                     state.brush = state.customPresetBrushes[state.activePresetIdx];
                 }
             }
-            // Keep active preset's customized settings synced (including [ / ] size shortcuts)
+            // Keep active preset's customized settings synced (including [ / ] size shortcuts).
+            // The eraser flag always comes from the preset definition: B/E keys and the
+            // rail transparent toggle flip state.brush.eraser live, and copying that into
+            // the stored slot would turn the eraser presets into brushes (the Eraser rail
+            // button would then open the Brush tool instead of the eraser).
             if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
                 state.customPresetBrushes[state.activePresetIdx] = state.brush;
+                state.customPresetBrushes[state.activePresetIdx].eraser =
+                    presets[static_cast<size_t>(state.activePresetIdx)].eraser;
+            }
+            // Same for the active custom/imported brush: the sidebar sliders, the
+            // size grid and [ / ] shortcuts edit state.brush, so write those edits
+            // back to its library entry and persist on change. The entry's authored
+            // color and non-eraser flag are kept: foreground color is global, and
+            // the rail's transparent toggle must not turn a custom brush into an eraser.
+            if (state.activeImportedBrushIdx >= 0 &&
+                state.activeImportedBrushIdx < static_cast<int>(state.importedBrushes.size())) {
+                auto& impSettings =
+                    state.importedBrushes[static_cast<size_t>(state.activeImportedBrushIdx)].settings;
+                const bool edited =
+                    std::abs(impSettings.size - state.brush.size) > 0.001f ||
+                    std::abs(impSettings.opacity - state.brush.opacity) > 0.0001f ||
+                    std::abs(impSettings.hardness - state.brush.hardness) > 0.0001f ||
+                    std::abs(impSettings.stabilizer - state.brush.stabilizer) > 0.0001f ||
+                    std::abs(impSettings.spacing - state.brush.spacing) > 0.0001f ||
+                    std::abs(impSettings.textureDepthPct - state.brush.textureDepthPct) > 0.001f;
+                if (edited) {
+                    const float cr = impSettings.colorR;
+                    const float cg = impSettings.colorG;
+                    const float cb = impSettings.colorB;
+                    const bool eraser = impSettings.eraser;
+                    impSettings = state.brush;
+                    impSettings.colorR = cr;
+                    impSettings.colorG = cg;
+                    impSettings.colorB = cb;
+                    impSettings.eraser = eraser;
+                    state.brushLibraryDirty = true;
+                }
             }
             auto switchToPreset = [&](int targetIdx) {
-                if (targetIdx < 0 || targetIdx >= static_cast<int>(presets.size())) return;
-                const float cr = state.brush.colorR;
-                const float cg = state.brush.colorG;
-                const float cb = state.brush.colorB;
-                state.brush = state.customPresetBrushes[targetIdx];
-                state.brush.colorR = cr;
-                state.brush.colorG = cg;
-                state.brush.colorB = cb;
-                state.activePresetIdx = targetIdx;
-                state.activeImportedBrushIdx = -1;
-                state.customBrushMode = false;
-                state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
+                activateStudioPreset(state, targetIdx);
             };
 
             auto toolBtn = [&](const char* id, ui::StudioIcon icon, ToolKind k, const char* tip) {
                 bool active = (state.activeTool == k);
                 if (ui::studioIconButton(id, icon, ImVec2(30.0f, 30.0f), active, tip)) {
                     state.activeTool = k;
+                    if (k == ToolKind::Frame) state.showRightDock = true; // picker replaces Layers
                     state.brush.eraser = (k == ToolKind::Eraser);
                     state.customBrushMode = false;
                 }
             };
 
             toolBtn("T_Select",     ui::StudioIcon::Select,     ToolKind::Select,      "Select (V)");
-            toolBtn("T_Pan",        ui::StudioIcon::Pan,        ToolKind::Pan,         "Pan (Space)");
             toolBtn("T_Transform",  ui::StudioIcon::Transform,  ToolKind::Transform,   "Transform (T)");
             toolBtn("T_SelRect",    ui::StudioIcon::SelectRect, ToolKind::SelectRect,  "Rectangle Select (M)");
             toolBtn("T_Lasso",      ui::StudioIcon::Lasso,      ToolKind::SelectLasso, "Lasso Select (W)");
@@ -939,9 +1104,9 @@ void renderStudioUI(StudioState& state,
                 brushMode && (isGraphiteTip(state.brush.tip) || activePresetPencil);
             const bool isBrushActive = brushMode && !isPenActive && !isPencilActive;
 
-            drawPresetToolBtn("T_Pen",    ui::StudioIcon::Pen,    state.lastPenPresetIdx,    2, isPenActive,    "Pen / Ink (Inker, Ballpoint Pen)");
+            drawPresetToolBtn("T_Pen",    ui::StudioIcon::Pen,    state.lastPenPresetIdx,    2, isPenActive,    "Pen / Ink (P)");
             drawPresetToolBtn("T_Pencil", ui::StudioIcon::Pencil, state.lastPencilPresetIdx, 0, isPencilActive, "Pencil (B)");
-            drawPresetToolBtn("T_Brush",  ui::StudioIcon::Brush,  state.lastBrushPresetIdx,  1, isBrushActive,  "Brush (Airbrush / Charcoal)");
+            drawPresetToolBtn("T_Brush",  ui::StudioIcon::Brush,  state.lastBrushPresetIdx,  1, isBrushActive,  "Brush (A)");
 
             // Imported / custom brushes, directly below the standard brush.
             {
@@ -1022,6 +1187,11 @@ void renderStudioUI(StudioState& state,
                 if (ImGui::InvisibleButton("##RailTranspBtn", ImVec2(30.0f, 12.0f))) {
                     state.brush.eraser = !state.brush.eraser;
                     state.activeTool = state.brush.eraser ? ToolKind::Eraser : ToolKind::Brush;
+                    if (state.brush.eraser) {
+                        // Eraser presets live in Sub Tool: open them there.
+                        state.customBrushMode = false;
+                        state.showLeftSubSidebar = true;
+                    }
                 }
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Transparent / Eraser (E)");
             }
@@ -1030,22 +1200,30 @@ void renderStudioUI(StudioState& state,
         ImGui::PopStyleVar(4);
     }
 
-    if (!state.showLeftSubSidebar) {
-        ImGui::SetNextWindowPos(ImVec2(toolRailW + 4.0f, topChromeH + 6.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(24.0f, 26.0f), ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 2.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 4.0f);
+    // The brush Sub Tool sidebar is hidden while the Frame tool is active:
+    // frame creation needs only the picker in the right panel and the canvas.
+    if (!state.showLeftSubSidebar || state.activeTool == ToolKind::Frame) {
+        if (state.activeTool != ToolKind::Frame) {
+        // Flush tab in the corner where the tool rail meets the top chrome:
+        // square and edge-to-edge (no floating chip on the canvas), same panel
+        // background as the rail/sidebar it reopens.
+        ImGui::SetNextWindowPos(ImVec2(toolRailW, topChromeH), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(28.0f, 28.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(3.0f, 3.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGuiWindowFlags expFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
                                     ImGuiWindowFlags_NoScrollbar;
         if (ImGui::Begin("##CSPExpandBtn", nullptr, expFlags)) {
-            if (ImGui::Button(">##OpenCSP", ImVec2(20.0f, 22.0f))) {
+            if (ui::studioIconButton("OpenCSP", ui::StudioIcon::CollapseRight, ImVec2(22.0f, 22.0f),
+                                     false, "Expand Tool Sidebar", false, 15.0f)) {
                 state.showLeftSubSidebar = true;
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Expand Tool Sidebar");
         }
         ImGui::End();
-        ImGui::PopStyleVar(2);
+        ImGui::PopStyleVar(3);
+        }
     } else {
         state.leftSubSidebarWidth = std::clamp(state.leftSubSidebarWidth, 196.0f, 340.0f);
         const float sbX = toolRailW;
@@ -1078,11 +1256,11 @@ void renderStudioUI(StudioState& state,
             // Top collapse bar
             ImGui::SetCursorPos(ImVec2(8.0f, 4.0f));
             ImGui::TextUnformatted(state.customBrushMode ? "Custom Brushes" : "Sub Tool");
-            ImGui::SameLine(sbW - 30.0f);
-            if (ImGui::Button("<<##HideCSP", ImVec2(24.0f, 18.0f))) {
+            ImGui::SetCursorPos(ImVec2(sbW - 31.0f, 2.0f));
+            if (ui::studioIconButton("HideCSP", ui::StudioIcon::CollapseLeft, ImVec2(22.0f, 22.0f),
+                                     false, "Collapse Sidebar", false, 14.0f)) {
                 state.showLeftSubSidebar = false;
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Collapse Sidebar");
 
             ImGui::BeginChild("##CSPScrollBody", ImVec2(sbW - 16.0f, leftH - 30.0f), false);
             const float innerW = ImGui::GetContentRegionAvail().x;
@@ -1126,22 +1304,15 @@ void renderStudioUI(StudioState& state,
                     ImVec2 rMin = ImGui::GetCursorScreenPos();
                     const float rowH = 30.0f;
                     ImDrawList* dl = ImGui::GetWindowDrawList();
-                    ImU32 bg = selected ? IM_COL32(37, 99, 235, 165) : IM_COL32(42, 42, 50, 210);
+                    ImU32 bg = selected ? IM_COL32(55, 142, 240, 165) : IM_COL32(58, 58, 58, 255);
                     dl->AddRectFilled(rMin, ImVec2(rMin.x + innerW, rMin.y + rowH), bg, 4.0f);
 
+                    // Preview the brush the row actually applies (the user's edited
+                    // copy when initialized) with every painted field, not a subset:
+                    // texture, pressure ranges, blend mode and curve all change the stroke.
                     BrushSettings pbs;
-                    pbs.tip = pr.tip;
-                    pbs.customTip = pr.customTip;
-                    pbs.size = pr.size;
-                    pbs.hardness = pr.hardness;
-                    pbs.opacity = pr.opacity;
-                    pbs.flow = pr.flow;
-                    pbs.spacing = pr.spacing;
-                    pbs.scatter = pr.scatter;
-                    pbs.angleDeg = pr.angleDeg;
-                    pbs.roundness = pr.roundness;
-                    pbs.randomRotation = pr.randomRotation;
-                    pbs.sizeJitter = pr.sizeJitter;
+                    features::applyPresetToBrush(pr, pbs);
+                    if (state.customPresetsInitialized) pbs = state.customPresetBrushes[i];
                     drawTexturedSCurve(dl, ImVec2(rMin.x + 6.0f, rMin.y + 4.0f), 84, 22,
                                        pbs, IM_COL32(236, 240, 248, 240), sPresetCaches[i % 16]);
 
@@ -1155,6 +1326,7 @@ void renderStudioUI(StudioState& state,
                         const float cg = state.brush.colorG;
                         const float cb = state.brush.colorB;
                         state.brush = state.customPresetBrushes[i];
+                        state.brush.eraser = pr.eraser;
                         state.brush.colorR = cr;
                         state.brush.colorG = cg;
                         state.brush.colorB = cb;
@@ -1173,7 +1345,7 @@ void renderStudioUI(StudioState& state,
                         state.brushEditorImportedIdx = -1;
                     }
                     if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("Left-click to select · Right-click to edit brush");
+                        ImGui::SetTooltip("Left-click to select Â· Right-click to edit brush");
                     }
                 }
                 if (shownCount == 0) {
@@ -1181,26 +1353,17 @@ void renderStudioUI(StudioState& state,
                 }
             }
 
+            // --- IMPORTED BRUSHES: shown only in Custom Brushes, nowhere else ---
+            if (state.customBrushMode) {
             ImGui::Spacing();
             ImGui::Separator();
-            // Imported Photoshop (.abr) / Clip Studio (.sut) / Procreate (.brush) tips
+            // Imported Photoshop (.abr) / Clip Studio (.sut) / Procreate (.brush) tips.
+            // Importing lives in File > Import Brushes... (not duplicated here).
             {
-                if (ImGui::Button("Import ABR / SUT / Procreate Brush...", ImVec2(innerW, 24.0f))) {
-                    actions.wantImportBrushes = true;
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Import Photoshop .abr, Clip Studio .sut, Procreate .brush, or a PNG/JPG brush tip");
-                }
                 ImGui::Spacing();
-                if (state.customBrushMode) {
-                    ImGui::TextDisabled("ONLY YOUR CUSTOM BRUSHES");
-                } else {
-                    ImGui::TextDisabled("IMPORTED BRUSHES");
-                }
+                ImGui::TextDisabled("ONLY YOUR CUSTOM BRUSHES");
                 if (state.importedBrushes.empty()) {
-                    ImGui::TextDisabled(state.customBrushMode
-                        ? "No custom brushes yet - import one below."
-                        : "No imported brushes yet.");
+                    ImGui::TextDisabled("No custom brushes yet - import one below.");
                 } else {
                     static StrokePreviewCache sImportedCaches[32];
                     int moveFrom = -1, moveTo = -1, deleteIdx = -1;
@@ -1211,7 +1374,7 @@ void renderStudioUI(StudioState& state,
                         ImVec2 rMin = ImGui::GetCursorScreenPos();
                         const float rowH = 30.0f;
                         ImDrawList* dl = ImGui::GetWindowDrawList();
-                        ImU32 rowBg = selected ? IM_COL32(37, 99, 235, 165) : IM_COL32(42, 42, 50, 210);
+                        ImU32 rowBg = selected ? IM_COL32(55, 142, 240, 165) : IM_COL32(58, 58, 58, 255);
                         dl->AddRectFilled(rMin, ImVec2(rMin.x + innerW, rMin.y + rowH), rowBg, 4.0f);
 
                         // Use the same textured S-curve preview as the built-in brushes.
@@ -1282,7 +1445,7 @@ void renderStudioUI(StudioState& state,
                                 state.focusImportedBrushRename = true;
                             }
                             if (ImGui::BeginPopupContextItem(("##ImportedBrushCtx" + std::to_string(i)).c_str())) {
-                                if (ImGui::MenuItem("Edit brush…")) {
+                                if (ImGui::MenuItem("Edit brushâ€¦")) {
                                     state.showBrushEditor = true;
                                     state.brushEditorPresetIdx = -1;
                                     state.brushEditorImportedIdx = idx;
@@ -1345,8 +1508,12 @@ void renderStudioUI(StudioState& state,
                     }
                 }
             }
+            } // end imported brushes (Custom Brushes only)
 
-            if (!state.customBrushMode) {
+            // --- 2-4. TOOL PROPERTY / BRUSH SIZE / COLOR WHEEL ---
+            // Shown in BOTH Sub Tool and Custom Brushes so custom brushes keep
+            // the full controls (sliders, size grid, color wheel + history).
+            {
             ImGui::Spacing();
             ImGui::Separator();
 
@@ -1355,7 +1522,7 @@ void renderStudioUI(StudioState& state,
                 ImVec2 hdrStart = ImGui::GetCursorScreenPos();
                 const float hdrH = 22.0f;
                 ImGui::SetCursorScreenPos(ImVec2(hdrStart.x, hdrStart.y + (hdrH - ImGui::GetTextLineHeight()) * 0.5f));
-                ImGui::TextUnformatted("Tool property");
+                ImGui::TextDisabled("Tool property");
                 if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
                     const auto& defP = presets[static_cast<size_t>(state.activePresetIdx)];
                     const bool modified =
@@ -1399,7 +1566,7 @@ void renderStudioUI(StudioState& state,
                                    state.brush, strokePreviewCol, sLivePreviewCache);
                 ImGui::Dummy(ImVec2(innerW, bH + 4.0f));
 
-                minimalFilledSlider("Size", &state.brush.size, 0.7f, 300.0f, innerW, "%.1f", true);
+                minimalFilledSlider("Size", &state.brush.size, 0.7f, 2000.0f, innerW, "%.1f", true);
                 float opPct = state.brush.opacity * 100.0f;
                 if (minimalFilledSlider("Opacity", &opPct, 1.0f, 100.0f, innerW, "%.0f%%")) {
                     state.brush.opacity = opPct / 100.0f;
@@ -1424,6 +1591,9 @@ void renderStudioUI(StudioState& state,
                 }
                 if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
                     state.customPresetBrushes[state.activePresetIdx] = state.brush;
+                    // Keep the stored slot's eraser-ness from the definition (see rail sync).
+                    state.customPresetBrushes[state.activePresetIdx].eraser =
+                        presets[static_cast<size_t>(state.activePresetIdx)].eraser;
                 }
             }
 
@@ -1431,7 +1601,7 @@ void renderStudioUI(StudioState& state,
             ImGui::Separator();
 
             // --- 3. BRUSH SIZE PRESET GRID ---
-            ImGui::TextUnformatted("Brush size");
+            ImGui::TextDisabled("Brush size");
             {
                 static constexpr float kSizes[] = {
                     0.7f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f,
@@ -1449,7 +1619,7 @@ void renderStudioUI(StudioState& state,
                     bool isSel = std::abs(state.brush.size - szVal) < std::max(0.25f, szVal * 0.06f);
                     ImVec2 cMin = ImGui::GetCursorScreenPos();
                     ImVec2 cMax(cMin.x + cellSz, cMin.y + cellSz);
-                    ImU32 cellBg = isSel ? IM_COL32(37, 99, 235, 200) : IM_COL32(44, 44, 52, 220);
+                    ImU32 cellBg = isSel ? IM_COL32(55, 142, 240, 200) : IM_COL32(58, 58, 58, 255);
                     dl->AddRectFilled(cMin, cMax, cellBg);
                     dl->AddRect(cMin, cMax, IM_COL32(62, 62, 72, 180));
 
@@ -1674,9 +1844,16 @@ void renderStudioUI(StudioState& state,
             const int activeAbIdx = doc.activeArtboardIndex();
             const bool hasActiveFrame = (activeAbIdx >= 0 && activeAbIdx < static_cast<int>(doc.artboards().size()));
             const uint64_t activeFrameId = hasActiveFrame ? doc.artboards()[static_cast<size_t>(activeAbIdx)].id : 0;
+            // With the Frame tool active the panel is a frame-size picker only:
+            // no layer inspector, layer list, or layer actions (switch back to a
+            // drawing/select tool to see Layers again).
+            const bool frameToolActive = (state.activeTool == ToolKind::Frame);
 
-            // Panel header: Layers (or Frame name) + Add / Bin / Collapse (Lucide icons)
-            if (hasActiveFrame) {
+            // Panel header: Frame picker title / Layers (or Frame name) + Add / Bin / Collapse
+            if (frameToolActive) {
+                ImGui::SetCursorPos(ImVec2(12.0f, 10.0f));
+                ImGui::TextUnformatted("Frame");
+            } else if (hasActiveFrame) {
                 if (ui::studioIconButton("BackToAllLayers", ui::StudioIcon::ArrowLeft, ImVec2(22.0f, 22.0f),
                                          false, "Show All Canvas Layers", false, 13.0f)) {
                     doc.setActiveArtboardIndex(-1);
@@ -1721,36 +1898,47 @@ void renderStudioUI(StudioState& state,
             const float hdrRightX = state.layersPanelWidth - (hdrBtnSz * 3.0f + 14.0f);
             ImGui::SetCursorPos(ImVec2(std::max(80.0f, hdrRightX), 6.0f));
 
-            // + Add Layer (scoped to active frame if one is selected)
-            if (ui::studioIconButton("AddLayer", ui::StudioIcon::Plus, ImVec2(hdrBtnSz, hdrBtnSz), false, "Add Layer", false, 14.0f)) {
-                char newName[64];
-                std::snprintf(newName, sizeof(newName), "Layer %zu", doc.layers().size() + 1);
-                Layer& created = doc.addLayer(newName);
-                created.frameId = activeFrameId;
-                doc.recordLayerAdded(doc.layers().size() - 1);
-                state.selectedImageLayerId = 0;
-                state.lastLayerBeforeSelection = 0;
-                doc.markModified();
-                state.renamingLayerIdx = -1;
-            }
-
-            ImGui::SameLine(0, 2);
-            const bool canDel = doc.layers().size() > 1;
-            if (!canDel) ImGui::BeginDisabled();
-            if (ui::studioIconButton("DelLayer", ui::StudioIcon::Trash, ImVec2(hdrBtnSz, hdrBtnSz), false,
-                                     canDel ? "Delete Active Layer" : "Cannot delete last layer", true, 14.0f)) {
-                if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
-                    doc.markModified();
+            // + Add / Delete Layer (scoped to active frame if one is selected);
+            // hidden while the Frame picker is showing.
+            if (!frameToolActive) {
+                if (ui::studioIconButton("AddLayer", ui::StudioIcon::Plus, ImVec2(hdrBtnSz, hdrBtnSz), false, "Add Layer", false, 14.0f)) {
+                    char newName[64];
+                    std::snprintf(newName, sizeof(newName), "Layer %zu", doc.layers().size() + 1);
+                    Layer& created = doc.addLayer(newName);
+                    created.frameId = activeFrameId;
+                    doc.recordLayerAdded(doc.layers().size() - 1);
+                    state.canvasBgSelected = false;
                     state.selectedImageLayerId = 0;
                     state.lastLayerBeforeSelection = 0;
+                    doc.markModified();
                     state.renamingLayerIdx = -1;
                 }
-            }
-            if (!canDel) ImGui::EndDisabled();
 
-            ImGui::SameLine(0, 2);
+                ImGui::SameLine(0, 2);
+                const bool canDel = doc.hasActiveLayer();
+                if (!canDel) ImGui::BeginDisabled();
+                if (ui::studioIconButton("DelLayer", ui::StudioIcon::Trash, ImVec2(hdrBtnSz, hdrBtnSz), false,
+                                         canDel ? "Delete Active Layer"
+                                                : (doc.layers().empty() ? "No layer to delete" : "No layer selected"),
+                                         true, 14.0f)) {
+                    if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
+                        doc.markModified();
+                        state.canvasBgSelected = false;
+                        state.selectedImageLayerId = 0;
+                        state.lastLayerBeforeSelection = 0;
+                        state.renamingLayerIdx = -1;
+                    }
+                }
+                if (!canDel) ImGui::EndDisabled();
+            }
+
+            if (frameToolActive) {
+                ImGui::SetCursorPos(ImVec2(std::max(80.0f, hdrRightX) + (hdrBtnSz + 2.0f) * 2.0f, 6.0f));
+            } else {
+                ImGui::SameLine(0, 2);
+            }
             if (ui::studioIconButton("CollapseLayers", ui::StudioIcon::CollapseRight, ImVec2(hdrBtnSz, hdrBtnSz),
-                                     false, "Collapse Layers Panel", false, 14.0f)) {
+                                     false, frameToolActive ? "Collapse Frame Panel" : "Collapse Layers Panel", false, 14.0f)) {
                 state.showRightDock = false;
                 state.renamingLayerIdx = -1;
             }
@@ -1758,59 +1946,293 @@ void renderStudioUI(StudioState& state,
             ImGui::SetCursorPosY(34.0f);
             ImGui::Separator();
 
-            // Figma-style Frame Presets when Frame tool is active
-            if (state.activeTool == ToolKind::Frame) {
+            // Photoshop-style active-layer inspector: blend mode, opacity, fill,
+            // clipping mask, layer styles (fx), transparent-pixel lock, solo.
+            {
+                Layer* act = doc.activeLayerPtr();
+                const size_t actIdx = doc.hasActiveLayer() ? doc.activeLayerIndex() : 0;
+                if (act && !state.canvasBgSelected && !frameToolActive) {
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
+                    const float availInspector = ImGui::GetContentRegionAvail().x;
+                    ImGui::SetNextItemWidth(availInspector * 0.46f);
+                    if (ImGui::BeginCombo("##BlendModeCombo", blendMenuLabel(act->blendMode))) {
+                        int gc = 0;
+                        const BlendMenuGroup* groups = blendMenuGroups(gc);
+                        for (int g = 0; g < gc; ++g) {
+                            if (groups[g].name[0] != '\0') ImGui::SeparatorText(groups[g].name);
+                            for (int i = 0; i < groups[g].count; ++i) {
+                                const BlendMenuItem& item = groups[g].items[i];
+                                const bool sel = (act->blendMode == item.mode);
+                                if (ImGui::Selectable(item.label, sel)) {
+                                    act->blendMode = item.mode;
+                                    doc.markAllCompositeDirty();
+                                    doc.markModified();
+                                }
+                                if (sel) ImGui::SetItemDefaultFocus();
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Blend Mode");
+                    ImGui::SameLine();
+                    float opPct = act->opacity * 100.0f;
+                    ImGui::SetNextItemWidth(availInspector * 0.50f);
+                    if (ImGui::SliderFloat("##LayerOpacity", &opPct, 0.0f, 100.0f, "Op %.0f%%")) {
+                        act->opacity = std::clamp(opPct * 0.01f, 0.0f, 1.0f);
+                        doc.markAllCompositeDirty();
+                        doc.markModified();
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Layer Opacity");
+                    float fillPct = act->fillOpacity * 100.0f;
+                    ImGui::SetNextItemWidth(availInspector * 0.46f);
+                    if (ImGui::SliderFloat("##LayerFill", &fillPct, 0.0f, 100.0f, "Fill %.0f%%")) {
+                        act->fillOpacity = std::clamp(fillPct * 0.01f, 0.0f, 1.0f);
+                        doc.markAllCompositeDirty();
+                        doc.markModified();
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fill Opacity (content only; styles keep full opacity)");
+                    ImGui::SameLine();
+                    const bool canClip = actIdx > 0;
+                    ImGui::BeginDisabled(!canClip);
+                    if (ImGui::Button(act->clipped ? "Clip: On" : "Clip", ImVec2(availInspector * 0.50f, 0.0f))) {
+                        act->clipped = !act->clipped;
+                        doc.markAllCompositeDirty();
+                        doc.markModified();
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip(canClip ? "Clipping Mask: clip this layer to the layer below"
+                                                                         : "Bottom layer has nothing to clip to");
+                    ImGui::EndDisabled();
+
+                    const float btnW = (availInspector - 12.0f) / 3.0f;
+                    const bool fxOn = act->effects.anyEnabled();
+                    if (fxOn) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                    if (ImGui::Button("fx Style...", ImVec2(btnW, 0.0f))) {
+                        state.layerStyleLayerId = act->id;
+                        state.showLayerStyle = true;
+                    }
+                    if (fxOn) ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Layer Style (drop shadow, glow, stroke, overlays, bevel)");
+                    ImGui::SameLine();
+                    if (act->alphaLock) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                    if (ImGui::Button("Lock Alpha", ImVec2(btnW, 0.0f))) {
+                        act->alphaLock = !act->alphaLock;
+                        doc.markModified();
+                    }
+                    if (act->alphaLock) ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lock Transparent Pixels");
+                    ImGui::SameLine();
+                    const bool soloOn = (doc.soloLayerId == act->id);
+                    if (soloOn) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                    if (ImGui::Button("Solo", ImVec2(btnW, 0.0f))) {
+                        doc.soloLayerId = soloOn ? 0 : act->id;
+                        doc.markAllCompositeDirty();
+                    }
+                    if (soloOn) ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Solo this layer (Alt-click the eye does the same)");
+                    ImGui::PopStyleVar(2);
+                }
+            }
+
+            // Drawing frame-size picker (Figma-style collapsible list) shown
+            // instead of Layers while the Frame tool is active: paper and
+            // photo print sizes at the chosen DPI, common canvas ratios, and
+            // the user's own saved custom sizes. Clicking a row creates the
+            // frame at the center of the view.
+            if (frameToolActive) {
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
-                ImGui::TextDisabled("FRAME PRESETS");
+                if (ImGui::BeginChild("##FramePickerScroll", ImVec2(0.0f, 0.0f), false)) {
 
-                struct FramePreset { const char* name; int w; int h; };
-                static constexpr FramePreset kFramePresets[] = {
-                    {"iPhone 16",       393,  852},
-                    {"Android",         412,  915},
-                    {"iPad Pro",        834, 1194},
-                    {"Desktop",        1440, 1024},
-                    {"MacBook Pro 14", 1512,  982},
-                    {"Instagram",      1080, 1080},
-                    {"1080p HD",       1920, 1080},
-                    {"A4 Print",       2480, 3508},
-                };
-                const float btnW = std::max(72.0f, (ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f);
-                for (size_t fp = 0; fp < std::size(kFramePresets); ++fp) {
-                    const auto& pr = kFramePresets[fp];
-                    char lbl[64];
-                    std::snprintf(lbl, sizeof(lbl), "%s\n%dx%d", pr.name, pr.w, pr.h);
-                    if (ImGui::Button(lbl, ImVec2(btnW, 34.0f))) {
-                        actions.wantCreateFrame = true;
-                        actions.newFrameW = pr.w;
-                        actions.newFrameH = pr.h;
-                        actions.newFrameName = pr.name;
+                // One picker row: name left, grey "W x H" right, hover fill,
+                // hairline underneath. Saved custom rows get a remove button.
+                auto frameSizeRow = [&](const char* id, const std::string& name, int w, int h,
+                                        bool deletable, int customIdx) {
+                    ImGui::PushID(id);
+                    const float availW = ImGui::GetContentRegionAvail().x;
+                    const float rowH = 28.0f;
+                    const float rowW = availW - (deletable ? 28.0f : 0.0f);
+                    ImVec2 rowStart = ImGui::GetCursorScreenPos();
+                    ImGui::InvisibleButton("##FrameSizeRow", ImVec2(rowW, rowH));
+                    const bool hov = ImGui::IsItemHovered();
+                    const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+                    if (hov) {
+                        pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + rowW, rowStart.y + rowH),
+                                           IM_COL32(48, 52, 66, 175), 4.0f);
                     }
-                    if ((fp % 2) == 0 && fp + 1 < std::size(kFramePresets)) {
-                        ImGui::SameLine();
+                    const float textY = rowStart.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+                    pdl->AddText(ImVec2(rowStart.x + 8.0f, textY), IM_COL32(230, 232, 238, 255),
+                                 name.c_str());
+                    char dims[40];
+                    std::snprintf(dims, sizeof(dims), "%d \xC3\x97 %d", w, h);
+                    const ImVec2 dimsSz = ImGui::CalcTextSize(dims);
+                    pdl->AddText(ImVec2(rowStart.x + rowW - 8.0f - dimsSz.x, textY),
+                                 IM_COL32(140, 144, 156, 255), dims);
+                    pdl->AddLine(ImVec2(rowStart.x, rowStart.y + rowH),
+                                 ImVec2(rowStart.x + availW, rowStart.y + rowH),
+                                 IM_COL32(60, 62, 72, 120));
+                    bool delClicked = false;
+                    if (deletable) {
+                        ImGui::SameLine(0.0f, 3.0f);
+                        ImGui::SetCursorPosY(ImGui::GetCursorPos().y + 2.0f);
+                        if (ImGui::Button("x", ImVec2(24.0f, 24.0f))) delClicked = true;
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove saved size");
+                    }
+                    ImGui::PopID();
+                    if (delClicked) {
+                        if (removeCustomFrameSize(state.customFrameSizes,
+                                                  static_cast<size_t>(customIdx))) {
+                            state.frameSizesDirty = true;
+                            state.showToast("Removed saved size");
+                        }
+                        return;
+                    }
+                    if (clicked) {
+                        actions.wantCreateFrame = true;
+                        actions.newFrameW = w;
+                        actions.newFrameH = h;
+                        actions.newFrameName = name;
+                    }
+                };
+
+                auto segButton = [&](const char* label, bool selected) {
+                    if (selected) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                    }
+                    const bool clicked = ImGui::Button(label);
+                    if (selected) ImGui::PopStyleColor();
+                    return clicked;
+                };
+
+                // Print controls: DPI + orientation apply to Paper and Photo.
+                ImGui::TextDisabled("Resolution");
+                ImGui::SameLine();
+                if (segButton("150 DPI", state.framePaperDpi == 150)) {
+                    state.framePaperDpi = 150;
+                    state.frameSizesDirty = true;
+                }
+                ImGui::SameLine();
+                if (segButton("300 DPI", state.framePaperDpi == 300)) {
+                    state.framePaperDpi = 300;
+                    state.frameSizesDirty = true;
+                }
+                ImGui::TextDisabled("Orientation");
+                ImGui::SameLine();
+                if (segButton("Portrait", !state.framePaperLandscape)) {
+                    state.framePaperLandscape = false;
+                    state.frameSizesDirty = true;
+                }
+                ImGui::SameLine();
+                if (segButton("Landscape", state.framePaperLandscape)) {
+                    state.framePaperLandscape = true;
+                    state.frameSizesDirty = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Applies to Paper and Photo sizes below");
+                }
+                ImGui::Spacing();
+
+                ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+                if (ImGui::CollapsingHeader("Paper")) {
+                    int specCount = 0;
+                    const PaperSpec* specs = paperSpecs(specCount);
+                    for (int i = 0; i < specCount; ++i) {
+                        const FrameSizePreset pr =
+                            paperFramePreset(specs[i], state.framePaperDpi, state.framePaperLandscape);
+                        frameSizeRow(("paper_" + std::to_string(i)).c_str(), pr.name, pr.width,
+                                     pr.height, false, -1);
+                    }
+                }
+
+                if (ImGui::CollapsingHeader("Photo")) {
+                    int specCount = 0;
+                    const PhotoSpec* specs = photoSpecs(specCount);
+                    for (int i = 0; i < specCount; ++i) {
+                        const FrameSizePreset pr =
+                            photoFramePreset(specs[i], state.framePaperDpi, state.framePaperLandscape);
+                        frameSizeRow(("photo_" + std::to_string(i)).c_str(), pr.name, pr.width,
+                                     pr.height, false, -1);
+                    }
+                }
+
+                if (ImGui::CollapsingHeader("Canvas")) {
+                    int specCount = 0;
+                    const CanvasRatioSpec* specs = canvasRatioSpecs(specCount);
+                    for (int i = 0; i < specCount; ++i) {
+                        const FrameSizePreset pr = canvasFramePreset(specs[i]);
+                        frameSizeRow(("canvas_" + std::to_string(i)).c_str(), pr.name, pr.width,
+                                     pr.height, false, -1);
+                    }
+                    ImGui::TextDisabled("Canvas ratios at a 3000px longer side.");
+                }
+
+                ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+                if (ImGui::CollapsingHeader("Custom")) {
+                    if (state.customFrameSizes.empty()) {
+                        ImGui::TextDisabled("No saved sizes yet.");
+                    } else {
+                        for (size_t i = 0; i < state.customFrameSizes.size(); ++i) {
+                            const FrameSizePreset& pr = state.customFrameSizes[i];
+                            frameSizeRow(("custom_" + std::to_string(i)).c_str(), pr.name, pr.width,
+                                         pr.height, true, static_cast<int>(i));
+                        }
+                    }
+                    ImGui::Spacing();
+                    ImGui::TextDisabled("CUSTOM SIZE");
+                    ImGui::SetNextItemWidth(-1.0f);
+                    ImGui::InputTextWithHint("##CustomFrameName", "Name (optional)",
+                                             state.customFrameName, sizeof(state.customFrameName));
+                    const float availForm = ImGui::GetContentRegionAvail().x;
+                    const float swapW = 54.0f;
+                    const float dimW = std::max(40.0f, (availForm - swapW - 26.0f) * 0.5f);
+                    ImGui::SetNextItemWidth(dimW);
+                    ImGui::InputInt("##CustomFrameW", &state.customFrameW, 0, 0);
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted("x");
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(dimW);
+                    ImGui::InputInt("##CustomFrameH", &state.customFrameH, 0, 0);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Swap", ImVec2(swapW, 0.0f))) {
+                        std::swap(state.customFrameW, state.customFrameH);
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Swap width and height");
+                    state.customFrameW = std::clamp(state.customFrameW, kMinFrameSize, kMaxFrameSize);
+                    state.customFrameH = std::clamp(state.customFrameH, kMinFrameSize, kMaxFrameSize);
+
+                    const std::string customName = state.customFrameName;
+                    const FrameSizePreset customSize =
+                        makeCustomFrameSizePreset(customName, state.customFrameW, state.customFrameH);
+                    const float halfBtnW = (availForm - 4.0f) * 0.5f;
+                    if (ImGui::Button("Save Size", ImVec2(halfBtnW, 26.0f))) {
+                        if (addCustomFrameSize(state.customFrameSizes, customSize)) {
+                            state.frameSizesDirty = true;
+                            state.showToast("Saved size " + customSize.name);
+                        } else {
+                            state.showToast("That size is already saved");
+                        }
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Keep this size here for next time");
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Create Frame", ImVec2(halfBtnW, 26.0f))) {
+                        // Creating from a custom size also saves it for next time.
+                        if (addCustomFrameSize(state.customFrameSizes, customSize)) {
+                            state.frameSizesDirty = true;
+                        }
+                        actions.wantCreateFrame = true;
+                        actions.newFrameW = state.customFrameW;
+                        actions.newFrameH = state.customFrameH;
+                        actions.newFrameName = customName;
                     }
                 }
 
                 ImGui::Spacing();
-                ImGui::TextDisabled("CUSTOM SIZE");
-                const float dimW = std::max(46.0f, (ImGui::GetContentRegionAvail().x - 16.0f) * 0.5f);
-                ImGui::SetNextItemWidth(dimW);
-                ImGui::InputInt("##CustomFrameW", &state.customFrameW, 0, 0);
-                ImGui::SameLine();
-                ImGui::TextUnformatted("x");
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(dimW);
-                ImGui::InputInt("##CustomFrameH", &state.customFrameH, 0, 0);
-                state.customFrameW = std::clamp(state.customFrameW, 32, 16384);
-                state.customFrameH = std::clamp(state.customFrameH, 32, 16384);
-                if (ImGui::Button("Create Frame", ImVec2(-1.0f, 26.0f))) {
-                    actions.wantCreateFrame = true;
-                    actions.newFrameW = state.customFrameW;
-                    actions.newFrameH = state.customFrameH;
-                    actions.newFrameName = "Frame";
+                ImGui::TextDisabled("Drag empty canvas to draw a frame.\nDrag a frame to move it; drag its\nedge to resize it.");
                 }
+                ImGui::EndChild();
                 ImGui::PopStyleVar(2);
-                ImGui::Separator();
             }
 
             // Transform Inspector when Select tool has a Frame or Image Layer active
@@ -1852,6 +2274,9 @@ void renderStudioUI(StudioState& state,
                             doc.translateFrameContents(ab.id, dx, dy);
                         }
                         doc.recordFrameTransform(ab.id, beforeAb, ab, dx, dy);
+                        if (ab.width != beforeAb.width || ab.height != beforeAb.height) {
+                            refillFrameBackground(doc, ab);
+                        }
                         doc.markModified();
                     }
                 } else {
@@ -1859,7 +2284,8 @@ void renderStudioUI(StudioState& state,
                     for (auto& l : doc.layers()) {
                         if (l && l->id == state.selectedImageLayerId) { selLayer = l.get(); break; }
                     }
-                    if (!selLayer) selLayer = &doc.activeLayer();
+                    if (!selLayer) selLayer = doc.activeLayerPtr();
+                    if (selLayer) {
                     auto& layer = *selLayer;
                     auto& img = layer.imageData;
                     const float beforeX = img.x, beforeY = img.y, beforeW = img.width, beforeH = img.height;
@@ -1889,15 +2315,19 @@ void renderStudioUI(StudioState& state,
                         doc.markAllCompositeDirty();
                         doc.markModified();
                     }
+                    }
                 }
                 ImGui::PopStyleVar(2);
                 ImGui::Separator();
             }
 
-            // Minimalistic layer list (top-most layer at top)
-            const float exportPanelReserve = hasActiveFrame ? 112.0f : 0.0f;
-            ImGui::BeginChild("##LayersScroll", ImVec2(0, -exportPanelReserve), false);
+            // Minimalistic layer list (top-most layer at top). Hidden while
+            // the Frame picker is showing above.
+            const float framePanelReserve = (hasActiveFrame ? 64.0f : 0.0f) + 36.0f;
+            if (!frameToolActive) {
+            ImGui::BeginChild("##LayersScroll", ImVec2(0, -framePanelReserve), false);
             ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            if (doc.layers().empty()) ImGui::TextDisabled("No layers");
 
             // Show Frames in the Layers list (root view)
             if (!hasActiveFrame && !doc.artboards().empty()) {
@@ -1921,11 +2351,14 @@ void renderStudioUI(StudioState& state,
                         if (hadSelectedImage) {
                             restoreLayerId = state.lastLayerBeforeSelection;
                             state.lastLayerBeforeSelection = 0;
-                        } else if ((state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0) &&
-                                   !doc.layers().empty() && !doc.activeLayer().imageData.isImageLayer) {
-                            state.lastLayerBeforeSelection = doc.activeLayer().id;
+                        } else if (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0) {
+                            const Layer* cur = doc.activeLayerPtr();
+                            if (cur && !cur->imageData.isImageLayer) {
+                                state.lastLayerBeforeSelection = cur->id;
+                            }
                         }
                         doc.setActiveArtboardIndex(static_cast<int>(fi));
+                        state.canvasBgSelected = false;
                         state.selectedImageLayerId = 0;
                         state.selection.clear();
                         if (hadSelectedImage && restoreLayerId != 0) {
@@ -1956,13 +2389,41 @@ void renderStudioUI(StudioState& state,
             const float fbScale = std::max(1.0f, io.DisplayFramebufferScale.x);
             const Vec2 vpPhys{io.DisplaySize.x * fbScale, io.DisplaySize.y * fbScale};
 
+            // Right-click menu actions are deferred until after the row loop so
+            // duplicate/delete/move cannot invalidate the row being drawn.
+            int pendingLayerAction = 0; // 1 duplicate, 2 delete, 3 move
+            size_t pendingLayerIdx = 0;
+            size_t pendingLayerDest = 0;
+            auto selectLayerRow = [&](size_t li) {
+                if (li >= doc.layers().size()) return;
+                state.canvasBgSelected = false;
+                Layer& l = *doc.layers()[li];
+                if (l.imageData.isImageLayer) {
+                    if (state.selectedImageLayerId == 0 &&
+                        (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0)) {
+                        const Layer* cur = doc.activeLayerPtr();
+                        if (cur && !cur->imageData.isImageLayer) {
+                            state.lastLayerBeforeSelection = cur->id;
+                        }
+                    }
+                    doc.setActiveLayerIndex(li);
+                    doc.setActiveArtboardIndex(-1);
+                    state.selection.clear();
+                    state.selectedImageLayerId = l.id;
+                } else {
+                    doc.setActiveLayerIndex(li);
+                    state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
+                }
+            };
+
             for (size_t rev = 0; rev < nLayers; ++rev) {
                 const size_t idx = nLayers - 1 - rev;
                 auto& layer = doc.layers()[idx];
                 if (hasActiveFrame && layer->frameId != activeFrameId) {
                     continue;
                 }
-                const bool isActive = (idx == doc.activeLayerIndex());
+                const bool isActive = (idx == doc.activeLayerIndex()) && !state.canvasBgSelected;
 
                 ImGui::PushID(static_cast<int>(layer->id));
                 const float rowH = 38.0f;
@@ -1974,27 +2435,41 @@ void renderStudioUI(StudioState& state,
                 if (isActive) {
                     pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH),
                                        IM_COL32(58, 62, 76, 210), 4.0f);
+                } else if (ImGui::IsMouseHoveringRect(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH))) {
+                    pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH),
+                                       IM_COL32(44, 47, 58, 150), 4.0f);
                 }
 
                 // Lucide Eye visibility toggle button
                 ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 2.0f, rowStart.y + (rowH - 22.0f) * 0.5f));
                 if (ImGui::InvisibleButton("##VisBtn", ImVec2(22.0f, 22.0f))) {
-                    layer->visible = !layer->visible;
-                    doc.markAllCompositeDirty();
-                    doc.markModified();
+                    if (ImGui::IsKeyDown(ImGuiKey_LeftAlt) || ImGui::IsKeyDown(ImGuiKey_RightAlt)) {
+                        // Photoshop convention: Alt-click the eye solos the layer.
+                        doc.soloLayerId = (doc.soloLayerId == layer->id) ? 0 : layer->id;
+                        doc.markAllCompositeDirty();
+                    } else {
+                        layer->visible = !layer->visible;
+                        doc.markAllCompositeDirty();
+                        doc.markModified();
+                    }
                 }
                 const bool eyeHov = ImGui::IsItemHovered();
                 ImVec2 ec(rowStart.x + 13.0f, rowStart.y + rowH * 0.5f);
+                const bool soloOther = (doc.soloLayerId != 0 && doc.soloLayerId != layer->id);
                 ImU32 eyeCol = layer->visible
-                    ? (eyeHov ? IM_COL32(96, 165, 250, 255) : IM_COL32(215, 218, 228, 225))
+                    ? ((doc.soloLayerId == layer->id || eyeHov) ? IM_COL32(96, 165, 250, 255)
+                        : soloOther ? IM_COL32(110, 118, 140, 170) : IM_COL32(215, 218, 228, 225))
                     : IM_COL32(105, 108, 120, 145);
                 ui::drawStudioIcon(pdl, ec, 14.0f, layer->visible ? ui::StudioIcon::Eye : ui::StudioIcon::EyeOff, eyeCol);
-                if (eyeHov) ImGui::SetTooltip(layer->visible ? "Hide Layer" : "Show Layer");
+                if (eyeHov) ImGui::SetTooltip(layer->visible ? "Hide Layer (Alt-click: Solo)" : "Show Layer (Alt-click: Solo)");
+
+                // Clipped layers indent like Photoshop's clipping-mask group.
+                const float clipIndent = (layer->clipped && idx > 0) ? 14.0f : 0.0f;
 
                 // Viewport thumbnail preview with checkerboard background
                 const float thumbW = 34.0f;
                 const float thumbH = 28.0f;
-                ImVec2 thMin(rowStart.x + 30.0f, rowStart.y + (rowH - thumbH) * 0.5f);
+                ImVec2 thMin(rowStart.x + 30.0f + clipIndent, rowStart.y + (rowH - thumbH) * 0.5f);
                 ImVec2 thMax(thMin.x + thumbW, thMin.y + thumbH);
                 {
                     constexpr int kCols = 34;
@@ -2091,6 +2566,33 @@ void renderStudioUI(StudioState& state,
                     pdl->AddRect(thMin, thMax, IM_COL32(115, 118, 130, 210), 2.0f, 0, 1.0f);
                 }
 
+                // Photoshop row badges: clipping arrow, fx (styles), alpha lock.
+                if (clipIndent > 0.0f) {
+                    const float ax = thMin.x - 7.0f;
+                    const float ay0 = rowStart.y + 5.0f;
+                    const float ay1 = rowStart.y + rowH - 5.0f;
+                    const ImU32 arrowCol = IM_COL32(150, 170, 205, 220);
+                    pdl->AddLine(ImVec2(ax, ay0), ImVec2(ax, ay1), arrowCol, 1.5f);
+                    pdl->AddLine(ImVec2(ax, ay1), ImVec2(thMin.x - 1.0f, ay1), arrowCol, 1.5f);
+                    pdl->AddTriangleFilled(ImVec2(thMin.x - 1.0f, ay1),
+                                           ImVec2(thMin.x - 6.0f, ay1 - 2.5f),
+                                           ImVec2(thMin.x - 6.0f, ay1 + 2.5f), arrowCol);
+                }
+                if (layer->effects.anyEnabled()) {
+                    const ImVec2 bMin(thMax.x - 16.0f, thMax.y - 11.0f);
+                    const ImVec2 bMax(thMax.x - 1.0f, thMax.y - 1.0f);
+                    pdl->AddRectFilled(bMin, bMax, IM_COL32(55, 142, 240, 240), 2.0f);
+                    if (ImFont* font = ImGui::GetFont()) {
+                        pdl->AddText(font, 9.0f, ImVec2(bMin.x + 3.0f, bMin.y + 1.0f),
+                                     IM_COL32(255, 255, 255, 255), "fx");
+                    }
+                }
+                if (layer->alphaLock) {
+                    const ImVec2 c(thMin.x + 5.0f, thMin.y + 5.0f);
+                    pdl->AddCircleFilled(c, 3.0f, IM_COL32(245, 176, 65, 240));
+                    pdl->AddCircle(c, 3.0f, IM_COL32(20, 20, 20, 200), 12, 1.0f);
+                }
+
                 // Name / Rename / Select / Drag-and-Drop region
                 const float nameX = thMax.x + 10.0f;
                 const float nameW = std::max(40.0f, availW - (nameX - rowStart.x) - 6.0f);
@@ -2124,29 +2626,83 @@ void renderStudioUI(StudioState& state,
                 } else {
                     ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 30.0f, rowStart.y));
                     ImGui::InvisibleButton("##LayerRow", ImVec2(std::max(40.0f, availW - 30.0f), rowH));
-                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                        if (layer->imageData.isImageLayer) {
-                            if (state.selectedImageLayerId == 0 &&
-                                (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0)) {
-                                const auto& current = doc.activeLayer();
-                                if (!current.imageData.isImageLayer) {
-                                    state.lastLayerBeforeSelection = current.id;
-                                }
-                            }
-                            doc.setActiveLayerIndex(idx);
-                            doc.setActiveArtboardIndex(-1);
-                            state.selection.clear();
-                            state.selectedImageLayerId = layer->id;
-                        } else {
-                            doc.setActiveLayerIndex(idx);
-                            state.selectedImageLayerId = 0;
-                            state.lastLayerBeforeSelection = 0;
-                        }
+                    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) ||
+                        ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                        selectLayerRow(idx);
                     }
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                         state.renamingLayerIdx = static_cast<int>(idx);
                         std::snprintf(state.renameLayerBuf, sizeof(state.renameLayerBuf), "%s", layer->name.c_str());
                         state.focusLayerRename = true;
+                    }
+
+                    if (ImGui::BeginPopupContextItem("##LayerCtx")) {
+                        if (ImGui::MenuItem("Duplicate Layer")) {
+                            pendingLayerAction = 1;
+                            pendingLayerIdx = idx;
+                        }
+                        if (ImGui::MenuItem("Rename")) {
+                            state.renamingLayerIdx = static_cast<int>(idx);
+                            std::snprintf(state.renameLayerBuf, sizeof(state.renameLayerBuf), "%s", layer->name.c_str());
+                            state.focusLayerRename = true;
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem(layer->clipped ? "Release Clipping Mask" : "Create Clipping Mask",
+                                            nullptr, layer->clipped, idx > 0)) {
+                            layer->clipped = !layer->clipped;
+                            doc.markAllCompositeDirty();
+                            doc.markModified();
+                        }
+                        if (ImGui::MenuItem("Layer Style...")) {
+                            state.layerStyleLayerId = layer->id;
+                            state.showLayerStyle = true;
+                        }
+                        if (ImGui::MenuItem("Lock Transparent Pixels", nullptr, layer->alphaLock)) {
+                            layer->alphaLock = !layer->alphaLock;
+                            doc.markModified();
+                        }
+                        if (ImGui::MenuItem("Solo Layer", nullptr, doc.soloLayerId == layer->id)) {
+                            doc.soloLayerId = (doc.soloLayerId == layer->id) ? 0 : layer->id;
+                            doc.markAllCompositeDirty();
+                        }
+                        if (ImGui::BeginMenu("Blend Mode")) {
+                            int gc = 0;
+                            const BlendMenuGroup* groups = blendMenuGroups(gc);
+                            for (int g = 0; g < gc; ++g) {
+                                if (groups[g].name[0] != '\0') ImGui::SeparatorText(groups[g].name);
+                                for (int i = 0; i < groups[g].count; ++i) {
+                                    const BlendMenuItem& item = groups[g].items[i];
+                                    if (ImGui::MenuItem(item.label, nullptr, layer->blendMode == item.mode)) {
+                                        layer->blendMode = item.mode;
+                                        doc.markAllCompositeDirty();
+                                        doc.markModified();
+                                    }
+                                }
+                            }
+                            ImGui::EndMenu();
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem(layer->visible ? "Hide Layer" : "Show Layer")) {
+                            layer->visible = !layer->visible;
+                            doc.markAllCompositeDirty();
+                            doc.markModified();
+                        }
+                        if (ImGui::MenuItem("Bring to Front", nullptr, false, idx + 1 < nLayers)) {
+                            pendingLayerAction = 3;
+                            pendingLayerIdx = idx;
+                            pendingLayerDest = nLayers - 1;
+                        }
+                        if (ImGui::MenuItem("Send to Back", nullptr, false, idx > 0)) {
+                            pendingLayerAction = 3;
+                            pendingLayerIdx = idx;
+                            pendingLayerDest = 0;
+                        }
+                        ImGui::Separator();
+                        if (ImGui::MenuItem("Delete Layer")) {
+                            pendingLayerAction = 2;
+                            pendingLayerIdx = idx;
+                        }
+                        ImGui::EndPopup();
                     }
 
                     // Drag-and-Drop source (no floating preview tooltip)
@@ -2186,10 +2742,35 @@ void renderStudioUI(StudioState& state,
                     }
                     ImGui::PopStyleColor();
 
-                    // Render layer name text (dimmed when hidden)
-                    const float textY = rowStart.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+                    // Render layer name text (dimmed when hidden). When the layer
+                    // carries non-default bitmap settings, a small subline shows
+                    // them (blend mode / opacity / fill / clipped), Photoshop-style.
+                    const bool hasSub = layer->blendMode != BlendMode::Normal ||
+                                        layer->opacity < 0.999f || layer->fillOpacity < 0.999f || layer->clipped;
+                    const float textY = hasSub
+                        ? (rowStart.y + 4.0f)
+                        : (rowStart.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f);
                     ImU32 nameCol = layer->visible ? IM_COL32(238, 240, 244, 245) : IM_COL32(130, 132, 142, 185);
                     pdl->AddText(ImVec2(nameX, textY), nameCol, layer->name.c_str());
+                    if (hasSub) {
+                        char subBuf[96];
+                        std::snprintf(subBuf, sizeof(subBuf), "%s", blendMenuLabel(layer->blendMode));
+                        if (layer->opacity < 0.999f) {
+                            char extra[32];
+                            std::snprintf(extra, sizeof(extra), " %d%%", static_cast<int>(std::lround(layer->opacity * 100.0f)));
+                            std::strncat(subBuf, extra, sizeof(subBuf) - std::strlen(subBuf) - 1);
+                        }
+                        if (layer->fillOpacity < 0.999f) {
+                            char extra[40];
+                            std::snprintf(extra, sizeof(extra), " Fill %d%%", static_cast<int>(std::lround(layer->fillOpacity * 100.0f)));
+                            std::strncat(subBuf, extra, sizeof(subBuf) - std::strlen(subBuf) - 1);
+                        }
+                        if (layer->clipped) std::strncat(subBuf, " Clipped", sizeof(subBuf) - std::strlen(subBuf) - 1);
+                        if (ImFont* font = ImGui::GetFont()) {
+                            pdl->AddText(font, 10.5f, ImVec2(nameX, rowStart.y + 20.0f),
+                                         IM_COL32(140, 148, 165, 200), subBuf);
+                        }
+                    }
                 }
 
                 ImGui::SetCursorScreenPos(ImVec2(rowStart.x, rowStart.y + rowH + 4.0f));
@@ -2197,37 +2778,137 @@ void renderStudioUI(StudioState& state,
                 ImGui::PopID();
             }
 
-            // Background row at bottom of layer stack (minimalistic, double-click to open color picker)
+            if (pendingLayerAction == 1 && pendingLayerIdx < doc.layers().size()) {
+                const uint64_t origId = doc.layers()[pendingLayerIdx]->id;
+                if (doc.duplicateLayerRecorded(pendingLayerIdx)) {
+                    doc.markModified();
+                    state.renamingLayerIdx = -1;
+                    if (state.selectedImageLayerId == origId) {
+                        state.selectedImageLayerId = doc.activeLayer().id;
+                    }
+                }
+            } else if (pendingLayerAction == 2 && pendingLayerIdx < doc.layers().size()) {
+                if (doc.deleteLayerRecorded(pendingLayerIdx)) {
+                    doc.markModified();
+                    state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
+                    state.renamingLayerIdx = -1;
+                }
+            } else if (pendingLayerAction == 3 && pendingLayerIdx < doc.layers().size()) {
+                if (doc.moveLayer(pendingLayerIdx, pendingLayerDest)) {
+                    doc.markModified();
+                    state.renamingLayerIdx = -1;
+                }
+            }
+
+            // Background row at bottom of layer stack (one click selects/outlines
+            // the swatch, double-click opens the color picker; right-click for
+            // Hide/Show; eye toggles visibility)
             {
                 const float rowH = 38.0f;
                 const float availW = ImGui::GetContentRegionAvail().x;
                 ImVec2 rowStart = ImGui::GetCursorScreenPos();
                 pdl = ImGui::GetWindowDrawList();
+                if (state.canvasBgSelected) {
+                    pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH),
+                                       IM_COL32(58, 62, 76, 210), 4.0f);
+                }
 
                 // Square color swatch matching layer thumbnail proportions
                 const float swW = 34.0f;
                 const float swH = 26.0f;
                 ImVec2 swMin(rowStart.x + 30.0f, rowStart.y + (rowH - swH) * 0.5f);
                 ImVec2 swMax(swMin.x + swW, swMin.y + swH);
-                ImU32 bgCol = IM_COL32(
-                    static_cast<int>(std::clamp(state.canvasBgSRGB[0], 0.0f, 1.0f) * 255.0f),
-                    static_cast<int>(std::clamp(state.canvasBgSRGB[1], 0.0f, 1.0f) * 255.0f),
-                    static_cast<int>(std::clamp(state.canvasBgSRGB[2], 0.0f, 1.0f) * 255.0f),
-                    255);
-                pdl->AddRectFilled(swMin, swMax, bgCol, 2.0f);
-                pdl->AddRect(swMin, swMax, IM_COL32(140, 142, 154, 210), 2.0f, 0, 1.0f);
-
-                const float textY = rowStart.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
-                pdl->AddText(ImVec2(swMax.x + 10.0f, textY), IM_COL32(220, 222, 230, 235), "Background");
-
-                ImGui::SetCursorScreenPos(rowStart);
-                ImGui::InvisibleButton("##BackgroundRow", ImVec2(availW, rowH));
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Double-click to change background color");
-                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                        ImGui::OpenPopup("BgColorPickerPopup");
+                if (state.showCanvasBg) {
+                    ImU32 bgCol = IM_COL32(
+                        static_cast<int>(std::clamp(state.canvasBgSRGB[0], 0.0f, 1.0f) * 255.0f),
+                        static_cast<int>(std::clamp(state.canvasBgSRGB[1], 0.0f, 1.0f) * 255.0f),
+                        static_cast<int>(std::clamp(state.canvasBgSRGB[2], 0.0f, 1.0f) * 255.0f),
+                        255);
+                    pdl->AddRectFilled(swMin, swMax, bgCol, 2.0f);
+                } else {
+                    // Checkerboard swatch: the background is removed (transparent).
+                    for (float cy = swMin.y; cy < swMax.y; cy += 6.5f) {
+                        for (float cx = swMin.x; cx < swMax.x; cx += 6.5f) {
+                            const bool light = (static_cast<int>((cx - swMin.x) / 6.5f) +
+                                                static_cast<int>((cy - swMin.y) / 6.5f)) % 2 == 0;
+                            pdl->AddRectFilled(
+                                ImVec2(cx, cy),
+                                ImVec2(std::min(swMax.x, cx + 6.5f), std::min(swMax.y, cy + 6.5f)),
+                                light ? IM_COL32(236, 238, 244, 255) : IM_COL32(196, 198, 208, 255));
+                        }
                     }
                 }
+                pdl->AddRect(swMin, swMax, IM_COL32(140, 142, 154, 210), 2.0f, 0, 1.0f);
+                if (state.canvasBgSelected) {
+                    pdl->AddRect(ImVec2(swMin.x - 2.0f, swMin.y - 2.0f),
+                                 ImVec2(swMax.x + 2.0f, swMax.y + 2.0f),
+                                 IM_COL32(96, 165, 250, 255), 3.0f, 0, 1.5f);
+                }
+
+                const float textY = rowStart.y + (rowH - ImGui::GetTextLineHeight()) * 0.5f;
+                pdl->AddText(ImVec2(swMax.x + 10.0f, textY),
+                             state.showCanvasBg ? IM_COL32(220, 222, 230, 235)
+                                                : IM_COL32(130, 132, 142, 185),
+                             "Background");
+
+                // Eye visibility toggle, matching the layer rows: eye off hides
+                // the background (transparent canvas), eye on shows the color.
+                ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 2.0f, rowStart.y + (rowH - 22.0f) * 0.5f));
+                if (ImGui::InvisibleButton("##BgVisBtn", ImVec2(22.0f, 22.0f))) {
+                    state.showCanvasBg = !state.showCanvasBg;
+                    doc.markModified();
+                }
+                const bool bgEyeHov = ImGui::IsItemHovered();
+                ui::drawStudioIcon(pdl, ImVec2(rowStart.x + 13.0f, rowStart.y + rowH * 0.5f), 14.0f,
+                                   state.showCanvasBg ? ui::StudioIcon::Eye : ui::StudioIcon::EyeOff,
+                                   state.showCanvasBg
+                                       ? (bgEyeHov ? IM_COL32(96, 165, 250, 255) : IM_COL32(215, 218, 228, 225))
+                                       : IM_COL32(105, 108, 120, 145));
+                if (bgEyeHov) {
+                    ImGui::SetTooltip(state.showCanvasBg ? "Hide Background" : "Show Background");
+                }
+
+                ImGui::SetCursorScreenPos(ImVec2(rowStart.x + 30.0f, rowStart.y));
+                ImGui::InvisibleButton("##BackgroundRow", ImVec2(std::max(40.0f, availW - 30.0f), rowH));
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip(state.showCanvasBg ? "Click to select - double-click to change background color"
+                                                         : "Click to select - double-click to add it back and change color");
+                    if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                        state.canvasBgSelected = true;
+                        doc.clearActiveLayer(); // selecting Background deselects every layer
+                        state.selectedImageLayerId = 0;
+                        state.lastLayerBeforeSelection = 0;
+                        if (!state.showCanvasBg) {
+                            state.showCanvasBg = true;
+                            doc.markModified();
+                        }
+                        ImGui::OpenPopup("BgColorPickerPopup");
+                    } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+                        state.canvasBgSelected = true;
+                        doc.clearActiveLayer();
+                        state.selectedImageLayerId = 0;
+                        state.lastLayerBeforeSelection = 0;
+                    }
+                }
+
+                bool openBgPicker = false;
+                if (ImGui::BeginPopupContextItem("##BackgroundCtx")) {
+                    state.canvasBgSelected = true;
+                    doc.clearActiveLayer();
+                    state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
+                    if (ImGui::MenuItem("Change Color...", nullptr, false, state.showCanvasBg)) {
+                        openBgPicker = true;
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem(state.showCanvasBg ? "Hide Background" : "Show Background")) {
+                        state.showCanvasBg = !state.showCanvasBg;
+                        doc.markModified();
+                    }
+                    ImGui::EndPopup();
+                }
+                if (openBgPicker) ImGui::OpenPopup("BgColorPickerPopup");
 
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
                 if (ImGui::BeginPopup("BgColorPickerPopup")) {
@@ -2241,39 +2922,176 @@ void renderStudioUI(StudioState& state,
                     ImGui::EndPopup();
                 }
                 ImGui::PopStyleVar();
+
+                ImGui::SetCursorScreenPos(ImVec2(rowStart.x, rowStart.y + rowH));
+                ImGui::Dummy(ImVec2(0.0f, 0.0f));
             }
             ImGui::EndChild();
+            } // if (!frameToolActive) layers list
 
-            // Figma-style Export Frame section at the bottom when a Frame is selected
-            if (hasActiveFrame) {
+            // Photoshop-style bottom action bar for the active layer.
+            if (!frameToolActive) {
+                ImGui::Separator();
+                Layer* act = doc.activeLayerPtr();
+                const bool hasAct = act != nullptr && !state.canvasBgSelected;
+                const size_t actIdx = doc.hasActiveLayer() ? doc.activeLayerIndex() : 0;
+                const float availBar = ImGui::GetContentRegionAvail().x;
+                const float btnW = (availBar - 16.0f) / 5.0f;
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 3.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
+                if (ImGui::Button("+ Layer##BottomAdd", ImVec2(btnW, 0.0f))) {
+                    char newName[64];
+                    std::snprintf(newName, sizeof(newName), "Layer %zu", doc.layers().size() + 1);
+                    Layer& created = doc.addLayer(newName);
+                    created.frameId = activeFrameId;
+                    doc.recordLayerAdded(doc.layers().size() - 1);
+                    state.canvasBgSelected = false;
+                    state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
+                    doc.markModified();
+                    state.renamingLayerIdx = -1;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add Layer");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!hasAct || actIdx == 0);
+                if (hasAct && act->clipped) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                if (ImGui::Button("Clip##BottomClip", ImVec2(btnW, 0.0f))) {
+                    act->clipped = !act->clipped;
+                    doc.markAllCompositeDirty();
+                    doc.markModified();
+                }
+                if (hasAct && act->clipped) ImGui::PopStyleColor();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Clipping Mask (clip active layer to the one below)");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!hasAct);
+                if (hasAct && act->effects.anyEnabled()) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                if (ImGui::Button("fx##BottomFx", ImVec2(btnW, 0.0f))) {
+                    state.layerStyleLayerId = act->id;
+                    state.showLayerStyle = true;
+                }
+                if (hasAct && act->effects.anyEnabled()) ImGui::PopStyleColor();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Layer Style...");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!hasAct);
+                if (hasAct && act->alphaLock) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 1.0f));
+                if (ImGui::Button("Lock##BottomLock", ImVec2(btnW, 0.0f))) {
+                    act->alphaLock = !act->alphaLock;
+                    doc.markModified();
+                }
+                if (hasAct && act->alphaLock) ImGui::PopStyleColor();
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lock Transparent Pixels on active layer");
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!hasAct);
+                if (ImGui::Button("Delete##BottomDel", ImVec2(btnW, 0.0f))) {
+                    if (doc.deleteLayerRecorded(doc.activeLayerIndex())) {
+                        doc.markModified();
+                        state.canvasBgSelected = false;
+                        state.selectedImageLayerId = 0;
+                        state.lastLayerBeforeSelection = 0;
+                        state.renamingLayerIdx = -1;
+                    }
+                }
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete Active Layer");
+                ImGui::PopStyleVar(2);
+            }
+
+            // Frame section at the bottom when a Frame is selected
+            // (background color + delete; exporting lives in File > Export)
+            if (hasActiveFrame && !frameToolActive) {
                 const auto& ab = doc.artboards()[static_cast<size_t>(activeAbIdx)];
-                const int expScale = std::clamp(state.exportScaleIdx + 1, 1, 4);
                 ImGui::Separator();
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f));
-                ImGui::Text("Export  (%dx%d)", ab.width * expScale, ab.height * expScale);
 
-                const char* fmts[] = {"PNG", "JPG", "PDF"};
-                const char* scales[] = {"1x", "2x", "3x", "4x"};
-                const float avail = ImGui::GetContentRegionAvail().x;
-                ImGui::SetNextItemWidth(avail * 0.48f);
-                ImGui::Combo("##FrameExportFmt", &state.exportFormatIdx, fmts, 3);
-                ImGui::SameLine();
-                ImGui::SetNextItemWidth(avail * 0.48f);
-                ImGui::Combo("##FrameExportScale", &state.exportScaleIdx, scales, 4);
-
-                if (state.exportFormatIdx == 1) {
-                    ImGui::SetNextItemWidth(-1.0f);
-                    ImGui::SliderInt("##FrameExportQ", &state.exportQuality, 10, 100, "Quality %d%%");
+                // Frame background (paper) layer: swatch opens a color picker
+                // that recolors the layer (one undo step per picker session);
+                // frames without one get an Add button.
+                {
+                    Layer* bgLayer = findFrameBackgroundLayer(doc, ab.id);
+                    ImGui::TextUnformatted("Background");
+                    ImGui::SameLine();
+                    if (bgLayer) {
+                        float cr = 1.0f, cg = 1.0f, cb = 1.0f, ca = 1.0f;
+                        bgLayer->grid.getPixel(ab.x + ab.width / 2, ab.y + ab.height / 2)
+                            .toLinear(cr, cg, cb, ca);
+                        const float sr = ca > 0.0f ? linearToSrgb(cr) : 1.0f;
+                        const float sg = ca > 0.0f ? linearToSrgb(cg) : 1.0f;
+                        const float sb = ca > 0.0f ? linearToSrgb(cb) : 1.0f;
+                        if (ImGui::ColorButton("##FrameBgSwatch", ImVec4(sr, sg, sb, 1.0f),
+                                               ImGuiColorEditFlags_None, ImVec2(30.0f, 0.0f))) {
+                            state.frameBgPickerSRGB[0] = sr;
+                            state.frameBgPickerSRGB[1] = sg;
+                            state.frameBgPickerSRGB[2] = sb;
+                            state.frameBgEditLayerId = bgLayer->id;
+                            doc.beginMultiLayerTransaction("Frame Background");
+                            state.frameBgPickerOpen = true;
+                            ImGui::OpenPopup("FrameBgPickerPopup");
+                        }
+                        if (ImGui::IsItemHovered()) {
+                            ImGui::SetTooltip("Set frame background color");
+                        }
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 10.0f));
+                        if (ImGui::BeginPopup("FrameBgPickerPopup")) {
+                            ImGui::TextUnformatted("Frame Background");
+                            ImGui::Spacing();
+                            ImGui::SetNextItemWidth(220.0f);
+                            if (ImGui::ColorPicker3("##FrameBgPicker", state.frameBgPickerSRGB,
+                                                    ImGuiColorEditFlags_NoSidePreview |
+                                                    ImGuiColorEditFlags_DisplayRGB |
+                                                    ImGuiColorEditFlags_DisplayHex)) {
+                                Layer* edit = doc.findLayerById(state.frameBgEditLayerId);
+                                if (edit && edit->isFrameBackground && edit->frameId == ab.id) {
+                                    const RGBA16F col = RGBA16F::fromLinear(
+                                        srgbToLinear(state.frameBgPickerSRGB[0]),
+                                        srgbToLinear(state.frameBgPickerSRGB[1]),
+                                        srgbToLinear(state.frameBgPickerSRGB[2]), 1.0f);
+                                    fillLayerRectWithColor(doc, *edit, ab.x, ab.y, ab.width,
+                                                           ab.height, col);
+                                    doc.markModified();
+                                }
+                            }
+                            ImGui::EndPopup();
+                        } else if (state.frameBgPickerOpen) {
+                            doc.commitMultiLayerTransaction();
+                            state.frameBgPickerOpen = false;
+                            state.frameBgEditLayerId = 0;
+                            doc.markModified();
+                        }
+                        ImGui::PopStyleVar();
+                    } else {
+                        if (ImGui::Button("Add##FrameBgAdd", ImVec2(64.0f, 0.0f))) {
+                            const float sr0 = state.showCanvasBg ? state.canvasBgSRGB[0] : 1.0f;
+                            const float sg0 = state.showCanvasBg ? state.canvasBgSRGB[1] : 1.0f;
+                            const float sb0 = state.showCanvasBg ? state.canvasBgSRGB[2] : 1.0f;
+                            const uint64_t prevActiveId = doc.hasActiveLayer()
+                                ? doc.activeLayerPtr()->id : 0;
+                            Layer* created = addFrameBackgroundLayer(doc, ab, RGBA16F::fromLinear(
+                                srgbToLinear(sr0), srgbToLinear(sg0), srgbToLinear(sb0), 1.0f));
+                            if (created) {
+                                for (size_t li = 0; li < doc.layers().size(); ++li) {
+                                    if (doc.layers()[li] && doc.layers()[li]->id == created->id) {
+                                        doc.recordLayerAdded(li);
+                                        break;
+                                    }
+                                }
+                                // Adding the background must not steal the active layer.
+                                for (size_t li = 0; li < doc.layers().size(); ++li) {
+                                    if (doc.layers()[li] && doc.layers()[li]->id == prevActiveId) {
+                                        doc.setActiveLayerIndex(li);
+                                        break;
+                                    }
+                                }
+                                doc.markModified();
+                                state.showToast("Added frame background");
+                            }
+                        }
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a background layer for this frame");
+                    }
                 }
 
-                if (ImGui::Button("Export Frame...", ImVec2(-1.0f, 26.0f))) {
-                    actions.wantExportArtboard = true;
-                    actions.exportFormat = (state.exportFormatIdx == 1)
-                        ? ExportImageFormat::JPEG
-                        : (state.exportFormatIdx == 2 ? ExportImageFormat::PDF : ExportImageFormat::PNG8);
-                    actions.exportQuality = state.exportQuality;
-                    actions.exportScale = expScale;
-                }
                 if (ImGui::Button("Delete Frame", ImVec2(-1.0f, 22.0f))) {
                     doc.deleteFrameRecorded(static_cast<size_t>(activeAbIdx));
                     doc.markModified();
@@ -2287,6 +3105,120 @@ void renderStudioUI(StudioState& state,
         ImGui::End();
         ImGui::PopStyleVar(3);
     }
+
+    // Layer Style (fx) modal: Photoshop-style effect stack for one layer.
+    if (state.showLayerStyle) {
+        ImGui::OpenPopup("LayerStyleModal");
+    }
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 560.0f), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    if (ImGui::BeginPopupModal("LayerStyleModal", &state.showLayerStyle,
+                               ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        Layer* styleLayer = doc.findLayerById(state.layerStyleLayerId);
+        if (!styleLayer) {
+            ImGui::TextDisabled("The layer no longer exists.");
+        } else {
+            auto& fx = styleLayer->effects;
+            bool changed = false;
+            auto fxSlider = [&](const char* label, float& v, float mn, float mx, const char* fmt = "%.2f") {
+                ImGui::SetNextItemWidth(170.0f);
+                if (ImGui::SliderFloat(label, &v, mn, mx, fmt)) changed = true;
+            };
+            auto fxColor = [&](const char* label, float c[3]) {
+                ImGui::SetNextItemWidth(170.0f);
+                if (ImGui::ColorEdit3(label, c, ImGuiColorEditFlags_NoInputs)) changed = true;
+            };
+            auto fxSection = [&](const char* title, bool& enabled) {
+                if (ImGui::Checkbox(("##fxOn_" + std::string(title)).c_str(), &enabled)) changed = true;
+                ImGui::SameLine();
+                return ImGui::CollapsingHeader(title);
+            };
+
+            ImGui::Text("Layer Style: %s", styleLayer->name.c_str());
+            ImGui::Separator();
+            if (ImGui::BeginChild("##FxScroll", ImVec2(0.0f, -34.0f), false)) {
+                if (fxSection("Drop Shadow", fx.dropShadow.enabled)) {
+                    fxSlider("Opacity##dsOp", fx.dropShadow.opacity, 0.0f, 1.0f);
+                    fxSlider("X##dsX", fx.dropShadow.offsetX, -150.0f, 150.0f, "%.0f");
+                    fxSlider("Y##dsY", fx.dropShadow.offsetY, -150.0f, 150.0f, "%.0f");
+                    fxSlider("Blur##dsBlur", fx.dropShadow.blur, 0.0f, 60.0f, "%.0f");
+                    fxSlider("Spread##dsSpread", fx.dropShadow.spread, 0.0f, 1.0f);
+                    fxColor("Color##dsCol", fx.dropShadow.colorSRGB);
+                }
+                if (fxSection("Inner Shadow", fx.innerShadow.enabled)) {
+                    fxSlider("Opacity##isOp", fx.innerShadow.opacity, 0.0f, 1.0f);
+                    fxSlider("X##isX", fx.innerShadow.offsetX, -150.0f, 150.0f, "%.0f");
+                    fxSlider("Y##isY", fx.innerShadow.offsetY, -150.0f, 150.0f, "%.0f");
+                    fxSlider("Blur##isBlur", fx.innerShadow.blur, 0.0f, 60.0f, "%.0f");
+                    fxColor("Color##isCol", fx.innerShadow.colorSRGB);
+                }
+                if (fxSection("Outer Glow", fx.outerGlow.enabled)) {
+                    fxSlider("Opacity##ogOp", fx.outerGlow.opacity, 0.0f, 1.0f);
+                    fxSlider("Blur##ogBlur", fx.outerGlow.blur, 0.0f, 60.0f, "%.0f");
+                    fxSlider("Spread##ogSpread", fx.outerGlow.spread, 0.0f, 1.0f);
+                    fxColor("Color##ogCol", fx.outerGlow.colorSRGB);
+                }
+                if (fxSection("Inner Glow", fx.innerGlow.enabled)) {
+                    fxSlider("Opacity##igOp", fx.innerGlow.opacity, 0.0f, 1.0f);
+                    fxSlider("Blur##igBlur", fx.innerGlow.blur, 0.0f, 60.0f, "%.0f");
+                    fxSlider("Spread##igSpread", fx.innerGlow.spread, 0.0f, 1.0f);
+                    fxColor("Color##igCol", fx.innerGlow.colorSRGB);
+                }
+                if (fxSection("Stroke", fx.stroke.enabled)) {
+                    const char* posNames[] = {"Outside", "Center", "Inside"};
+                    const int posIdx = static_cast<int>(fx.stroke.position);
+                    ImGui::SetNextItemWidth(170.0f);
+                    if (ImGui::BeginCombo("Position##stPos", posNames[posIdx])) {
+                        for (int i = 0; i < 3; ++i) {
+                            if (ImGui::Selectable(posNames[i], i == posIdx)) {
+                                fx.stroke.position = static_cast<StrokeSettings::Position>(i);
+                                changed = true;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    fxSlider("Width##stW", fx.stroke.width, 0.0f, 40.0f, "%.1f");
+                    fxSlider("Opacity##stOp", fx.stroke.opacity, 0.0f, 1.0f);
+                    fxColor("Color##stCol", fx.stroke.colorSRGB);
+                }
+                if (fxSection("Color Overlay", fx.colorOverlay.enabled)) {
+                    fxSlider("Opacity##coOp", fx.colorOverlay.opacity, 0.0f, 1.0f);
+                    fxColor("Color##coCol", fx.colorOverlay.colorSRGB);
+                }
+                if (fxSection("Gradient Overlay", fx.gradientOverlay.enabled)) {
+                    fxSlider("Opacity##grOp", fx.gradientOverlay.opacity, 0.0f, 1.0f);
+                    fxSlider("Angle##grAng", fx.gradientOverlay.angleDeg, 0.0f, 360.0f, "%.0f");
+                    fxColor("From##grC1", fx.gradientOverlay.color1SRGB);
+                    fxColor("To##grC2", fx.gradientOverlay.color2SRGB);
+                }
+                if (fxSection("Bevel && Emboss", fx.bevel.enabled)) {
+                    fxSlider("Opacity##bvOp", fx.bevel.opacity, 0.0f, 1.0f);
+                    fxSlider("Size##bvSize", fx.bevel.size, 0.0f, 40.0f, "%.1f");
+                    fxSlider("Depth##bvDepth", fx.bevel.strength, 0.0f, 2.0f);
+                    fxSlider("Angle##bvAng", fx.bevel.angleDeg, 0.0f, 360.0f, "%.0f");
+                    fxColor("Highlight##bvHi", fx.bevel.highlightSRGB);
+                    fxColor("Shadow##bvSh", fx.bevel.shadowSRGB);
+                }
+            }
+            ImGui::EndChild();
+            if (changed) {
+                doc.markAllCompositeDirty();
+                doc.markModified();
+            }
+            if (ImGui::Button("Close", ImVec2(-1.0f, 26.0f))) {
+                state.showLayerStyle = false;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (!styleLayer) {
+            if (ImGui::Button("Close", ImVec2(-1.0f, 26.0f))) {
+                state.showLayerStyle = false;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+    }
+    ImGui::PopStyleVar(2);
 
     // Export Modal (File -> Export...)
     if (state.showExportModal) {
@@ -2318,7 +3250,7 @@ void renderStudioUI(StudioState& state,
 
         ImGui::Spacing();
         ImGui::TextDisabled("UPSCALE");
-        const char* scales[] = {"1x (Original)", "2x (200% Bicubic)", "3x (300% Bicubic)", "4x (400% Bicubic)"};
+        const char* scales[] = {"1x (Original)", "2x (200% Lanczos, sharpened)", "3x (300% Lanczos, sharpened)", "4x (400% Lanczos, sharpened)"};
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::Combo("##ModalExportScale", &state.exportScaleIdx, scales, 4);
 
@@ -2505,17 +3437,17 @@ void renderStudioUI(StudioState& state,
             state.brushEditorImportedIdx < static_cast<int>(state.importedBrushes.size())) {
             auto& imp = state.importedBrushes[static_cast<size_t>(state.brushEditorImportedIdx)];
             ebPtr = &imp.settings;
-            editorTitle += " — " + imp.name;
+            editorTitle += " â€” " + imp.name;
         } else if (!editingImported && state.brushEditorPresetIdx >= 0 &&
                    state.brushEditorPresetIdx < static_cast<int>(features::studioBrushPresets().size())) {
             ebPtr = &state.customPresetBrushes[static_cast<size_t>(state.brushEditorPresetIdx)];
-            editorTitle += " — ";
+            editorTitle += " â€” ";
             editorTitle += features::studioBrushPresets()[static_cast<size_t>(state.brushEditorPresetIdx)].name;
         }
         if (!ebPtr) {
             state.showBrushEditor = false;
         } else {
-            ImGui::OpenPopup("##BrushEditorPopup");
+            ImGui::OpenPopup(editorTitle.c_str());
             const ImVec2 disp = ImGui::GetIO().DisplaySize;
             ImGui::SetNextWindowSize(ImVec2(440.0f, std::min(720.0f, std::max(320.0f, disp.y - 40.0f))),
                                      ImGuiCond_Appearing);
@@ -2695,14 +3627,14 @@ void renderStudioUI(StudioState& state,
                             const float x = i / 24.0f;
                             const float y = std::pow(x, std::clamp(eb.pressureGamma, 0.35f, 3.0f));
                             ImVec2 cur = toGraph(x, y);
-                            gdl->AddLine(prev, cur, IM_COL32(220, 160, 80, 200), 1.5f);
+                            gdl->AddLine(prev, cur, IM_COL32(96, 165, 250, 220), 1.5f);
                             prev = cur;
                         }
                     } else {
                         for (size_t i = 1; i < eb.pressureCurve.size(); ++i) {
                             gdl->AddLine(toGraph(eb.pressureCurve[i - 1][0], eb.pressureCurve[i - 1][1]),
                                          toGraph(eb.pressureCurve[i][0], eb.pressureCurve[i][1]),
-                                         IM_COL32(245, 180, 90, 255), 2.0f);
+                                         IM_COL32(64, 156, 255, 255), 2.0f);
                         }
                     }
                     for (size_t i = 0; i < eb.pressureCurve.size(); ++i) {
@@ -2710,7 +3642,7 @@ void renderStudioUI(StudioState& state,
                         const ImVec2 pt = toGraph(eb.pressureCurve[i][0], eb.pressureCurve[i][1]);
                         gdl->AddCircleFilled(pt, endpoint ? 3.5f : 5.0f,
                                              endpoint ? IM_COL32(150, 156, 170, 255)
-                                                      : IM_COL32(245, 180, 90, 255));
+                                                      : IM_COL32(64, 156, 255, 255));
                     }
                     ImGui::SetCursorScreenPos(gMin);
                     ImGui::InvisibleButton("##PressureCurve", ImVec2(innerW, graphH));
@@ -2743,29 +3675,20 @@ void renderStudioUI(StudioState& state,
                     if (ImGui::IsItemHovered() || ImGui::IsItemActive())
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     ImGui::SetCursorScreenPos(ImVec2(gMin.x, gMin.y + graphH + 2.0f));
-                    auto setCurvePow = [&](float gamma) {
+                    // Reset truly flattens the curve: identity points, curve active,
+                    // gamma back to 1 — pressure passes through unchanged (flat line).
+                    if (ImGui::Button("Reset curve to flat line", ImVec2(innerW, 20.0f))) {
                         eb.pressureCurveActive = true;
+                        eb.pressureGamma = 1.0f;
                         for (size_t i = 0; i < eb.pressureCurve.size(); ++i) {
                             const float x = static_cast<float>(i) / 4.0f;
                             eb.pressureCurve[i][0] = x;
-                            eb.pressureCurve[i][1] = std::pow(x, gamma);
+                            eb.pressureCurve[i][1] = x;
                         }
-                    };
-                    const float presetW = (innerW - ImGui::GetStyle().ItemSpacing.x * 4.0f) / 5.0f;
-                    if (ImGui::Button("Linear", ImVec2(presetW, 20.0f))) setCurvePow(1.0f);
-                    ImGui::SameLine();
-                    if (ImGui::Button("Gentle", ImVec2(presetW, 20.0f))) setCurvePow(1.5f);
-                    ImGui::SameLine();
-                    if (ImGui::Button("Sensitive", ImVec2(presetW, 20.0f))) setCurvePow(0.6f);
-                    ImGui::SameLine();
-                    if (ImGui::Button("Pencil", ImVec2(presetW, 20.0f))) setCurvePow(1.3f);
-                    ImGui::SameLine();
-                    if (ImGui::Button("Reset γ", ImVec2(presetW, 20.0f))) {
-                        eb.pressureCurveActive = false;
                     }
                     if (!eb.pressureCurveActive) {
                         float g = eb.pressureGamma;
-                        if (minimalFilledSlider("Pressure γ", &g, 0.35f, 3.0f, innerW, "%.2f")) {
+                        if (minimalFilledSlider("Pressure Î³", &g, 0.35f, 3.0f, innerW, "%.2f")) {
                             eb.pressureGamma = g;
                         }
                     }
@@ -2780,7 +3703,7 @@ void renderStudioUI(StudioState& state,
                     if (minimalFilledSlider("Scatter", &scatPct, 0.0f, 200.0f, innerW, "%.0f%%"))
                         eb.scatter = scatPct / 100.0f;
                     float ang = eb.angleDeg;
-                    if (minimalFilledSlider("Angle", &ang, -180.0f, 180.0f, innerW, "%.0f°"))
+                    if (minimalFilledSlider("Angle", &ang, -180.0f, 180.0f, innerW, "%.0fÂ°"))
                         eb.angleDeg = ang;
                     float rndPct = eb.roundness * 100.0f;
                     if (minimalFilledSlider("Roundness", &rndPct, 10.0f, 100.0f, innerW, "%.0f%%"))
@@ -2791,10 +3714,29 @@ void renderStudioUI(StudioState& state,
                     float rotPct = eb.randomRotation * 100.0f;
                     if (minimalFilledSlider("Random rotation", &rotPct, 0.0f, 100.0f, innerW, "%.0f%%"))
                         eb.randomRotation = rotPct / 100.0f;
+                    float dirPct = eb.directionRotation * 100.0f;
+                    if (minimalFilledSlider("Follow stroke direction", &dirPct, -100.0f, 100.0f, innerW, "%.0f%%"))
+                        eb.directionRotation = dirPct / 100.0f;
+                    float taperPx = eb.taperInPx;
+                    if (minimalFilledSlider("Start taper length", &taperPx, 0.0f, 400.0f, innerW, "%.0fpx"))
+                        eb.taperInPx = taperPx;
+                    if (eb.taperInPx > 0.0f) {
+                        float taperPct = eb.taperRatio * 100.0f;
+                        if (minimalFilledSlider("Start taper size", &taperPct, 5.0f, 100.0f, innerW, "%.0f%%"))
+                            eb.taperRatio = taperPct / 100.0f;
+                    }
+                    float taperOutPxV = eb.taperOutPx;
+                    if (minimalFilledSlider("End taper length", &taperOutPxV, 0.0f, 400.0f, innerW, "%.0fpx"))
+                        eb.taperOutPx = taperOutPxV;
+                    if (eb.taperOutPx > 0.0f) {
+                        float taperOutPct = eb.taperOutRatio * 100.0f;
+                        if (minimalFilledSlider("End taper size", &taperOutPct, 5.0f, 100.0f, innerW, "%.0f%%"))
+                            eb.taperOutRatio = taperOutPct / 100.0f;
+                    }
 
                     auto toggleRow = [&](const char* label, bool& value) {
                         if (value) {
-                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.706f, 0.325f, 0.035f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
                             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
                         }
                         if (ImGui::Button(label, ImVec2(innerW, 22.0f))) value = !value;
@@ -2806,6 +3748,37 @@ void renderStudioUI(StudioState& state,
                               eb.pressureOpacity);
                     toggleRow(eb.blendByDarken ? "Cap build-up at opacity: ON" : "Cap build-up at opacity: OFF",
                               eb.blendByDarken);
+                    toggleRow(eb.tiltAngle ? "Angle follows pen tilt: ON" : "Angle follows pen tilt: OFF",
+                              eb.tiltAngle);
+                    toggleRow(eb.barrelAngle ? "Angle follows barrel roll: ON" : "Angle follows barrel roll: OFF",
+                              eb.barrelAngle);
+                    toggleRow(eb.initialDirection ? "Angle from stroke start: ON" : "Angle from stroke start: OFF",
+                              eb.initialDirection);
+                    toggleRow(eb.tiltSize ? "Size from pen tilt: ON" : "Size from pen tilt: OFF",
+                              eb.tiltSize);
+                    toggleRow(eb.tiltRoundness ? "Roundness from pen tilt: ON" : "Roundness from pen tilt: OFF",
+                              eb.tiltRoundness);
+                    toggleRow(eb.patternSequential ? "Pattern tips in order: ON" : "Pattern tips in order: OFF",
+                              eb.patternSequential);
+                    {
+                        const char* sweepLabel = eb.angleSweep == 1 ? "Angle sweep by pressure: ON"
+                            : eb.angleSweep == 2 ? "Angle sweep by wheel: ON" : "Angle sweep: OFF";
+                        const bool sweepWasOn = eb.angleSweep != 0;
+                        if (sweepWasOn) {
+                            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
+                            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
+                        }
+                        if (ImGui::Button(sweepLabel, ImVec2(innerW, 22.0f))) {
+                            // Cycle Off -> Pressure -> Wheel -> Off.
+                            eb.angleSweep = (eb.angleSweep + 1) % 3;
+                        }
+                        if (sweepWasOn) ImGui::PopStyleColor(2);
+                        if (eb.angleSweep != 0) {
+                            float sweepMinPct = eb.angleSweepMin * 100.0f;
+                            if (minimalFilledSlider("Sweep minimum", &sweepMinPct, 0.0f, 100.0f, innerW, "%.0f%%"))
+                                eb.angleSweepMin = sweepMinPct / 100.0f;
+                        }
+                    }
 
                     float psMin = eb.pressureSizeMin * 100.0f;
                     if (minimalFilledSlider("Size at light press", &psMin, 1.0f, 100.0f, innerW, "%.0f%%"))
@@ -2848,6 +3821,437 @@ void renderStudioUI(StudioState& state,
                 ImGui::EndPopup();
             }
         }
+    }
+
+    // --- PEN CALIBRATION POPUP (File > Calibrate Sensitivity...) ---
+    // Captures raw tablet pressure at the softest / usual / hardest comfortable
+    // touch, derives one global mapping (canvas::calibratePenFromSamples), and
+    // applies it before every brush's own pressure curve, so the result works
+    // for all brushes. Sliders allow manual fine-tuning of the same anchors.
+    if (state.showPenCalibration) {
+        static std::vector<float> sSoftSamples, sUsualSamples, sHardSamples;
+        static float sLastSampledRaw = -1.0f;
+        static int sCalStage = 0; // 0 softest, 1 usual, 2 hardest
+        static float sCalSoftPct = 5.0f, sCalUsualPct = 30.0f, sCalHardPct = 70.0f;
+        static SparseTileGrid sCalGrid(16);
+        static BrushEngine sCalEngine;
+        static PenCalibration sCalBefore; // snapshot at dialog open ("old" calibration)
+        static bool sCalShowOld = false;  // pad draws through old vs new mapping
+        static bool sCalDrawing = false;
+        static ImVec2 sCalLast{-1.0f, -1.0f};
+        static bool sCalWasOpen = false;
+        if (!sCalWasOpen) {
+            sCalWasOpen = true;
+            sSoftSamples.clear();
+            sUsualSamples.clear();
+            sHardSamples.clear();
+            sLastSampledRaw = -1.0f;
+            sCalStage = 0;
+            sCalGrid.clear();
+            sCalShowOld = false;
+            sCalBefore = state.penCalibration;
+            sCalDrawing = false;
+            const PenCalibration init = sanitizePenCalibration(state.penCalibration);
+            sCalSoftPct = init.soft * 100.0f;
+            sCalUsualPct = init.usual * 100.0f;
+            sCalHardPct = init.hard * 100.0f;
+        }
+
+        ImGui::OpenPopup("Calibrate Sensitivity##PenCal");
+        const ImVec2 disp = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowSize(ImVec2(460.0f, std::min(660.0f, std::max(380.0f, disp.y - 40.0f))),
+                                 ImGuiCond_Appearing);
+        ImGui::SetNextWindowPos(ImVec2(disp.x * 0.5f, disp.y * 0.5f), ImGuiCond_Appearing,
+                                ImVec2(0.5f, 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f);
+        if (ImGui::BeginPopupModal("Calibrate Sensitivity##PenCal", &state.showPenCalibration,
+                                   ImGuiWindowFlags_NoCollapse)) {
+            const float innerW = ImGui::GetContentRegionAvail().x;
+            const PenCalibration cur = sanitizePenCalibration(state.penCalibration);
+            if (cur.calibrated) {
+                ImGui::Text("Current sensitivity: calibrated");
+                ImGui::TextDisabled("Soft %.0f%% -> 6%% - Usual %.0f%% -> 38%% - Hardest %.0f%% -> 90%%",
+                                    cur.soft * 100.0f, cur.usual * 100.0f, cur.hard * 100.0f);
+                ImGui::TextDisabled("Gain at usual touch: x%.2f (before per-brush curves)",
+                                    penCalibrationGainAtUsual(state.penCalibration));
+            } else {
+                ImGui::Text("Current sensitivity: default (uncalibrated)");
+                ImGui::TextDisabled("Raw tablet pressure is used as-is; each brush's own curve still applies.");
+            }
+            {
+                char liveBuf[176];
+                std::snprintf(liveBuf, sizeof(liveBuf),
+                              "Live learning: %u real-stroke samples Â· strength %.0f%%%s",
+                              state.penUsageCount,
+                              cur.calibrated ? cur.strength * 100.0f : 0.0f,
+                              cur.calibrated ? "" : " (auto-calibrates as you draw)");
+                ImGui::TextDisabled("%s", liveBuf);
+            }
+            if (state.hasPenPressure) {
+                ImGui::TextDisabled("Pen now: raw %.0f%% -> mapped %.0f%%",
+                                    state.penRawPressure * 100.0f,
+                                    mapCalibratedPressure(state.penCalibration, state.penRawPressure) * 100.0f);
+            } else {
+                ImGui::TextDisabled("No pen pressure seen yet - draw with your stylus below (mouse = full pressure).");
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Draw each stage below, then apply.");
+
+            // Stage selector showing each stage's average drawn pressure.
+            const char* stageNames[3] = {"Softest", "Usual", "Hardest"};
+            auto stageSamples = [&](int s) -> const std::vector<float>& {
+                return s == 0 ? sSoftSamples : (s == 1 ? sUsualSamples : sHardSamples);
+            };
+            const float stageBtnW = (innerW - ImGui::GetStyle().ItemSpacing.x * 2.0f) / 3.0f;
+            for (int s = 0; s < 3; ++s) {
+                if (s > 0) ImGui::SameLine();
+                if (sCalStage == s) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
+                }
+                char stageLabel[64];
+                const auto& vec = stageSamples(s);
+                if (vec.empty()) {
+                    std::snprintf(stageLabel, sizeof(stageLabel), "%s", stageNames[s]);
+                } else {
+                    std::snprintf(stageLabel, sizeof(stageLabel), "%s %.0f%%", stageNames[s],
+                                  pen_calibration_detail::averageOf(vec, 0.0f) * 100.0f);
+                }
+                if (ImGui::Button(stageLabel, ImVec2(stageBtnW, 24.0f))) {
+                    // Fresh start: clicking a stage clears the pad and that
+                    // stage's samples so it can be drawn again from scratch.
+                    sCalStage = s;
+                    if (sCalDrawing) { sCalEngine.endStroke(); sCalDrawing = false; }
+                    sCalGrid.clear();
+                    if (s == 0) sSoftSamples.clear();
+                    else if (s == 1) sUsualSamples.clear();
+                    else sHardSamples.clear();
+                    sLastSampledRaw = -1.0f;
+                }
+                if (sCalStage == s) ImGui::PopStyleColor(2);
+            }
+            const char* stageHints[3] = {
+                "Draw a line with your lightest comfortable touch - the faintest line you'd still use.",
+                "Draw a line with your normal, relaxed writing pressure.",
+                "Draw a line pressing as hard as you comfortably would for a full dark stroke."};
+            ImGui::TextWrapped("%s", stageHints[sCalStage]);
+            {
+                const auto& sel = stageSamples(sCalStage);
+                if (!sel.empty()) {
+                    ImGui::TextDisabled("Selected stage average: %.0f%% pressure (%zu samples, updates as you draw)",
+                                        pen_calibration_detail::averageOf(sel, 0.0f) * 100.0f, sel.size());
+                } else {
+                    ImGui::TextDisabled("Selected stage: no samples yet - draw in the pad below.");
+                }
+            }
+
+            // Candidate anchors (driven live by stage averages + graph drags).
+            PenCalibration candidate;
+            candidate.calibrated = true;
+            candidate.soft = sCalSoftPct / 100.0f;
+            candidate.usual = sCalUsualPct / 100.0f;
+            candidate.hard = sCalHardPct / 100.0f;
+            candidate = sanitizePenCalibration(candidate);
+
+            // --- Sensitivity graph (CSP-style): x = raw pressure, y = mapped output.
+            // Blue = candidate curve (live from stage samples), grey = old
+            // calibration, faint diagonal = identity. Colored dots are the drawn
+            // samples (blue soft / orange usual / red hardest); the white dot is
+            // the pen right now. Anchor points drag horizontally to retune.
+            {
+                const float graphH = 148.0f;
+                ImVec2 gMin = ImGui::GetCursorScreenPos();
+                ImDrawList* gdl = ImGui::GetWindowDrawList();
+                const float gx0 = gMin.x + 30.0f, gy0 = gMin.y + 10.0f;
+                const float gw = innerW - 42.0f, gh = graphH - 32.0f;
+                auto toGraph = [&](float x, float y) {
+                    return ImVec2(gx0 + std::clamp(x, 0.0f, 1.0f) * gw,
+                                  gy0 + (1.0f - std::clamp(y, 0.0f, 1.0f)) * gh);
+                };
+                gdl->AddRectFilled(gMin, ImVec2(gMin.x + innerW, gMin.y + graphH),
+                                   IM_COL32(27, 29, 35, 255), 6.0f);
+                gdl->AddRect(gMin, ImVec2(gMin.x + innerW, gMin.y + graphH),
+                             IM_COL32(58, 62, 72, 255), 6.0f, 0, 1.0f);
+                for (float f = 0.25f; f < 1.0f; f += 0.25f) {
+                    const ImVec2 vx = toGraph(f, 0.0f), hy = toGraph(0.0f, f);
+                    gdl->AddLine(ImVec2(vx.x, gy0), ImVec2(vx.x, gy0 + gh), IM_COL32(255, 255, 255, 16), 1.0f);
+                    gdl->AddLine(ImVec2(gx0, hy.y), ImVec2(gx0 + gw, hy.y), IM_COL32(255, 255, 255, 16), 1.0f);
+                }
+                gdl->AddLine(toGraph(0.0f, 0.0f), toGraph(1.0f, 1.0f), IM_COL32(255, 255, 255, 60), 1.0f);
+                gdl->AddText(ImVec2(gx0, gy0 + gh + 3.0f), IM_COL32(150, 156, 170, 220), "Raw 0%");
+                gdl->AddText(ImVec2(gx0 + gw - 52.0f, gy0 + gh + 3.0f), IM_COL32(150, 156, 170, 220), "Raw 100%");
+                gdl->AddText(ImVec2(gMin.x + 6.0f, gy0), IM_COL32(150, 156, 170, 220), "Out");
+                auto drawCurve = [&](const PenCalibration& c, ImU32 col, float thick) {
+                    const PenCalibration s = sanitizePenCalibration(c);
+                    const float xs[5] = {0.0f, s.soft, s.usual, s.hard, 1.0f};
+                    const float ys[5] = {0.0f, 0.10f, 0.50f, 0.98f, 1.0f};
+                    ImVec2 pts[5];
+                    for (int i = 0; i < 5; ++i) pts[i] = toGraph(xs[i], ys[i]);
+                    gdl->AddPolyline(pts, 5, col, 0, thick);
+                };
+                if (sCalBefore.calibrated) {
+                    drawCurve(sCalBefore, IM_COL32(148, 155, 168, 220), 1.5f);
+                }
+                // Sample dots (through the candidate curve), live as you draw.
+                const ImU32 stageCols[3] = {IM_COL32(133, 182, 255, 190), IM_COL32(64, 156, 255, 220),
+                                            IM_COL32(176, 216, 255, 210)};
+                for (int s = 0; s < 3; ++s) {
+                    const auto& vec = stageSamples(s);
+                    const size_t step = std::max<size_t>(1, vec.size() / 250);
+                    const float rDot = (s == sCalStage) ? 2.3f : 1.4f;
+                    for (size_t i = 0; i < vec.size(); i += step) {
+                        const float raw = vec[i];
+                        gdl->AddCircleFilled(toGraph(raw, mapCalibratedPressure(candidate, raw)),
+                                             rDot, stageCols[s]);
+                    }
+                }
+                drawCurve(candidate, IM_COL32(64, 156, 255, 255), 2.5f);
+                // Anchor points (draggable along x) + live pen dot.
+                const float anchorX[3] = {candidate.soft, candidate.usual, candidate.hard};
+                const float anchorY[3] = {0.10f, 0.50f, 0.98f};
+                const char* anchorNames[3] = {"Soft", "Usual", "Hard"};
+                for (int a = 0; a < 3; ++a) {
+                    const ImVec2 pt = toGraph(anchorX[a], anchorY[a]);
+                    gdl->AddCircleFilled(pt, 5.0f, IM_COL32(64, 156, 255, 255));
+                    gdl->AddCircle(pt, 5.0f, IM_COL32(20, 20, 24, 255), 16, 1.2f);
+                    char aBuf[40];
+                    std::snprintf(aBuf, sizeof(aBuf), "%s %.0f%%", anchorNames[a], anchorX[a] * 100.0f);
+                    const float labelY = anchorY[a] > 0.9f ? pt.y + 8.0f : pt.y - 16.0f;
+                    gdl->AddText(ImVec2(std::clamp(pt.x - 22.0f, gx0, gx0 + gw - 60.0f), labelY),
+                                 IM_COL32(232, 236, 245, 235), aBuf);
+                }
+                if (state.hasPenPressure) {
+                    const ImVec2 pt = toGraph(state.penRawPressure,
+                                              mapCalibratedPressure(candidate, state.penRawPressure));
+                    gdl->AddCircleFilled(pt, 3.5f, IM_COL32(255, 255, 255, 255));
+                    gdl->AddCircle(pt, 3.5f, IM_COL32(20, 20, 24, 255), 16, 1.2f);
+                }
+                ImGui::SetCursorScreenPos(gMin);
+                ImGui::InvisibleButton("##PenCalGraph", ImVec2(innerW, graphH));
+                static int sDragAnchor = -1;
+                if (ImGui::IsItemActive()) {
+                    const ImVec2 mp = ImGui::GetIO().MousePos;
+                    if (sDragAnchor < 0) {
+                        float bestD2 = 196.0f;
+                        for (int a = 0; a < 3; ++a) {
+                            const ImVec2 pt = toGraph(anchorX[a], anchorY[a]);
+                            const float dx = mp.x - pt.x, dy = mp.y - pt.y;
+                            const float d2 = dx * dx + dy * dy;
+                            if (d2 < bestD2) { bestD2 = d2; sDragAnchor = a; }
+                        }
+                    }
+                    if (sDragAnchor >= 0) {
+                        const float pct = std::clamp((mp.x - gx0) / gw * 100.0f, 0.0f, 100.0f);
+                        if (sDragAnchor == 0) sCalSoftPct = std::clamp(pct, 2.0f, sCalUsualPct - 3.0f);
+                        else if (sDragAnchor == 1) sCalUsualPct = std::clamp(pct, sCalSoftPct + 3.0f, sCalHardPct - 3.0f);
+                        else sCalHardPct = std::clamp(pct, sCalUsualPct + 3.0f, 100.0f);
+                    }
+                } else {
+                    sDragAnchor = -1;
+                }
+                if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetCursorScreenPos(ImVec2(gMin.x, gMin.y + graphH + 2.0f));
+                ImGui::TextDisabled("Soft %.0f%% -> 6%% - Usual %.0f%% -> 38%% - Hardest %.0f%% -> 90%% (drag the blue points)",
+                                    candidate.soft * 100.0f, candidate.usual * 100.0f, candidate.hard * 100.0f);
+            }
+
+            // Single test canvas with an Old/New toggle: strokes draw through
+            // the old (snapshot at dialog open) or new (candidate) calibration;
+            // switching clears the pad so the same stroke can be redrawn and
+            // compared under the other mapping.
+            const float padH = 104.0f;
+            const int padW = std::max(48, static_cast<int>(innerW));
+            const int padHi = static_cast<int>(padH);
+            {
+                const float togW = (innerW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+                auto clearPad = [&]() {
+                    if (sCalDrawing) { sCalEngine.endStroke(); sCalDrawing = false; }
+                    sCalGrid.clear();
+                };
+                auto toggleBtn = [&](const char* label, bool active) -> bool {
+                    if (active) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
+                    }
+                    const bool clicked = ImGui::Button(label, ImVec2(togW, 24.0f));
+                    if (active) ImGui::PopStyleColor(2);
+                    return clicked;
+                };
+                const PenCalibration beforeCal = sanitizePenCalibration(sCalBefore);
+                char oldLabel[72];
+                if (beforeCal.calibrated) {
+                    std::snprintf(oldLabel, sizeof(oldLabel), "Old calibration (usual %.0f%%)", beforeCal.usual * 100.0f);
+                } else {
+                    std::snprintf(oldLabel, sizeof(oldLabel), "Old calibration (raw)");
+                }
+                if (toggleBtn(oldLabel, sCalShowOld)) { sCalShowOld = true; clearPad(); }
+                ImGui::SameLine();
+                char newLabel[72];
+                std::snprintf(newLabel, sizeof(newLabel), "New calibration (usual %.0f%%)", candidate.usual * 100.0f);
+                if (toggleBtn(newLabel, !sCalShowOld)) { sCalShowOld = false; clearPad(); }
+                ImGui::TextDisabled("Drawing with: %s - draw the same stroke in both modes to compare",
+                                    sCalShowOld ? "Old calibration" : "New calibration");
+            }
+            ImVec2 pvMin = ImGui::GetCursorScreenPos();
+            ImDrawList* pdl = ImGui::GetWindowDrawList();
+            pdl->AddRectFilled(pvMin, ImVec2(pvMin.x + innerW, pvMin.y + padH),
+                               IM_COL32(232, 233, 238, 255), 4.0f);
+            pdl->AddRect(pvMin, ImVec2(pvMin.x + innerW, pvMin.y + padH),
+                         IM_COL32(72, 76, 88, 255), 6.0f, 0, 1.0f);
+            {
+                const float paperL[3] = {srgbToLinear(232.0f / 255.0f), srgbToLinear(233.0f / 255.0f),
+                                         srgbToLinear(238.0f / 255.0f)};
+                auto toU8 = [](float lin) {
+                    float s = lin <= 0.0031308f ? 12.92f * lin
+                                                  : 1.055f * std::pow(std::max(lin, 0.0f), 1.0f / 2.4f) - 0.055f;
+                    return static_cast<uint8_t>(std::clamp(s, 0.0f, 1.0f) * 255.0f);
+                };
+                auto renderGrid = [&](const SparseTileGrid& grid, ImVec2 mn) {
+                    const int tilesX = (padW + 255) / 256;
+                    const int tilesY = (padHi + 255) / 256;
+                    for (int ty = 0; ty < tilesY; ++ty) {
+                        for (int tx = 0; tx < tilesX; ++tx) {
+                            const auto* px = grid.getTilePixelsAny({tx, ty});
+                            if (!px) continue;
+                            for (int ly = 0; ly < 256; ++ly) {
+                                const int gy = ty * 256 + ly;
+                                if (gy >= padHi) break;
+                                for (int gx = tx * 256; gx < std::min(padW, (tx + 1) * 256); ++gx) {
+                                    const RGBA16F cell = (*px)[static_cast<size_t>(ly * 256 + (gx - tx * 256))];
+                                    float cr, cg, cb, ca;
+                                    cell.toLinear(cr, cg, cb, ca);
+                                    if (ca < 0.004f) continue;
+                                    pdl->AddRectFilled(
+                                        ImVec2(mn.x + gx, mn.y + gy),
+                                        ImVec2(mn.x + gx + 1.0f, mn.y + gy + 1.0f),
+                                        IM_COL32(toU8(cr * ca + paperL[0] * (1.0f - ca)),
+                                                 toU8(cg * ca + paperL[1] * (1.0f - ca)),
+                                                 toU8(cb * ca + paperL[2] * (1.0f - ca)), 255));
+                                }
+                            }
+                        }
+                    }
+                };
+                renderGrid(sCalGrid, pvMin);
+            }
+            if (sCalGrid.tileCount() == 0) {
+                const char* hint = "Draw here with your pen";
+                ImVec2 hsz = ImGui::CalcTextSize(hint);
+                pdl->AddText(ImVec2(pvMin.x + (innerW - hsz.x) * 0.5f,
+                                    pvMin.y + (padH - hsz.y) * 0.5f),
+                             IM_COL32(120, 124, 138, 255), hint);
+            }
+            ImGui::SetCursorScreenPos(pvMin);
+            ImGui::InvisibleButton("##PenCalibrationPad", ImVec2(innerW, padH));
+            const bool pvActive = ImGui::IsItemActive();
+            if (ImGui::IsItemHovered() || pvActive) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (pvActive) {
+                const ImVec2 mp = ImGui::GetIO().MousePos;
+                const float lx = std::clamp(mp.x - pvMin.x, 0.0f, innerW - 1.0f);
+                const float ly = std::clamp(mp.y - pvMin.y, 0.0f, padH - 1.0f);
+                const float rawP = state.hasPenPressure ? state.penRawPressure : 1.0f;
+                const float mappedP = mapCalibratedPressure(sCalShowOld ? sCalBefore : candidate, rawP);
+                if (state.hasPenPressure && std::abs(rawP - sLastSampledRaw) > 0.002f) {
+                    sLastSampledRaw = rawP;
+                    std::vector<float>& stageVec = sCalStage == 0   ? sSoftSamples
+                                                   : sCalStage == 1 ? sUsualSamples
+                                                                    : sHardSamples;
+                    stageVec.push_back(rawP);
+                    // Live: the selected stage's anchor (graph point) follows
+                    // the robust average of what has been drawn in that stage.
+                    float& sliderPct =
+                        sCalStage == 0 ? sCalSoftPct : (sCalStage == 1 ? sCalUsualPct : sCalHardPct);
+                    if (stageVec.size() >= 3) {
+                        sliderPct = pen_calibration_detail::robustStageAverage(stageVec, sliderPct / 100.0f) * 100.0f;
+                    }
+                }
+                BrushSettings pb = state.brush;
+                pb.eraser = false;
+                pb.size = std::clamp(pb.size, 3.0f, 18.0f);
+                const ClipRect pclip{true, 0, 0, padW, padHi};
+                if (!sCalDrawing) {
+                    sCalDrawing = true;
+                    sCalEngine.beginStroke({lx, ly, mappedP, state.lastTiltX, state.lastTiltY});
+                    sCalEngine.stampDab(sCalGrid, pb, lx, ly, mappedP, state.lastTiltX,
+                                        state.lastTiltY, false, pclip);
+                } else {
+                    const float dx = lx - sCalLast.x, dy = ly - sCalLast.y;
+                    const int steps = std::max(1, static_cast<int>(std::ceil(std::sqrt(dx * dx + dy * dy) / 2.0f)));
+                    for (int i = 1; i <= steps; ++i) {
+                        const float t = static_cast<float>(i) / static_cast<float>(steps);
+                        sCalEngine.strokeTo(sCalGrid, pb,
+                                            {sCalLast.x + dx * t, sCalLast.y + dy * t, mappedP,
+                                             state.lastTiltX, state.lastTiltY},
+                                            false, pclip);
+                    }
+                }
+                sCalLast = ImVec2(lx, ly);
+            }
+            if (sCalDrawing && !pvActive) {
+                sCalEngine.endStroke();
+                sCalDrawing = false;
+            }
+            ImGui::SetCursorScreenPos(ImVec2(pvMin.x, pvMin.y + padH + 2.0f));
+
+            const float btnHalf = (innerW - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            if (ImGui::Button("Calibrate automatically", ImVec2(btnHalf, 26.0f))) {
+                auto stageVec = [](const std::vector<float>& samples, float sliderVal) {
+                    if (samples.size() >= 3) return samples;
+                    return std::vector<float>{sliderVal, sliderVal, sliderVal};
+                };
+                const PenCalibration result = calibratePenFromSamples(
+                    stageVec(sSoftSamples, candidate.soft), stageVec(sUsualSamples, candidate.usual),
+                    stageVec(sHardSamples, candidate.hard));
+                state.penCalibration = result;
+                state.penCalibrationOptOut = false;
+                state.penCalibrationDirty = true;
+                state.lastPressure = mapCalibratedPressure(result, state.penRawPressure);
+                sCalSoftPct = result.soft * 100.0f;
+                sCalUsualPct = result.usual * 100.0f;
+                sCalHardPct = result.hard * 100.0f;
+                char toastBuf[128];
+                std::snprintf(toastBuf, sizeof(toastBuf),
+                              "Pen calibrated: usual %.0f%% -> 38%% (gain x%.2f) - applies to all brushes",
+                              result.usual * 100.0f, penCalibrationGainAtUsual(result));
+                state.showToast(toastBuf);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Reset to default", ImVec2(btnHalf, 26.0f))) {
+                // True flat reset: uncalibrated (identity mapping), usage evidence
+                // cleared, and live learning latched off until recalibrated — so
+                // the curve stays flat instead of creeping back within a few strokes.
+                state.penCalibration = PenCalibration{};
+                state.penCalibrationOptOut = true;
+                state.penUsageSamples.clear();
+                state.penUsageCount = 0;
+                state.penCalibrationDirty = true;
+                state.lastPressure = mapCalibratedPressure(state.penCalibration, state.penRawPressure);
+                sCalSoftPct = 5.0f;
+                sCalUsualPct = 30.0f;
+                sCalHardPct = 70.0f;
+                state.showToast("Pen calibration reset to flat (stays off until recalibrated)");
+            }
+            if (ImGui::Button("Clear pad & samples", ImVec2(btnHalf, 22.0f))) {
+                sCalGrid.clear();
+                sSoftSamples.clear();
+                sUsualSamples.clear();
+                sHardSamples.clear();
+                sLastSampledRaw = -1.0f;
+                sCalDrawing = false;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Done", ImVec2(btnHalf, 22.0f))) {
+                state.showPenCalibration = false;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::TextDisabled("Calibration maps your tablet before each brush's own curve, so it fits every brush.");
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar(2);
+        if (!state.showPenCalibration) sCalWasOpen = false;
     }
 }
 

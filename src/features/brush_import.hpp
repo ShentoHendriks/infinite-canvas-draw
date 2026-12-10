@@ -8,6 +8,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <stb_image.h>
 #include <zlib.h>
@@ -151,37 +152,53 @@ inline std::shared_ptr<BrushTipBitmap> decodePngTip(const uint8_t* data, size_t 
     return tip;
 }
 
+// Gaussian blur of tip alpha (CSP BrushBlur softening). Replaces the old
+// box blur, whose flat kernel turned puff detail into featureless mush at
+// the same nominal radius; sigma = radius/2 keeps a comparable spread.
 inline std::shared_ptr<BrushTipBitmap> blurTipAlpha(
     const std::shared_ptr<BrushTipBitmap>& src, int radius) {
     if (!src || !src->valid() || radius <= 0) return src;
     const int w = src->width;
     const int h = src->height;
+    const float sigma = std::max(0.5f, static_cast<float>(radius) * 0.5f);
+    // Kernel truncated at the authored radius (the old box blur's footprint):
+    // same reach, smoother weights, solid cores far from edges stay solid.
+    const int kr = std::max(1, radius);
+    std::vector<float> kernel(static_cast<size_t>(2 * kr + 1));
+    float kSum = 0.0f;
+    for (int i = -kr; i <= kr; ++i) {
+        const float v = std::exp(-static_cast<float>(i * i) / (2.0f * sigma * sigma));
+        kernel[static_cast<size_t>(i + kr)] = v;
+        kSum += v;
+    }
+    for (float& v : kernel) v /= kSum;
+
     auto out = std::make_shared<BrushTipBitmap>();
     out->width = w;
     out->height = h;
     out->alpha.resize(src->alpha.size());
-    std::vector<uint16_t> tmp(src->alpha.size(), 0);
-    std::vector<uint32_t> prefix(static_cast<size_t>(std::max(w, h)) + 1, 0);
+    std::vector<float> tmp(src->alpha.size(), 0.0f);
     for (int y = 0; y < h; ++y) {
         const uint8_t* row = &src->alpha[static_cast<size_t>(y) * w];
-        for (int x = 0; x < w; ++x) prefix[static_cast<size_t>(x) + 1] = prefix[static_cast<size_t>(x)] + row[x];
+        float* dstRow = &tmp[static_cast<size_t>(y) * w];
         for (int x = 0; x < w; ++x) {
-            const int lo = std::max(0, x - radius);
-            const int hi = std::min(w - 1, x + radius);
-            const uint32_t s = prefix[static_cast<size_t>(hi) + 1] - prefix[static_cast<size_t>(lo)];
-            tmp[static_cast<size_t>(y) * w + x] = static_cast<uint16_t>(s / static_cast<uint32_t>(hi - lo + 1));
+            float acc = 0.0f;
+            for (int t = -kr; t <= kr; ++t) {
+                const int sx = std::clamp(x + t, 0, w - 1);
+                acc += static_cast<float>(row[sx]) * kernel[static_cast<size_t>(t + kr)];
+            }
+            dstRow[x] = acc;
         }
     }
-    for (int x = 0; x < w; ++x) {
-        prefix[0] = 0;
-        for (int y = 0; y < h; ++y) {
-            prefix[static_cast<size_t>(y) + 1] = prefix[static_cast<size_t>(y)] + tmp[static_cast<size_t>(y) * w + x];
-        }
-        for (int y = 0; y < h; ++y) {
-            const int lo = std::max(0, y - radius);
-            const int hi = std::min(h - 1, y + radius);
-            const uint32_t s = prefix[static_cast<size_t>(hi) + 1] - prefix[static_cast<size_t>(lo)];
-            out->alpha[static_cast<size_t>(y) * w + x] = static_cast<uint8_t>(s / static_cast<uint32_t>(hi - lo + 1));
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float acc = 0.0f;
+            for (int t = -kr; t <= kr; ++t) {
+                const int sy = std::clamp(y + t, 0, h - 1);
+                acc += tmp[static_cast<size_t>(sy) * w + x] * kernel[static_cast<size_t>(t + kr)];
+            }
+            out->alpha[static_cast<size_t>(y) * w + x] =
+                static_cast<uint8_t>(std::clamp(std::lround(acc), 0L, 255L));
         }
     }
     return out;
@@ -335,7 +352,8 @@ inline double abrBeDouble(const std::vector<uint8_t>& data, size_t at) {
 
 // One Photoshop brush-dynamics variable (size/angle/roundness/texture-depth/paint...).
 // Control enum as stored in the descriptor: 0 = Off, 1 = Fade, 2 = Pen Pressure,
-// 3 = Pen Tilt, 4 = Stylus Wheel, 5 = Rotation, 6 = Random (angle dynamics).
+// 3 = Pen Tilt, 4 = Stylus Wheel, 5 = Rotation (barrel), 6 = Initial Direction,
+// 7 = Direction (angle dynamics only, ABR spec).
 struct AbrDynamics {
     bool present = false;
     int control = -1;
@@ -699,8 +717,8 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
     int descFlow = -1, descOpacity = -1;
     bool descUseScatter = false;
     bool descPressureSize = false, descPressureOpacity = false;
-    AbrDynamics descSizeDyn, descAngleDyn, descFlowDyn, descOpacityDyn, descTexDepthDyn;
-    double descMinDiameterPct = 0.0, descScatterPct = -1.0;
+    AbrDynamics descSizeDyn, descAngleDyn, descRoundDyn, descFlowDyn, descOpacityDyn, descTexDepthDyn;
+    double descMinDiameterPct = 0.0, descMinRoundnessPct = -1.0, descScatterPct = -1.0;
     bool descSmoothingFound = false, descSmoothingEnabled = false;
     double descSmoothingValue = 0.0;
     bool descUseTexture = false, descTextureInvert = false;
@@ -709,6 +727,22 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
     int descTextureBrightness = 0, descTextureContrast = 0, descTextureBlend = 0;
     std::string descTextureGuid;
     std::vector<AbrPatternImage> abrPatterns;
+    // Dual brush (Photoshop): descriptor segment + sampled-tip UUID resolution.
+    bool descUseDual = false;
+    double descDualSize = 0.0, descDualAngle = 0.0, descDualRoundness = 100.0;
+    int descDualBlend = 0;
+    bool descDualFlipX = false, descDualFlipY = false;
+    std::string descDualUuid;
+    std::unordered_map<std::string, std::shared_ptr<const BrushTipBitmap>> sampTipsByUuid;
+    auto normalizeUuid = [](const std::string& in) {
+        std::string out;
+        for (char c : in) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if ((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f')) out.push_back(static_cast<char>(u));
+            else if (u >= 'A' && u <= 'F') out.push_back(static_cast<char>(u - 'A' + 'a'));
+        }
+        return out;
+    };
 
     // Scan 8BIM sections for sampled brushes and the brush descriptor.
     while (r.ok(12)) {
@@ -725,8 +759,24 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
                 const int32_t recordSize = r.i32();
                 if (recordSize <= 0) break;
                 const size_t recordEnd = std::min(r.pos() + static_cast<size_t>(recordSize), sectionEnd);
+                // Peek the 36-char sampled-tip UUID (for dual-brush resolution).
+                std::string recordUuid;
+                {
+                    const size_t at = r.pos();
+                    if (at + 36 <= data.size()) {
+                        bool ok = true;
+                        for (size_t k = 0; k < 36; ++k) {
+                            const unsigned char c = data[at + k];
+                            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-')) { ok = false; break; }
+                        }
+                        if (ok) recordUuid.assign(reinterpret_cast<const char*>(data.data() + at), 36);
+                    }
+                }
                 ImportedBrush brush;
                 if (readSampledBrush(r, version, subversion, recordEnd, baseName, index, brush)) {
+                    if (!recordUuid.empty() && brush.settings.customTip) {
+                        sampTipsByUuid[normalizeUuid(recordUuid)] = brush.settings.customTip;
+                    }
                     result.push_back(std::move(brush));
                     ++index;
                 }
@@ -751,6 +801,8 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             // (control = Pen Pressure) even when the pressure-override flags above are off.
             descSizeDyn = abrDynamics(desc, "szVr");
             descAngleDyn = abrDynamics(desc, "angleDynamics");
+            descRoundDyn = abrDynamics(desc, "roundnessDynamics");
+            descMinRoundnessPct = abrDescriptorUntF(desc, "minimumRoundness", "#Prc");
             descFlowDyn = abrDynamics(desc, "prVr");
             descOpacityDyn = abrDynamics(desc, "opVr");
             descMinDiameterPct = abrDescriptorUntF(desc, "minimumDiameter", "#Prc");
@@ -769,6 +821,75 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             descTextureBlend = abrTextureBlendMode(desc);
             descTextureGuid = abrTextureGuid(desc);
             descTexDepthDyn = abrDynamics(desc, "textureDepthDynamics");
+            // Dual brush: parse the dualBrushObjc segment (bounded at the next object).
+            descUseDual = abrDescriptorBool(desc, "useDualBrush");
+            if (descUseDual) {
+                const std::string anchor = "dualBrushObjc";
+                auto begin = std::search(desc.begin(), desc.end(), anchor.begin(), anchor.end());
+                if (begin != desc.end()) {
+                    const size_t segStart = static_cast<size_t>(begin - desc.begin());
+                    size_t segEnd = std::min(segStart + 4096, desc.size());
+                    const std::string nextObj = "Objc";
+                    auto nit = std::search(desc.begin() + static_cast<ptrdiff_t>(segStart + anchor.size()),
+                                           desc.end(), nextObj.begin(), nextObj.end());
+                    if (nit != desc.end()) segEnd = std::min(segEnd, static_cast<size_t>(nit - desc.begin()));
+                    const std::vector<uint8_t> seg(desc.begin() + static_cast<ptrdiff_t>(segStart),
+                                                   desc.begin() + static_cast<ptrdiff_t>(segEnd));
+                    descDualSize = abrDescriptorUntF(seg, "Dmtr", "#Pxl");
+                    descDualAngle = abrDescriptorUntF(seg, "Angl", "#Ang");
+                    descDualRoundness = abrDescriptorUntF(seg, "Rndn", "#Prc");
+                    descDualFlipX = abrDescriptorBool(seg, "flipX");
+                    descDualFlipY = abrDescriptorBool(seg, "flipY");
+                    // Blend mode enum (BlnM class, value tag after two length prefixes).
+                    const std::string blendKey = "BlnMenum";
+                    auto bit = std::search(seg.begin(), seg.end(), blendKey.begin(), blendKey.end());
+                    if (bit != seg.end()) {
+                        size_t at = static_cast<size_t>(bit - seg.begin()) + blendKey.size();
+                        auto readTag = [&](const std::vector<uint8_t>& d, size_t& p) {
+                            p += 4;
+                            std::string tag;
+                            if (p + 4 <= d.size()) tag.assign(reinterpret_cast<const char*>(d.data() + p), 4);
+                            p += 4;
+                            return tag;
+                        };
+                        readTag(seg, at);
+                        const std::string value = readTag(seg, at);
+                        if (value == "Hght") descDualBlend = static_cast<int>(BrushTextureBlend::Height);
+                        else if (value == "linearHeight") descDualBlend = static_cast<int>(BrushTextureBlend::LinearHeight);
+                        else if (value == "HrdL") descDualBlend = static_cast<int>(BrushTextureBlend::HardLight);
+                        else if (value == "SftL") descDualBlend = static_cast<int>(BrushTextureBlend::SoftLight);
+                        else if (value == "Ovrl") descDualBlend = static_cast<int>(BrushTextureBlend::Overlay);
+                        else if (value == "Mltp" || value == "Mly ") descDualBlend = static_cast<int>(BrushTextureBlend::Multiply);
+                        else if (value == "Scrn") descDualBlend = static_cast<int>(BrushTextureBlend::Screen);
+                        else if (value == "Drkn") descDualBlend = static_cast<int>(BrushTextureBlend::Darken);
+                        else if (value == "Lghn") descDualBlend = static_cast<int>(BrushTextureBlend::Lighten);
+                        else if (value == "CDdg") descDualBlend = static_cast<int>(BrushTextureBlend::ColorDodge);
+                        else if (value == "CBrn") descDualBlend = static_cast<int>(BrushTextureBlend::ColorBurn);
+                        else if (value == "linearDodge") descDualBlend = static_cast<int>(BrushTextureBlend::LinearDodge);
+                        else if (value == "linearBurn") descDualBlend = static_cast<int>(BrushTextureBlend::LinearBurn);
+                        else if (value == "hardMix") descDualBlend = static_cast<int>(BrushTextureBlend::HardMix);
+                        else if (value == "Sbtr" || value == "blendSubtraction") descDualBlend = static_cast<int>(BrushTextureBlend::Subtract);
+                        else if (value == "Dslv") descDualBlend = static_cast<int>(BrushTextureBlend::Dissolve);
+                    }
+                    // sampledData TEXT UUID (UCS-2BE) naming the dual tip record.
+                    const std::string sdKey = "sampledDataTEXT";
+                    auto sit = std::search(seg.begin(), seg.end(), sdKey.begin(), sdKey.end());
+                    if (sit != seg.end()) {
+                        size_t at = static_cast<size_t>(sit - seg.begin()) + sdKey.size();
+                        if (at + 4 <= seg.size()) {
+                            const uint32_t count = (static_cast<uint32_t>(seg[at]) << 24) |
+                                                   (static_cast<uint32_t>(seg[at + 1]) << 16) |
+                                                   (static_cast<uint32_t>(seg[at + 2]) << 8) |
+                                                   static_cast<uint32_t>(seg[at + 3]);
+                            at += 4;
+                            for (uint32_t i = 0; i < count && at + 2 <= seg.size(); ++i, at += 2) {
+                                const uint16_t ch = static_cast<uint16_t>((seg[at] << 8) | seg[at + 1]);
+                                if (ch > 0 && ch < 0x80) descDualUuid.push_back(static_cast<char>(ch));
+                            }
+                        }
+                    }
+                }
+            }
         } else if (std::memcmp(sectionTag, "patt", 4) == 0 && sectionSize > 0) {
             const std::vector<uint8_t> payload(data.begin() + static_cast<ptrdiff_t>(sectionStart),
                                                data.begin() + static_cast<ptrdiff_t>(sectionStart + sectionSize));
@@ -796,6 +917,30 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
                 preparedTexture = makeBrushTexture(*match, static_cast<float>(descTextureScalePct));
             }
         }
+        // Resolve the dual tip once (flips baked into a copy when authored).
+        std::shared_ptr<const BrushTipBitmap> dualTipResolved;
+        if (descUseDual && !descDualUuid.empty()) {
+            auto dit = sampTipsByUuid.find(normalizeUuid(descDualUuid));
+            if (dit != sampTipsByUuid.end() && dit->second && dit->second->valid()) {
+                dualTipResolved = dit->second;
+                if (descDualFlipX || descDualFlipY) {
+                    auto flipped = std::make_shared<BrushTipBitmap>();
+                    flipped->width = dualTipResolved->width;
+                    flipped->height = dualTipResolved->height;
+                    flipped->alpha.resize(dualTipResolved->alpha.size());
+                    for (int32_t yy = 0; yy < flipped->height; ++yy) {
+                        const int32_t sy = descDualFlipY ? (flipped->height - 1 - yy) : yy;
+                        const uint8_t* srcRow = &dualTipResolved->alpha[static_cast<size_t>(sy) * flipped->width];
+                        uint8_t* dstRow = &flipped->alpha[static_cast<size_t>(yy) * flipped->width];
+                        for (int32_t xx = 0; xx < flipped->width; ++xx) {
+                            const int32_t sx = descDualFlipX ? (flipped->width - 1 - xx) : xx;
+                            dstRow[xx] = srcRow[sx];
+                        }
+                    }
+                    dualTipResolved = std::move(flipped);
+                }
+            }
+        }
         for (auto& brush : result) {
             auto& s = brush.settings;
             if (descDiameter >= 1.0 && descDiameter <= 400.0) {
@@ -812,6 +957,9 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             if (descOpacity >= 0) s.opacity = std::clamp(static_cast<float>(descOpacity / 100.0), 0.05f, 1.0f);
             s.pressureSize = descPressureSize;
             s.pressureOpacity = descPressureOpacity;
+            // Photoshop size dynamics are linear in the control variable (the ABR carries
+            // no pressure curve points), so the authored response is gamma 1.
+            s.pressureGamma = 1.0f;
             // Size dynamics (Pen Pressure): diameter ranges from the larger of the dynamics
             // minimum and the sampled-tip minimum diameter up to the authored diameter.
             if (descSizeDyn.present && descSizeDyn.control == 2) {
@@ -819,6 +967,19 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
                 const double loPct = std::max(descSizeDyn.minPct, descMinDiameterPct);
                 s.pressureSizeMin = std::clamp(static_cast<float>(loPct / 100.0), 0.05f, 1.0f);
                 s.pressureSizeMax = 1.0f;
+            }
+            // Size dynamics (Pen Tilt): same range, driven by tilt magnitude.
+            if (descSizeDyn.present && descSizeDyn.control == 3) {
+                s.tiltSize = true;
+                const double loPct = std::max(descSizeDyn.minPct, descMinDiameterPct);
+                s.pressureSizeMin = std::clamp(static_cast<float>(loPct / 100.0), 0.05f, 1.0f);
+                s.pressureSizeMax = 1.0f;
+            }
+            // Size jitter: random per-dab size variation as a percentage (Photoshop
+            // varies between the authored diameter and its minimum; the engine's
+            // symmetric jitter at half that amplitude matches the spread).
+            if (descSizeDyn.present && descSizeDyn.jitter > 0.0) {
+                s.sizeJitter = std::clamp(static_cast<float>(descSizeDyn.jitter / 200.0), 0.0f, 0.5f);
             }
             // Paint dynamics (Pen Pressure): opacity and flow minima fold into one pressure
             // opacity range (the engine has no separate pressure-flow curve).
@@ -833,21 +994,43 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             }
             // (Opacity/Flow accumulate per dab like Photoshop's textured dabs; the
             // canvas-anchored texture holes survive buildup, keeping the grain.)
-            // Angle dynamics: jitter only applies under Random control (6).
+            // Angle dynamics (ABR control enum): 3 Pen Tilt azimuth, 5 barrel Rotation,
+            // 6 Initial Direction, 7 Direction (follow stroke). 1 Fade rotates a full
+            // turn over the fade steps. Angle jitter is a percentage of a full turn of
+            // random per-dab rotation applied on top of whichever control drives the
+            // angle (Photoshop's Angle Jitter slider is independent of Control).
             if (descAngleDyn.present) {
-                s.randomRotation = descAngleDyn.control == 6
-                    ? std::clamp(static_cast<float>(descAngleDyn.jitter / 100.0), 0.0f, 1.0f)
-                    : 0.0f;
+                s.randomRotation = std::clamp(static_cast<float>(descAngleDyn.jitter / 100.0), 0.0f, 1.0f);
+                if (descAngleDyn.control == 3) s.tiltAngle = true;
+                else if (descAngleDyn.control == 5) s.barrelAngle = true;
+                else if (descAngleDyn.control == 6) s.initialDirection = true;
+                else if (descAngleDyn.control == 7) s.directionRotation = 1.0f;
+                else if (descAngleDyn.control == 1) s.angleFadeSteps = std::max(descAngleDyn.fadeSteps, 1);
+                else if (descAngleDyn.control == 2 || descAngleDyn.control == 4) {
+                    // Pen Pressure (2) / Stylus Wheel (4): sweep a full turn by the input,
+                    // starting at the dynamics minimum percentage.
+                    s.angleSweep = descAngleDyn.control == 2 ? 1 : 2;
+                    s.angleSweepMin = std::clamp(static_cast<float>(descAngleDyn.minPct / 100.0), 0.0f, 1.0f);
+                }
+            }
+            // Roundness dynamics with Pen Tilt: roundness sweeps minimumRoundness ->
+            // authored roundness with tilt magnitude.
+            if (descRoundDyn.present && descRoundDyn.control == 3) {
+                s.tiltRoundness = true;
+                s.roundnessMin = descMinRoundnessPct >= 0.0
+                    ? std::clamp(static_cast<float>(descMinRoundnessPct / 100.0), 0.1f, 1.0f)
+                    : 0.1f;
             }
             if (descUseScatter && descScatterPct >= 0.0) {
                 s.scatter = std::clamp(static_cast<float>(descScatterPct / 100.0), 0.0f, 2.0f);
             }
-            // Authored tool smoothing (0 = none) maps onto the lazy-mouse stabilizer.
-            if (descSmoothingFound) {
-                s.stabilizer = descSmoothingEnabled
-                    ? std::clamp(static_cast<float>(descSmoothingValue / 100.0), 0.0f, 0.9f)
-                    : 0.0f;
-            }
+            // Uniform 50% stabilization default for every brush (authored ABR
+            // smoothing is still parsed above, but the studio default wins so
+            // imported brushes feel consistent; editable per brush afterwards).
+            (void)descSmoothingFound;
+            (void)descSmoothingEnabled;
+            (void)descSmoothingValue;
+            s.stabilizer = 0.5f;
             if (preparedTexture) {
                 s.texture = preparedTexture;
                 s.textureDepthPct = static_cast<float>(descTextureDepthPct);
@@ -861,6 +1044,13 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
                 s.textureContrast = static_cast<float>(descTextureContrast);
                 s.textureInvert = descTextureInvert;
                 s.textureEachTip = descTextureEachTip;
+            }
+            if (dualTipResolved) {
+                s.dualTip = dualTipResolved;
+                s.dualSize = std::clamp(static_cast<float>(descDualSize), 0.0f, 2000.0f);
+                s.dualAngleDeg = static_cast<float>(descDualAngle);
+                s.dualRoundness = std::clamp(static_cast<float>(descDualRoundness / 100.0), 0.1f, 1.0f);
+                s.dualBlendMode = descDualBlend;
             }
         }
     }
@@ -1186,7 +1376,11 @@ inline std::shared_ptr<BrushTipBitmap> extractCspFullResTip(const std::vector<ui
     std::vector<uint8_t> layer;
     if (!tarEntryData(tarBytes, "material_0.layer", layer)) return nullptr;
     const std::vector<uint8_t> d2 = cspLargestDataChunk(layer);
-    if (d2.size() < 100000) return nullptr;
+    // Sparse tips (clouds/smoke) compress to a few KB, so a large size gate
+    // rejects exactly the brushes that need full-res extraction most. The
+    // structural parsers below plus the assembled-vs-thumbnail MAD check
+    // (<=12) keep false positives out.
+    if (d2.size() < 4096) return nullptr;
     int W = 0, H = 0;
     if (!cspCanvasSize(d2, W, H)) return nullptr;
     size_t spacing = 0, residue = 0;
@@ -1214,17 +1408,31 @@ inline std::shared_ptr<BrushTipBitmap> extractCspFullResTip(const std::vector<ui
         }
         return out;
     };
+    // Area-average the thumbnail over each 8x8 canvas block (matching
+    // downscaleTile's averaging on the candidate planes). The old centre
+    // point-sample inflated the assignment/validation error on detailed
+    // tips and got valid full-resolution assemblies rejected, silently
+    // falling back to the blurry thumbnail.
     auto thumbCell = [&](int cx, int cy) {
         std::array<float, N * N> out{};
         const int tw = thumbTip.width, th = thumbTip.height;
         for (int oy = 0; oy < N; ++oy) {
-            const int canvasY = cy * 256 + oy * 8 + 4;
-            const int ty = std::min(th - 1, canvasY * th / H);
-            const uint8_t* row = &thumbTip.alpha[static_cast<size_t>(ty) * tw];
+            int ty0 = (cy * 256 + oy * 8) * th / std::max(1, H);
+            int ty1 = (cy * 256 + (oy + 1) * 8) * th / std::max(1, H);
+            ty0 = std::clamp(ty0, 0, th - 1);
+            ty1 = std::clamp(ty1, ty0 + 1, th);
             for (int ox = 0; ox < N; ++ox) {
-                const int canvasX = cx * 256 + ox * 8 + 4;
-                const int tx = std::min(tw - 1, canvasX * tw / W);
-                out[oy * N + ox] = static_cast<float>(row[tx]);
+                int tx0 = (cx * 256 + ox * 8) * tw / std::max(1, W);
+                int tx1 = (cx * 256 + (ox + 1) * 8) * tw / std::max(1, W);
+                tx0 = std::clamp(tx0, 0, tw - 1);
+                tx1 = std::clamp(tx1, tx0 + 1, tw);
+                uint32_t sum = 0;
+                for (int yy = ty0; yy < ty1; ++yy) {
+                    const uint8_t* row = &thumbTip.alpha[static_cast<size_t>(yy) * tw];
+                    for (int xx = tx0; xx < tx1; ++xx) sum += row[xx];
+                }
+                const float count = static_cast<float>((tx1 - tx0) * (ty1 - ty0));
+                out[oy * N + ox] = count > 0.0f ? static_cast<float>(sum) / count : 0.0f;
             }
         }
         return out;
@@ -1780,7 +1988,9 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
         s.scatter = std::clamp(static_cast<float>(lateralControl), 0.0f, 2.0f);
         s.roundness = std::clamp(static_cast<float>(plistNum(settings, "shapeRoundness", 1.0)), 0.1f, 1.0f);
         s.sizeJitter = std::clamp(static_cast<float>(plistNum(settings, "dynamicsJitterSize", 0.0)), 0.0f, 1.0f);
-        s.stabilizer = std::clamp(static_cast<float>(plistNum(settings, "plotSmoothing", 0.0)), 0.0f, 0.9f);
+        // Uniform 50% stabilization default for every brush (overrides authored
+        // plotSmoothing; editable per brush afterwards).
+        s.stabilizer = 0.5f;
         s.tiltAngle = plistBool(settings, "shapeAzimuth", false) &&
                       plistNum(settings, "dynamicsTiltAngle", 0.0) > 0.5;
         // shapeScatter is rotation scatter in half-turns (0..2); engine randomRotation
@@ -1788,6 +1998,25 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
         s.randomRotation = plistBool(settings, "shapeRandomise", false)
             ? std::clamp(static_cast<float>(plistNum(settings, "shapeScatter", 0.0) * 0.5), 0.0f, 1.0f)
             : 0.0f;
+        // shapeRotation (-1..1): stamps rotate with the stroke direction
+        // (1 = follow, 0 = static, -1 = inverse). Azimuth overrides it when the
+        // pencil tilts (engine precedence), matching Procreate's input styles.
+        s.directionRotation = std::clamp(static_cast<float>(plistNum(settings, "shapeRotation", 0.0)), -1.0f, 1.0f);
+        // Stroke-start/end taper: taper lengths are in the same length currency the
+        // CSP converters use (CSP In/OutLength px / 400); taperSize is the end-size ratio.
+        {
+            const double taperStart = plistNum(settings, "taperStartLength", 0.0);
+            const double taperEnd = plistNum(settings, "taperEndLength", 0.0);
+            const float taperSize = std::clamp(static_cast<float>(plistNum(settings, "taperSize", 0.3)), 0.05f, 1.0f);
+            if (taperStart > 0.0001) {
+                s.taperInPx = static_cast<float>(taperStart * 400.0);
+                s.taperRatio = taperSize;
+            }
+            if (taperEnd > 0.0001) {
+                s.taperOutPx = static_cast<float>(taperEnd * 400.0);
+                s.taperOutRatio = taperSize;
+            }
+        }
 
         // Pressure dynamics: strength gates the range; curves map onto the shared
         // engine pressure curve (opacity curve wins when both are active).
@@ -1814,6 +2043,10 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
         if (curveSet) {
             s.pressureCurve = curve;
             s.pressureCurveActive = true;
+        } else {
+            // No authored curve bend: Procreate pressure response is linear between
+            // the min/max strengths, so no gamma shaping either.
+            s.pressureGamma = 1.0f;
         }
 
         // Shape/stamp image: the bundledShapePath entry when present in the archive,
@@ -1870,7 +2103,10 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
                                                   static_cast<int>(grainEntry->data.size()),
                                                   &gw, &gh, &gch, 1);
             if (gray && gw > 0 && gh > 0) {
-                AbrPatternImage grain = downscaleGray(gray, gw, gh, 1024);
+                // Keep the grain at its authored resolution (2048x2048 in shipped
+                // brushes); the period formula below maps texture pixels to canvas
+                // pixels, so downscaling would only blur the grain the author drew.
+                AbrPatternImage grain = downscaleGray(gray, gw, gh, 2048);
                 stbi_image_free(gray);
                 const double texScale = std::max(plistNum(settings, "textureScale", 1.0), 1.0 / 32.0);
                 const double zoom = std::clamp(plistNum(settings, "textureZoom", 1.0), 0.0, 1.0);
@@ -1991,17 +2227,61 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
 
     double brushSize = 0.0, interval = 0.0, opacity = 1.0, flow = 1.0, hardness = 1.0;
     double rotation = 0.0, rotationRandom = 0.0, blur = 0.0, thickness = 100.0;
+    double rotationEffector = 0.0, patternOrderType = 3.0;
+    double reverseH = 0.0, reverseV = 0.0;
+    double useIn = 0.0, inLength = 0.0, inLengthUnit = 0.0, inRatio = 100.0;
+    double brushSizeUnit = 0.0;
+    double useOut = 0.0, outLength = 0.0, outLengthUnit = 0.0, outRatio = 100.0;
     int usePatternImage = 0, blendByDarken = 0;
     std::vector<uint8_t> patternArray;
     float pressureSizeMin = 0.18f, pressureSizeMax = 1.0f;
     float pressureOpacityMin = 0.08f, pressureOpacityMax = 1.0f;
+    bool opacityRangeRead = false, flowRangeRead = false;
+    float flowMin = 0.0f, flowMax = 1.0f;
+    bool curveActive = false;
+    std::array<std::array<float, 2>, 5> pressureCurve{};
+    // The Node row points at the live Variant (NodeVariantID); the init variant is
+    // the reset-to-default copy and a sparse override row may sort first, so
+    // select by ID when available and fall back to the first full row.
+    double nodeVariantId = -1.0;
+    {
+        void* nodeVarStmt = nullptr;
+        if (prepareFn(db, "SELECT NodeVariantID FROM Node LIMIT 1;", -1, &nodeVarStmt, nullptr) == 0 && nodeVarStmt) {
+            if (stepFn(nodeVarStmt) == 100) nodeVariantId = doubleFn(nodeVarStmt, 0);
+            finalizeFn(nodeVarStmt);
+        }
+    }
     void* varStmt = nullptr;
-    if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness, "
-                       "BrushRotation, BrushRotationRandomScale, BrushBlur, BrushThickness, "
-                       "BrushUsePatternImage, BrushPatternImageArray, BrushBlendPatternByDarken, "
-                       "BrushSizeEffector, BrushOpacityEffector "
-                       "FROM Variant WHERE BrushSize IS NOT NULL ORDER BY _PW_ID LIMIT 1;",
-                  -1, &varStmt, nullptr) == 0 && varStmt) {
+    const char* kVariantCols =
+        "BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness, "
+        "BrushRotation, BrushRotationRandomScale, BrushBlur, BrushThickness, "
+        "BrushUsePatternImage, BrushPatternImageArray, BrushBlendPatternByDarken, "
+        "BrushSizeEffector, BrushOpacityEffector, BrushFlowEffector, "
+        "BrushRotationEffector, BrushPatternOrderType, BrushPatternReverseHorizontal, "
+        "BrushPatternReverseVertical, BrushUseIn, BrushInLength, BrushInLengthUnit, BrushInRatio, "
+        "BrushSizeUnit, BrushUseOut, BrushOutLength, BrushOutLengthUnit, BrushOutRatio";
+    std::string variantSql;
+    if (nodeVariantId > 0.0) {
+        char idBuf[32];
+        std::snprintf(idBuf, sizeof(idBuf), "%lld", static_cast<long long>(nodeVariantId));
+        variantSql = std::string("SELECT ") + kVariantCols + " FROM Variant WHERE VariantID=" + idBuf + " LIMIT 1;";
+    } else {
+        variantSql = std::string("SELECT ") + kVariantCols +
+                     " FROM Variant WHERE BrushSize IS NOT NULL ORDER BY _PW_ID LIMIT 1;";
+    }
+    if (prepareFn(db, variantSql.c_str(), -1, &varStmt, nullptr) != 0 || !varStmt) {
+        // Older exports may lack the newer columns; retry with the legacy set.
+        varStmt = nullptr;
+        if (prepareFn(db, "SELECT BrushSize, BrushInterval, Opacity, BrushFlow, BrushHardness, "
+                           "BrushRotation, BrushRotationRandomScale, BrushBlur, BrushThickness, "
+                           "BrushUsePatternImage, BrushPatternImageArray, BrushBlendPatternByDarken, "
+                           "BrushSizeEffector, BrushOpacityEffector "
+                           "FROM Variant WHERE BrushSize IS NOT NULL ORDER BY _PW_ID LIMIT 1;",
+                      -1, &varStmt, nullptr) != 0 || !varStmt) {
+            varStmt = nullptr;
+        }
+    }
+    if (varStmt) {
         if (stepFn(varStmt) == 100) {
             brushSize = doubleFn(varStmt, 0);
             interval = doubleFn(varStmt, 1);
@@ -2021,15 +2301,30 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
                 }
             }
             blendByDarken = static_cast<int>(doubleFn(varStmt, 11));
-            // Effector blobs store the pressure min/max as two big-endian i32 after a
-            // 4-byte length and 8-byte flag block.
-            auto readRange = [&](int col, float& lo, float& hi) {
+            rotationEffector = doubleFn(varStmt, 15);
+            patternOrderType = doubleFn(varStmt, 16);
+            reverseH = doubleFn(varStmt, 17);
+            reverseV = doubleFn(varStmt, 18);
+            useIn = doubleFn(varStmt, 19);
+            inLength = doubleFn(varStmt, 20);
+            inLengthUnit = doubleFn(varStmt, 21);
+            inRatio = doubleFn(varStmt, 22);
+            brushSizeUnit = doubleFn(varStmt, 23);
+            useOut = doubleFn(varStmt, 24);
+            outLength = doubleFn(varStmt, 25);
+            outLengthUnit = doubleFn(varStmt, 26);
+            outRatio = doubleFn(varStmt, 27);
+            // Effector blobs (big-endian): [len][240][flags][min][max]... then a graph
+            // object [len][type][inputMax][12][count][16][(double x, double y) * count].
+            // Flags bit 0x10 selects pen pressure as the input. The graph maps pressure
+            // across the min..max range; an identity graph leaves the range linear.
+            auto readEffector = [&](int col, float& lo, float& hi, bool& rangeRead,
+                                    std::array<std::array<float, 2>, 5>& graph, bool& graphSet) {
                 const void* p = blobFn(varStmt, col);
                 const int n = bytesFn(varStmt, col);
                 if (!p || n < 20) return;
                 const uint8_t* q = static_cast<const uint8_t*>(p);
-                auto be = [&](int idx) -> int32_t {
-                    const size_t o = 12 + static_cast<size_t>(idx) * 4;
+                auto be32at = [&](size_t o) -> int32_t {
                     if (o + 4 > static_cast<size_t>(n)) return -1;
                     const uint32_t v = (static_cast<uint32_t>(q[o]) << 24) |
                                        (static_cast<uint32_t>(q[o + 1]) << 16) |
@@ -2037,13 +2332,67 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
                                        static_cast<uint32_t>(q[o + 3]);
                     return static_cast<int32_t>(v);
                 };
-                const int32_t a = be(0), b = be(1);
-                if (a < 0 || b < 0 || a > 100 || b > 100 || b <= a) return;
-                lo = std::clamp(static_cast<float>(a) / 100.0f, 0.01f, 1.0f);
-                hi = std::clamp(static_cast<float>(b) / 100.0f, lo, 1.0f);
+                const int32_t flags = be32at(8);
+                if (!(flags & 0x10)) return; // pen-pressure input not enabled
+                const int32_t a = be32at(12), b = be32at(16);
+                if (a >= 0 && b >= 0 && a <= 100 && b <= 100 && b > a) {
+                    lo = std::clamp(static_cast<float>(a) / 100.0f, 0.01f, 1.0f);
+                    hi = std::clamp(static_cast<float>(b) / 100.0f, lo, 1.0f);
+                    rangeRead = true;
+                }
+                // Graph object at offset 32; validate its fixed sub-header, then sample.
+                if (n < 56 || be32at(44) != 12 || be32at(52) != 16) return;
+                const int32_t count = be32at(48);
+                if (count < 2 || count > 64 || 56 + static_cast<size_t>(count) * 16 > static_cast<size_t>(n)) return;
+                auto beDouble = [&](size_t o) {
+                    uint64_t bits = 0;
+                    for (int i = 0; i < 8; ++i) bits = (bits << 8) | q[o + static_cast<size_t>(i)];
+                    double v = 0.0;
+                    std::memcpy(&v, &bits, sizeof(v));
+                    return static_cast<float>(v);
+                };
+                std::vector<std::pair<float, float>> pts;
+                for (int32_t i = 0; i < count; ++i) {
+                    const size_t o = 56 + static_cast<size_t>(i) * 16;
+                    const float gx = beDouble(o), gy = beDouble(o + 8);
+                    if (!std::isfinite(gx) || !std::isfinite(gy)) return;
+                    pts.emplace_back(std::clamp(gx, 0.0f, 1.0f), std::clamp(gy, 0.0f, 1.0f));
+                }
+                std::sort(pts.begin(), pts.end());
+                bool nonIdentity = false;
+                const float xs[5] = {0.0f, 0.25f, 0.5f, 0.75f, 1.0f};
+                for (int i = 0; i < 5; ++i) {
+                    float y = pts.back().second;
+                    if (xs[i] <= pts.front().first) {
+                        y = pts.front().second;
+                    } else {
+                        for (size_t k = 1; k < pts.size(); ++k) {
+                            if (xs[i] <= pts[k].first) {
+                                const float span = pts[k].first - pts[k - 1].first;
+                                const float t = span > 1e-6f ? (xs[i] - pts[k - 1].first) / span : 0.0f;
+                                y = pts[k - 1].second + (pts[k].second - pts[k - 1].second) * t;
+                                break;
+                            }
+                        }
+                    }
+                    graph[static_cast<size_t>(i)] = {xs[i], std::clamp(y, 0.0f, 1.0f)};
+                    if (std::fabs(graph[static_cast<size_t>(i)][1] - xs[i]) > 0.01f) nonIdentity = true;
+                }
+                if (nonIdentity) graphSet = true;
             };
-            readRange(12, pressureSizeMin, pressureSizeMax);
-            readRange(13, pressureOpacityMin, pressureOpacityMax);
+            {
+                std::array<std::array<float, 2>, 5> sizeGraph{}, opacityGraph{};
+                bool sizeGraphSet = false, opacityGraphSet = false, discardRange = false;
+                std::array<std::array<float, 2>, 5> discardGraph;
+                bool discardGraphSet = false;
+                readEffector(12, pressureSizeMin, pressureSizeMax, discardRange, sizeGraph, sizeGraphSet);
+                readEffector(13, pressureOpacityMin, pressureOpacityMax, opacityRangeRead, opacityGraph, opacityGraphSet);
+                readEffector(14, flowMin, flowMax, flowRangeRead, discardGraph, discardGraphSet);
+                // The engine has one shared pressure curve; CSP authors separate size and
+                // opacity graphs. Prefer the size graph, then opacity (flow graph noted).
+                if (sizeGraphSet) { pressureCurve = sizeGraph; curveActive = true; }
+                else if (opacityGraphSet) { pressureCurve = opacityGraph; curveActive = true; }
+            }
         }
         finalizeFn(varStmt);
     }
@@ -2053,6 +2402,7 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
     struct TipEntry {
         std::string uuid;
         std::shared_ptr<const BrushTipBitmap> tip;
+        bool fullRes = false; // true when extracted from the layer payload, not the thumbnail
     };
     std::vector<TipEntry> entries;
     void* fileStmt = nullptr;
@@ -2070,7 +2420,28 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             if (!tip) continue;
             // Prefer the full-resolution tile payload over the small thumbnail when the
             // layer file carries one (validated against the thumbnail before use).
-            if (auto full = extractCspFullResTip(tarBytes, *tip)) tip = std::move(full);
+            bool fullRes = false;
+            if (auto full = extractCspFullResTip(tarBytes, *tip)) {
+                tip = std::move(full);
+                fullRes = true;
+            }
+            // CSP "reverse pattern horizontally/vertically" flips the stamp image.
+            if (reverseH > 0.5 || reverseV > 0.5) {
+                auto flipped = std::make_shared<BrushTipBitmap>();
+                flipped->width = tip->width;
+                flipped->height = tip->height;
+                flipped->alpha.resize(tip->alpha.size());
+                for (int32_t yy = 0; yy < tip->height; ++yy) {
+                    const int32_t sy = reverseV > 0.5 ? (tip->height - 1 - yy) : yy;
+                    const uint8_t* srcRow = &tip->alpha[static_cast<size_t>(sy) * tip->width];
+                    uint8_t* dstRow = &flipped->alpha[static_cast<size_t>(yy) * tip->width];
+                    for (int32_t xx = 0; xx < tip->width; ++xx) {
+                        const int32_t sx = reverseH > 0.5 ? (tip->width - 1 - xx) : xx;
+                        dstRow[xx] = srcRow[sx];
+                    }
+                }
+                tip = std::move(flipped);
+            }
             // CSP's "blur" softens the pattern edges; scale it into the tip's resolution.
             if (blur > 0.0) {
                 const int maxDim = std::max(tip->width, tip->height);
@@ -2084,22 +2455,27 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             }
             const std::string uuid =
                 catalog.size() >= 36 ? catalog.substr(catalog.size() - 36) : std::string();
-            entries.push_back({uuid, std::shared_ptr<const BrushTipBitmap>(std::move(tip))});
+            entries.push_back({uuid, std::shared_ptr<const BrushTipBitmap>(std::move(tip)), fullRes});
         }
         finalizeFn(fileStmt);
     }
 
     std::vector<std::shared_ptr<const BrushTipBitmap>> patternSequence;
+    bool firstTipFullRes = false;
     for (const auto& uuid : sutPatternUuids(patternArray)) {
         for (const auto& entry : entries) {
             if (!uuid.empty() && entry.uuid == uuid) {
+                if (patternSequence.empty()) firstTipFullRes = entry.fullRes;
                 patternSequence.push_back(entry.tip);
                 break;
             }
         }
     }
     if (patternSequence.empty()) {
-        for (const auto& entry : entries) patternSequence.push_back(entry.tip);
+        for (const auto& entry : entries) {
+            if (patternSequence.empty()) firstTipFullRes = entry.fullRes;
+            patternSequence.push_back(entry.tip);
+        }
     }
 
     if (!patternSequence.empty()) {
@@ -2110,20 +2486,22 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
         brush.settings.customTips = patternSequence;
         if (patternSequence.size() > 1) brush.settings.customTip.reset();
         float defaultSize = static_cast<float>(brushSize);
-        if (usePatternImage != 0) {
-            // The authored size is in CSP display units and the embedded thumbnail is low
-            // resolution, so scale it up into canvas pixels and keep a floor that preserves
-            // the cloud silhouette (Spash/Tail are authored much smaller than Soft/Random).
-            defaultSize = std::clamp(defaultSize * 4.0f, 120.0f, 300.0f);
+        if (usePatternImage != 0 && brushSizeUnit > 1.5 && brushSizeUnit < 2.5) {
+            // BrushSizeUnit 2 stores the size in 10px units, verified against CSP
+            // itself: its Ground brush on a 2363px pattern stores 30.0 and CSP
+            // displays (and stamps) 300.0px; Light crosshatch stores 50.0 and
+            // displays 500.0. (Editing the size in CSP rewrites it as unit-0 px.)
+            defaultSize *= 10.0f;
         }
         if (defaultSize > 0.0f) {
-            brush.settings.size = std::clamp(defaultSize, 4.0f, 400.0f);
+            brush.settings.size = std::clamp(defaultSize, 4.0f, 2000.0f);
         }
         if (interval > 0.0) {
             float spacing = static_cast<float>(interval / 100.0);
-            if (usePatternImage != 0) {
+            if (usePatternImage != 0 && !firstTipFullRes) {
                 // CSP pattern tips are soft; the embedded thumbnail is a hard silhouette, so wider
                 // spacing keeps the individual cloud puffs visible instead of merging into a line.
+                // Full-resolution tips carry their own soft detail, so the authored spacing stands.
                 spacing = std::max(spacing, 0.45f);
             }
             brush.settings.spacing = std::clamp(spacing, 0.02f, 1.0f);
@@ -2136,8 +2514,43 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             std::clamp(static_cast<float>(rotationRandom), 0.0f, 1.0f);
         brush.settings.sizeJitter = std::min(0.30f, brush.settings.randomRotation * 0.30f);
         brush.settings.roundness = std::clamp(static_cast<float>(thickness / 100.0), 0.1f, 1.0f);
+        // CSP effector ranges/graphs are the authored pressure response (linear
+        // between min/max unless a graph bends it), so no extra gamma shaping.
+        brush.settings.pressureGamma = 1.0f;
+        if (curveActive) {
+            brush.settings.pressureCurve = pressureCurve;
+            brush.settings.pressureCurveActive = true;
+        }
+        // Angle controllers (BrushRotationEffector bits): 0x10 pen direction (tilt
+        // azimuth), 0x20 barrel rotation, 0x40 stroke direction (direction of line).
+        const int rotEff = static_cast<int>(rotationEffector);
+        if (rotEff & 0x10) brush.settings.tiltAngle = true;
+        if (rotEff & 0x20) brush.settings.barrelAngle = true;
+        if (rotEff & 0x40) brush.settings.directionRotation = 1.0f;
+        // Pattern order type 0 cycles the pattern images in order; 3 picks randomly.
+        if (patternOrderType < 0.5) brush.settings.patternSequential = true;
+        // Stroke-start taper ("In"): size ramps from InRatio up over InLength.
+        if (useIn > 0.5 && inLength > 0.0) {
+            brush.settings.taperInPx = inLengthUnit < 0.5
+                ? static_cast<float>(inLength)
+                : static_cast<float>(inLength / 100.0) * brush.settings.size;
+            brush.settings.taperRatio = std::clamp(static_cast<float>(inRatio / 100.0), 0.05f, 1.0f);
+        }
+        // Stroke-end taper ("Out"): size ramps down to OutRatio over OutLength.
+        if (useOut > 0.5 && outLength > 0.0) {
+            brush.settings.taperOutPx = outLengthUnit < 0.5
+                ? static_cast<float>(outLength)
+                : static_cast<float>(outLength / 100.0) * brush.settings.size;
+            brush.settings.taperOutRatio = std::clamp(static_cast<float>(outRatio / 100.0), 0.05f, 1.0f);
+        }
         brush.settings.pressureSizeMin = pressureSizeMin;
         brush.settings.pressureSizeMax = pressureSizeMax;
+        // CSP multiplies opacity and flow effector responses; fold the flow range
+        // into the opacity range (endpoints exact, middle linearised).
+        if (flowRangeRead && opacityRangeRead) {
+            pressureOpacityMin = std::clamp(pressureOpacityMin * flowMin, 0.01f, 1.0f);
+            pressureOpacityMax = std::clamp(pressureOpacityMax * flowMax, pressureOpacityMin, 1.0f);
+        }
         brush.settings.pressureOpacityMin = pressureOpacityMin;
         brush.settings.pressureOpacityMax = pressureOpacityMax;
         brush.settings.blendByDarken = (blendByDarken != 0);

@@ -97,6 +97,24 @@ nlohmann::json settingsToJson(const BrushSettings& b) {
         for (const auto& pt : b.pressureCurve) pts.push_back({pt[0], pt[1]});
         s["pressureCurve"] = pts;
     }
+    s["barrelAngle"] = b.barrelAngle;
+    s["initialDirection"] = b.initialDirection;
+    s["directionRotation"] = b.directionRotation;
+    s["angleFadeSteps"] = b.angleFadeSteps;
+    s["angleSweep"] = b.angleSweep;
+    s["angleSweepMin"] = b.angleSweepMin;
+    s["dualSize"] = b.dualSize;
+    s["dualAngleDeg"] = b.dualAngleDeg;
+    s["dualRoundness"] = b.dualRoundness;
+    s["dualBlendMode"] = b.dualBlendMode;
+    s["tiltSize"] = b.tiltSize;
+    s["tiltRoundness"] = b.tiltRoundness;
+    s["roundnessMin"] = b.roundnessMin;
+    s["taperInPx"] = b.taperInPx;
+    s["taperRatio"] = b.taperRatio;
+    s["taperOutPx"] = b.taperOutPx;
+    s["taperOutRatio"] = b.taperOutRatio;
+    s["patternSequential"] = b.patternSequential;
     return s;
 }
 
@@ -147,6 +165,24 @@ BrushSettings settingsFromJson(const nlohmann::json& s) {
     b.textureInvert = getB("textureInvert", b.textureInvert);
     b.textureEachTip = getB("textureEachTip", b.textureEachTip);
     b.pressureCurveActive = getB("pressureCurveActive", b.pressureCurveActive);
+    b.barrelAngle = getB("barrelAngle", b.barrelAngle);
+    b.initialDirection = getB("initialDirection", b.initialDirection);
+    b.directionRotation = std::clamp(getF("directionRotation", b.directionRotation), -1.0f, 1.0f);
+    b.angleFadeSteps = static_cast<int>(getF("angleFadeSteps", static_cast<float>(b.angleFadeSteps)));
+    b.angleSweep = static_cast<int>(getF("angleSweep", static_cast<float>(b.angleSweep)));
+    b.angleSweepMin = std::clamp(getF("angleSweepMin", b.angleSweepMin), 0.0f, 1.0f);
+    b.dualSize = std::max(0.0f, getF("dualSize", b.dualSize));
+    b.dualAngleDeg = getF("dualAngleDeg", b.dualAngleDeg);
+    b.dualRoundness = std::clamp(getF("dualRoundness", b.dualRoundness), 0.1f, 1.0f);
+    b.dualBlendMode = static_cast<int>(getF("dualBlendMode", static_cast<float>(b.dualBlendMode)));
+    b.tiltSize = getB("tiltSize", b.tiltSize);
+    b.tiltRoundness = getB("tiltRoundness", b.tiltRoundness);
+    b.roundnessMin = std::clamp(getF("roundnessMin", b.roundnessMin), 0.1f, 1.0f);
+    b.taperInPx = std::max(0.0f, getF("taperInPx", b.taperInPx));
+    b.taperRatio = std::clamp(getF("taperRatio", b.taperRatio), 0.05f, 1.0f);
+    b.taperOutPx = std::max(0.0f, getF("taperOutPx", b.taperOutPx));
+    b.taperOutRatio = std::clamp(getF("taperOutRatio", b.taperOutRatio), 0.05f, 1.0f);
+    b.patternSequential = getB("patternSequential", b.patternSequential);
     if (s.contains("pressureCurve") && s["pressureCurve"].is_array() &&
         s["pressureCurve"].size() == 5) {
         for (size_t i = 0; i < 5; ++i) {
@@ -213,6 +249,10 @@ std::string iconFileName(uint32_t id) {
 
 std::string textureFileName(uint32_t id) {
     return "brush_" + std::to_string(id) + "_texture.btex";
+}
+
+std::string dualTipFileName(uint32_t id) {
+    return "brush_" + std::to_string(id) + "_dual.btip";
 }
 
 } // namespace
@@ -339,6 +379,18 @@ bool persistBrushFiles(const std::string& dir, BrushLibraryEntry& entry) {
         entry.tipFiles.push_back(fileName);
     }
 
+    entry.dualTipFile.clear();
+    if (entry.settings.dualTip && entry.settings.dualTip->valid()) {
+        const BrushTipBitmap* dualPtr = entry.settings.dualTip.get();
+        bool alreadyTip = false;
+        for (const auto& t : tips) if (t && t.get() == dualPtr) alreadyTip = true;
+        if (!alreadyTip) {
+            const std::string fileName = dualTipFileName(entry.id);
+            if (!writeTipFile((fs::path(dir) / fileName).string(), *entry.settings.dualTip)) return false;
+            entry.dualTipFile = fileName;
+        }
+    }
+
     entry.textureFile.clear();
     if (entry.settings.texture && entry.settings.texture->valid()) {
         const std::string fileName = textureFileName(entry.id);
@@ -368,6 +420,7 @@ bool saveBrushLibrary(const std::string& dir, const std::vector<BrushLibraryEntr
         j["name"] = entry.name;
         j["icon"] = entry.iconFile;
         j["tips"] = entry.tipFiles;
+        j["dualTip"] = entry.dualTipFile;
         j["texture"] = entry.textureFile;
         j["settings"] = settingsToJson(entry.settings);
         root["brushes"].push_back(std::move(j));
@@ -427,6 +480,10 @@ bool loadBrushLibrary(const std::string& dir, std::vector<BrushLibraryEntry>& ou
             entry.settings.customTip.reset();
         } else if (!tips.empty()) {
             entry.settings.customTip = tips.front();
+        }
+        entry.dualTipFile = j.value("dualTip", std::string());
+        if (!entry.dualTipFile.empty()) {
+            entry.settings.dualTip = readTipFile((fs::path(dir) / entry.dualTipFile).string());
         }
         entry.textureFile = j.value("texture", std::string());
         if (!entry.textureFile.empty()) {

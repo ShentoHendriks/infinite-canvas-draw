@@ -4,6 +4,7 @@
 #include "core/camera.hpp"
 #include "core/color_space.hpp"
 #include "core/document.hpp"
+#include "core/pen_calibration.hpp"
 #include "core/tools_engine.hpp"
 #include "io/project_io.hpp"
 #include "ui/studio_theme.hpp"
@@ -59,6 +60,7 @@ struct StudioActions {
     int exportQuality = 92;
     int exportScale = 1;
     bool wantCreateFrame = false;
+    bool wantExitFrame = false;
     int newFrameW = 1440;
     int newFrameH = 1024;
     std::string newFrameName = "Frame";
@@ -98,11 +100,25 @@ struct StudioState {
     BrushSettings customPresetBrushes[10]{};
     bool customPresetsInitialized = false;
     float layersPanelWidth = 250.0f;
+    bool showLayerStyle = false; // Layer Style (fx) modal
+    uint64_t layerStyleLayerId = 0;
     int renamingLayerIdx = -1;
     char renameLayerBuf[128] = {};
     bool focusLayerRename = false;
-    int customFrameW = 1440;
-    int customFrameH = 1024;
+    int customFrameW = 2480;
+    int customFrameH = 3508;
+    char customFrameName[128] = {};
+    // User-saved custom frame sizes shown in the Frame picker, persisted with
+    // the session state (see AtelierSessionState); frameSizesDirty tells main
+    // to write the session out.
+    std::vector<FrameSizePreset> customFrameSizes;
+    bool frameSizesDirty = false;
+    int framePaperDpi = 300;          // 150 or 300, for Paper/Photo rows
+    bool framePaperLandscape = false; // Paper/Photo rows swap w/h when true
+    // Frame background color picker session (one undo step per session).
+    float frameBgPickerSRGB[3] = {1.0f, 1.0f, 1.0f};
+    bool frameBgPickerOpen = false;
+    uint64_t frameBgEditLayerId = 0;
     int renamingFrameIdx = -1;
     char renameFrameBuf[128] = {};
     bool focusFrameRename = false;
@@ -153,6 +169,8 @@ struct StudioState {
 
     // Default pure white (#FFFFFF) canvas background & darker CSP-matched graphite (#141519) ink
     float canvasBgSRGB[3] = {1.0f, 1.0f, 1.0f};
+    bool showCanvasBg = true; // false when the Background row is removed: transparent canvas
+    bool canvasBgSelected = false; // Background row clicked once: swatch outlined as selected
     float colorSRGB[3] = {0.08f, 0.085f, 0.10f};
     OKLCH oklch{0.18f, 0.01f, 250.0f};
     float fillTolerance = 0.08f;
@@ -216,9 +234,28 @@ struct StudioState {
     float statusToastTimer = 0.0f;
 
     // Telemetry
-    float lastPressure = 1.0f;
+    float lastPressure = 1.0f;    // calibrated pressure fed to strokes
+    float penRawPressure = 1.0f;  // raw tablet pressure before calibration mapping
+    bool hasPenPressure = false;  // true once any real PEN_AXIS pressure arrived
     float lastTiltX = 0.0f;
     float lastTiltY = 0.0f;
+    float lastBarrelRad = 0.0f; // pen barrel rotation (radians), valid when hasBarrel
+    bool hasBarrel = false;
+    float lastWheel = 0.0f; // stylus finger wheel, 0..1, valid when hasWheel
+    bool hasWheel = false;
+    // Global pen calibration (File > Calibrate Sensitivity), applied to raw
+    // pressure before per-brush curves so it works for every brush.
+    PenCalibration penCalibration;
+    // Latched by "Reset to default" in the calibration dialog: live learning must
+    // not silently recreate a calibration the user explicitly flattened. Cleared
+    // only by running the calibration wizard again.
+    bool penCalibrationOptOut = false;
+    // Live-learning reservoir: raw pressures from real strokes (rolling window,
+    // oldest half dropped when full) + lifetime count for confidence/persistence.
+    std::vector<float> penUsageSamples;
+    uint32_t penUsageCount = 0;
+    bool showPenCalibration = false;
+    bool penCalibrationDirty = false; // main persists the session when set
     float fps = 60.0f;
     Vec2 cursorCanvasPos{0.0f, 0.0f};
     Vec2 cursorScreenPos{0.0f, 0.0f};
@@ -258,6 +295,12 @@ bool isPointOverStudioChrome(float x,
                              const StudioState& state,
                              float displayW,
                              float displayH) noexcept;
+
+// Activates a built-in preset exactly like the rail preset buttons do (keeps the
+// foreground color, leaves Custom Brushes, opens the sub-sidebar). Shared with the
+// keyboard shortcuts in main.cpp (B = Pencil, A = Brush, P = Pen, E = Eraser) so
+// keys and buttons can never drift apart.
+void activateStudioPreset(StudioState& state, int presetIdx);
 
 void renderStudioUI(StudioState& state,
                     Document& doc,

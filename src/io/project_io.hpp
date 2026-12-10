@@ -1,6 +1,8 @@
 #pragma once
 #include "core/camera.hpp"
 #include "core/document.hpp"
+#include "core/frame_presets.hpp"
+#include "core/pen_calibration.hpp"
 #include <array>
 #include <string>
 #include <vector>
@@ -19,6 +21,7 @@ struct ProjectToolState {
     float colorSRGB[3] = {0.08f, 0.085f, 0.10f};
     float secondaryColorSRGB[3] = {1.0f, 1.0f, 1.0f};
     float canvasBgSRGB[3] = {1.0f, 1.0f, 1.0f};
+    bool showCanvasBg = true; // false: background row removed, canvas is transparent
     float colorHue = 225.0f;
     float colorSat = 0.20f;
     float colorVal = 0.10f;
@@ -50,6 +53,20 @@ struct AtelierSessionState {
     std::string lastProjectPath = "Untitled.icdraw";
     bool hasNamedProject = false;
     bool wasUnsaved = false;
+    PenCalibration penCalibration; // global tablet calibration (File > Calibrate Sensitivity)
+    bool penCalOptOut = false;     // user reset calibration to flat; live learning stays off
+    uint32_t penUsageCount = 0;    // lifetime raw-pressure samples fed to live learning
+    // Main-window placement from the last session, restored on startup so the app
+    // reopens at the size the user left it (previously always 1440x900 windowed).
+    bool hasWindowRect = false;
+    bool windowMaximized = false;
+    int windowX = 0, windowY = 0, windowW = 1440, windowH = 900;
+    // Frame-tool picker state: the user's own saved custom sizes (kept across
+    // sessions so a canvas size they dialed in once is one click away next
+    // time) plus the paper/photo DPI and orientation the picker was left on.
+    std::vector<FrameSizePreset> customFrameSizes;
+    int framePaperDpi = 300;
+    bool framePaperLandscape = false;
 };
 
 bool saveAtelierSession(const AtelierSessionState& session, const std::string& path);

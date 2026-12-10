@@ -15,6 +15,7 @@ struct BrushLibraryEntry {
     std::string iconFile;             // relative to the library directory
     std::vector<std::string> tipFiles; // relative to the library directory
     std::string textureFile;          // relative to the library directory (empty = no texture)
+    std::string dualTipFile;          // dual-brush tip file (empty = no dual tip)
 };
 
 // User-wide library folder (LOCALAPPDATA/Atelier/brushes on Windows, exe-relative fallback).

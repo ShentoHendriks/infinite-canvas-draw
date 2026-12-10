@@ -327,12 +327,121 @@ static bool pasteImageFromClipboard(canvas::Document& doc, int32_t centerX, int3
 #endif
 }
 
+// Headless brush diagnostics: --brush-dump <file> prints the imported settings;
+// --brush-sheet <file> <out.png> [brushIdx] paints pressure/direction/tilt test
+// strokes with the imported brush and exports a PNG for visual comparison.
+static int brushDiagnostics(int argc, char** argv) {
+    auto dumpOne = [](const canvas::BrushSettings& s, const std::string& name) {
+        std::printf("[%s]\n", name.c_str());
+        std::printf(" size=%.2f hardness=%.2f opacity=%.3f flow=%.3f spacing=%.3f scatter=%.3f angleDeg=%.1f roundness=%.3f stabilizer=%.2f\n",
+                    s.size, s.hardness, s.opacity, s.flow, s.spacing, s.scatter, s.angleDeg, s.roundness, s.stabilizer);
+        std::printf(" gamma=%.3f curveActive=%d sizeOn=%d opOn=%d tiltAngle=%d barrel=%d initDir=%d dirFollow=%.2f fadeSteps=%d\n",
+                    s.pressureGamma, (int)s.pressureCurveActive, (int)s.pressureSize, (int)s.pressureOpacity,
+                    (int)s.tiltAngle, (int)s.barrelAngle, (int)s.initialDirection, s.directionRotation, s.angleFadeSteps);
+        if (s.pressureCurveActive) {
+            std::printf(" curve:");
+            for (const auto& pt : s.pressureCurve) std::printf(" (%.2f,%.2f)", pt[0], pt[1]);
+            std::printf("\n");
+        }
+        std::printf(" sizeRange=[%.3f..%.3f] opacityRange=[%.3f..%.3f] tiltSize=%d tiltRound=%d roundMin=%.2f\n",
+                    s.pressureSizeMin, s.pressureSizeMax, s.pressureOpacityMin, s.pressureOpacityMax,
+                    (int)s.tiltSize, (int)s.tiltRoundness, s.roundnessMin);
+        std::printf(" randomRot=%.3f sizeJitter=%.3f taperIn=%.1fpx ratio=%.2f taperOut=%.1fpx ratio=%.2f sequential=%d blendDarken=%d tipKind=%d\n",
+                    s.randomRotation, s.sizeJitter, s.taperInPx, s.taperRatio, s.taperOutPx, s.taperOutRatio,
+                    (int)s.patternSequential, (int)s.blendByDarken, (int)s.tip);
+        std::printf(" angleSweep=%d min=%.2f\n", s.angleSweep, s.angleSweepMin);
+        if (s.dualTip && s.dualTip->valid())
+            std::printf(" dualTip=%dx%d dualSize=%.1f dualAngle=%.1f dualRound=%.2f dualBlend=%d\n",
+                        s.dualTip->width, s.dualTip->height, s.dualSize, s.dualAngleDeg, s.dualRoundness, s.dualBlendMode);
+        const float ps[5] = {0.0f, 0.15f, 0.3f, 0.55f, 1.0f};
+        std::printf(" effSize:");
+        for (float p : ps) std::printf(" p=%.2f->%.1f", p, canvas::BrushEngine::effectiveBrushSize(s, p));
+        std::printf("\n");
+        if (s.customTip && s.customTip->valid())
+            std::printf(" tip=%dx%d\n", s.customTip->width, s.customTip->height);
+        if (!s.customTips.empty()) {
+            std::printf(" tips[%zu]:", s.customTips.size());
+            for (const auto& t : s.customTips) if (t && t->valid()) std::printf(" %dx%d", t->width, t->height);
+            std::printf("\n");
+        }
+        if (s.texture && s.texture->valid())
+            std::printf(" texture=%dx%d tile=%.0fx%.0f depth=%.0f minDepth=%.0f blend=%d eachTip=%d invert=%d bright=%.0f contrast=%.0f\n",
+                        s.texture->width, s.texture->height, s.texture->tileW, s.texture->tileH,
+                        s.textureDepthPct, s.textureMinDepthPct, s.textureBlendMode, (int)s.textureEachTip,
+                        (int)s.textureInvert, s.textureBrightness, s.textureContrast);
+    };
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--brush-dump" && i + 1 < argc) {
+            const std::string path = argv[++i];
+            auto brushes = canvas::features::importBrushFile(path);
+            std::printf("%s: %zu brush(es)\n", path.c_str(), brushes.size());
+            for (const auto& b : brushes) dumpOne(b.settings, b.name);
+            return brushes.empty() ? 2 : 0;
+        }
+        if (std::string(argv[i]) == "--brush-sheet" && i + 2 < argc) {
+            const std::string path = argv[++i];
+            const std::string outPng = argv[++i];
+            int brushIdx = 0;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') brushIdx = std::atoi(argv[++i]);
+            auto brushes = canvas::features::importBrushFile(path);
+            if (brushes.empty() || brushIdx < 0 || brushIdx >= static_cast<int>(brushes.size())) {
+                std::fprintf(stderr, "brush-sheet: no brush %d in %s\n", brushIdx, path.c_str());
+                return 2;
+            }
+            canvas::BrushSettings bs = brushes[static_cast<size_t>(brushIdx)].settings;
+            bs.stabilizer = 0.0f; // geometry sheet: no lazy-mouse lag
+            canvas::Document doc;
+            canvas::BrushEngine engine;
+            canvas::ClipRect noClip{};
+            auto& grid = doc.activeLayer().grid;
+            auto stroke = [&](float x0, float y0, float x1, float y1, float p, float tx, float ty) {
+                const float len = std::hypot(x1 - x0, y1 - y0);
+                const int n = std::max(2, static_cast<int>(len / 8.0f));
+                for (int k = 0; k <= n; ++k) {
+                    const float t = static_cast<float>(k) / static_cast<float>(n);
+                    canvas::StrokeSample s{x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, p, tx, ty};
+                    if (k == 0) engine.beginStroke(s);
+                    engine.strokeTo(grid, bs, s, false, noClip);
+                }
+                engine.endStroke();
+            };
+            const float ramp[5] = {0.1f, 0.3f, 0.55f, 0.8f, 1.0f};
+            for (int r = 0; r < 5; ++r) stroke(40.0f + r * 320.0f, 120.0f, 300.0f + r * 320.0f, 120.0f, ramp[r], 0.0f, 0.0f);
+            stroke(60, 300, 340, 300, 0.9f, 0.0f, 0.0f);    // right
+            stroke(500, 300, 500, 580, 0.9f, 0.0f, 0.0f);   // down
+            stroke(940, 300, 660, 300, 0.9f, 0.0f, 0.0f);   // left
+            stroke(1180, 580, 1180, 300, 0.9f, 0.0f, 0.0f); // up
+            stroke(60, 700, 340, 980, 0.9f, 0.0f, 0.0f);    // diagonal
+            stroke(500, 700, 500, 980, 0.9f, 0.7f, 0.0f);   // tilt +x
+            stroke(700, 700, 980, 700, 0.9f, 0.0f, 0.7f);   // tilt +y
+            stroke(1180, 700, 1180, 980, 0.9f, -0.7f, 0.0f); // tilt -x
+            for (int gy = 0; gy < 2; ++gy) {
+                for (int gx = 0; gx < 4; ++gx) {
+                    engine.beginStroke({1400.0f + gx * 200.0f, 300.0f + gy * 300.0f, 1.0f, 0.0f, 0.0f});
+                    engine.stampDab(grid, bs, 1400.0f + gx * 200.0f, 300.0f + gy * 300.0f, 1.0f, 0.0f, 0.0f, false, noClip);
+                    engine.endStroke();
+                }
+            }
+            doc.markAllCompositeDirty();
+            const float white[3] = {1.0f, 1.0f, 1.0f};
+            const bool ok = canvas::exportFullCanvasImage(doc, outPng, canvas::ExportImageFormat::PNG8, 92, white);
+            std::printf("brush-sheet %s -> %s (%s)\n", path.c_str(), outPng.c_str(), ok ? "ok" : "FAIL");
+            return ok ? 0 : 1;
+        }
+    }
+    return -1;
+}
+
 int main(int argc, char** argv) {
     std::string captureDir;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--capture-demo" && i + 1 < argc) {
             captureDir = argv[++i];
         }
+    }
+    {
+        const int diag = brushDiagnostics(argc, argv);
+        if (diag >= 0) return diag;
     }
 
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
@@ -387,21 +496,21 @@ int main(int argc, char** argv) {
                 hb.sizeJitter = 0.12f;
                 hb.pressureSize = true;
                 hb.pressureOpacity = true;
-                hb.pressureGamma = 1.3f;
-                // Gentler sensitivity curve (sampled x^1.3): gamma 1.8 crushed light/mid
-                // pressures into a dried-out line that needed a hard press.
+                hb.pressureGamma = 0.95f;
+                // Curve (x^0.95): near-linear response — calibrated mid-range pressure
+                // lands mid-weight, and only a firm press reaches full darkness/size.
                 hb.pressureCurveActive = true;
                 for (int i = 0; i < 5; ++i) {
                     const float cx = i * 0.25f;
                     hb.pressureCurve[i][0] = cx;
-                    hb.pressureCurve[i][1] = std::pow(cx, 1.3f);
+                    hb.pressureCurve[i][1] = std::pow(cx, 0.95f);
                 }
                 hb.pressureOpacityMin = 0.05f;
                 hb.pressureOpacityMax = 1.0f;
                 hb.pressureSizeMin = 0.25f;
                 hb.pressureSizeMax = 1.0f;
                 hb.blendByDarken = true;
-                hb.stabilizer = 0.10f; // HB's hand-tuned feel (its ABR smoothing is off)
+                hb.stabilizer = 0.50f; // uniform 50% stabilization default (all brushes)
                 canvas::features::installPresetTip(0, hb, true);
             }
         }
@@ -417,14 +526,15 @@ int main(int argc, char** argv) {
             auto abr = canvas::features::importBrushFile(bpAbr);
             if (!abr.empty()) {
                 canvas::BrushSettings bp = abr[0].settings;
-                // Mild sensitivity boost (x^0.85) so normal handwriting pressure lays a
-                // proper ballpoint line without pressing hard; adjustable in the editor.
+                // Gentle curve (x^1.15): mid pressure stays mid-weight; only a firm
+                // press reaches full ballpoint darkness. Adjustable in the editor.
                 bp.pressureCurveActive = true;
                 for (int i = 0; i < 5; ++i) {
                     const float cx = i * 0.25f;
                     bp.pressureCurve[i][0] = cx;
-                    bp.pressureCurve[i][1] = std::pow(cx, 0.85f);
+                    bp.pressureCurve[i][1] = std::pow(cx, 1.15f);
                 }
+                bp.stabilizer = 0.50f; // uniform 50% stabilization default (all brushes)
                 canvas::features::installPresetTip(9, bp, false, true);
             }
         }
@@ -438,7 +548,7 @@ int main(int argc, char** argv) {
 
     float displayScale = SDL_GetWindowDisplayScale(window);
     if (displayScale <= 0.0f) displayScale = 1.0f;
-    const float baseFontPx = 14.0f;
+    const float baseFontPx = 13.0f; // compact type (Photoshop/PhotoCraft Pro ~12px)
     const float rasterFontPx = std::round(baseFontPx * displayScale);
 
     ImFontConfig fontCfg;
@@ -509,6 +619,16 @@ int main(int argc, char** argv) {
         s.lastProjectPath = state.projectPath;
         s.hasNamedProject = state.hasNamedProject;
         s.wasUnsaved = doc.isUnsaved();
+        s.penCalibration = state.penCalibration;
+        s.penCalOptOut = state.penCalibrationOptOut;
+        s.penUsageCount = state.penUsageCount;
+        s.customFrameSizes = state.customFrameSizes;
+        s.framePaperDpi = state.framePaperDpi;
+        s.framePaperLandscape = state.framePaperLandscape;
+        SDL_GetWindowPosition(window, &s.windowX, &s.windowY);
+        SDL_GetWindowSize(window, &s.windowW, &s.windowH);
+        s.windowMaximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+        s.hasWindowRect = true;
         canvas::saveAtelierSession(s, sessionPath);
     };
     auto exportToolState = [&]() -> canvas::ProjectToolState {
@@ -526,6 +646,7 @@ int main(int argc, char** argv) {
             ts.secondaryColorSRGB[i] = state.secondaryColorSRGB[i];
             ts.canvasBgSRGB[i] = state.canvasBgSRGB[i];
         }
+        ts.showCanvasBg = state.showCanvasBg;
         ts.colorHue = state.colorHue;
         ts.colorSat = state.colorSat;
         ts.colorVal = state.colorVal;
@@ -551,6 +672,7 @@ int main(int argc, char** argv) {
             state.secondaryColorSRGB[i] = ts.secondaryColorSRGB[i];
             state.canvasBgSRGB[i] = ts.canvasBgSRGB[i];
         }
+        state.showCanvasBg = ts.showCanvasBg;
         state.colorHue = ts.colorHue;
         state.colorSat = ts.colorSat;
         state.colorVal = ts.colorVal;
@@ -624,6 +746,31 @@ int main(int argc, char** argv) {
         canvas::AtelierSessionState session;
         if (canvas::loadAtelierSession(session, sessionPath)) {
             state.recentFiles = std::move(session.recentFiles);
+            state.penCalibration = session.penCalibration;
+            state.penCalibrationOptOut = session.penCalOptOut;
+            state.penUsageCount = session.penUsageCount;
+            state.customFrameSizes = std::move(session.customFrameSizes);
+            state.framePaperDpi = session.framePaperDpi;
+            state.framePaperLandscape = session.framePaperLandscape;
+        }
+        // Reopen at the size/placement the user left the app (was: always a fresh
+        // 1440x900 window, so the canvas felt lower-resolution on every launch).
+        if (session.hasWindowRect) {
+            int winW = session.windowW;
+            int winH = session.windowH;
+            SDL_Rect disp{};
+            if (SDL_GetDisplayBounds(SDL_GetPrimaryDisplay(), &disp)) {
+                winW = std::clamp(winW, 640, std::max(640, disp.w));
+                winH = std::clamp(winH, 400, std::max(400, disp.h));
+                SDL_SetWindowSize(window, winW, winH);
+                if (session.windowX >= disp.x && session.windowX < disp.x + disp.w - 80 &&
+                    session.windowY >= disp.y && session.windowY < disp.y + disp.h - 40) {
+                    SDL_SetWindowPosition(window, session.windowX, session.windowY);
+                }
+            } else {
+                SDL_SetWindowSize(window, winW, winH);
+            }
+            if (session.windowMaximized) SDL_MaximizeWindow(window);
         }
         if (fs::exists(autosavePath) && loadDocFrom(autosavePath)) {
             std::snprintf(state.projectPath, sizeof(state.projectPath), "%s", session.lastProjectPath.c_str());
@@ -710,6 +857,7 @@ int main(int argc, char** argv) {
     };
 
     auto stampWithSymmetry = [&](const canvas::StrokeSample& s, bool isFirst) {
+        if (!doc.hasActiveLayer()) return;
         canvas::Layer& layer = doc.activeLayer();
         canvas::ClipRect clip = doc.activeClipRect();
         canvas::BrushSettings effBrush = state.brush;
@@ -719,7 +867,7 @@ int main(int argc, char** argv) {
             if (isFirst) {
                 brushEngine.beginStroke(s);
                 brushEngine.stampDab(layer.grid, effBrush, s.x, s.y, s.pressure, s.tiltX, s.tiltY,
-                                     layer.alphaLock, clip, onTouch);
+                                     layer.alphaLock, clip, onTouch, s.barrelRad, s.hasBarrel, s.wheel, s.hasWheel);
             } else {
                 brushEngine.strokeTo(layer.grid, effBrush, s, layer.alphaLock, clip, onTouch);
             }
@@ -728,7 +876,7 @@ int main(int argc, char** argv) {
                 lastSymSample = {s.x, s.y};
                 for (const auto& p : state.symmetry.mirrorPoints(s.x, s.y)) {
                     brushEngine.stampDab(layer.grid, effBrush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
-                                         layer.alphaLock, clip, onTouch);
+                                         layer.alphaLock, clip, onTouch, s.barrelRad, s.hasBarrel, s.wheel, s.hasWheel);
                 }
             } else {
                 float dx = s.x - lastSymSample.x;
@@ -742,7 +890,7 @@ int main(int argc, char** argv) {
                     float iy = lastSymSample.y + dy * t;
                     for (const auto& p : state.symmetry.mirrorPoints(ix, iy)) {
                         brushEngine.stampDab(layer.grid, effBrush, p.x, p.y, s.pressure, s.tiltX, s.tiltY,
-                                             layer.alphaLock, clip, onTouch);
+                                             layer.alphaLock, clip, onTouch, s.barrelRad, s.hasBarrel, s.wheel, s.hasWheel);
                     }
                 }
                 lastSymSample = {s.x, s.y};
@@ -762,7 +910,7 @@ int main(int argc, char** argv) {
     // when the user clicks empty canvas to deselect.
     auto rememberLayerBeforeSelection = [&]() {
         if (state.selectedImageLayerId != 0) return;
-        if (doc.layers().empty()) return;
+        if (!doc.hasActiveLayer()) return;
         const auto& current = doc.activeLayer();
         if (current.imageData.isImageLayer) return;
         if (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0) {
@@ -793,10 +941,11 @@ int main(int argc, char** argv) {
         // The lifted pixels are already removed from the active layer, so drawing the preview
         // shows the move/scale in real time without duplicating the source.
         if (static_cast<int64_t>(state.selection.w) * state.selection.h > 8000000) return;
-        const canvas::Layer& active = doc.activeLayer();
+        const canvas::Layer* active = doc.findLayerById(liftedSelectionLayerId);
+        if (!active) return;
         std::vector<uint8_t> rgba;
         if (!canvas::buildLiftedPreviewRGBA8(liftedSelectionPixels, state.selection.w, state.selection.h,
-                                             active.opacity, rgba)) return;
+                                             active->opacity, rgba)) return;
         SDL_GPUTexture* tex = renderer.uploadPreviewRGBA8(
             rgba.data(), state.selection.w, state.selection.h);
         if (tex) {
@@ -859,7 +1008,7 @@ int main(int argc, char** argv) {
     };
 
     auto startSelectionLift = [&]() -> bool {
-        if (doc.layers().empty()) return false;
+        if (!doc.hasActiveLayer()) return false;
         canvas::Layer& layer = doc.activeLayer();
         // Image layers keep their source transform; rectangle-selection pixel edits would bake them.
         if (layer.imageData.isImageLayer) return false;
@@ -1109,6 +1258,100 @@ int main(int argc, char** argv) {
         return {io.DisplaySize.x * s, io.DisplaySize.y * s};
     };
 
+    // Usable viewport insets (logical px): tool rail + sub-sidebar (hidden
+    // under the Frame tool), right dock, and the top chrome strip.
+    auto usableViewportInset = [&](float& leftInset, float& rightInset, float& topInset) {
+        leftInset = state.showLeftToolBar ? 40.0f : 0.0f;
+        if (state.showLeftSubSidebar && state.activeTool != canvas::ToolKind::Frame) {
+            leftInset += state.leftSubSidebarWidth;
+        }
+        rightInset = state.showRightDock ? state.layersPanelWidth : 0.0f;
+        topInset = 58.0f;
+    };
+
+    // Fit a canvas rect into the usable viewport (window minus tool rail,
+    // sub-sidebar, right dock, and top chrome), centered in what remains,
+    // upright (rotation/flips cleared so the rect aligns with the screen).
+    auto fitRectToViewport = [&](float cx, float cy, float w, float h) {
+        if (w <= 0.0f || h <= 0.0f) return;
+        const float fb = getFbScale();
+        float leftInset = 0.0f, rightInset = 0.0f, topInset = 0.0f;
+        usableViewportInset(leftInset, rightInset, topInset);
+        const float margin = 6.0f;
+        const float availW = std::max(50.0f, io.DisplaySize.x - leftInset - rightInset - margin * 2.0f);
+        const float availH = std::max(50.0f, io.DisplaySize.y - topInset - margin * 2.0f);
+        state.camera.rotation = 0.0f;
+        state.camera.flipX = false;
+        state.camera.flipY = false;
+        state.camera.setZoom(std::min((availW * fb) / w, (availH * fb) / h));
+        const float targetX = (leftInset + margin + availW * 0.5f) * fb;
+        const float targetY = (topInset + margin + availH * 0.5f) * fb;
+        const canvas::Vec2 cur = state.camera.canvasToScreen({cx, cy}, vpPhys());
+        state.camera.panByScreenDelta({targetX - cur.x, targetY - cur.y});
+    };
+
+    auto fitFrameToViewport = [&](const canvas::Artboard& ab) {
+        fitRectToViewport(static_cast<float>(ab.x) + static_cast<float>(ab.width) * 0.5f,
+                          static_cast<float>(ab.y) + static_cast<float>(ab.height) * 0.5f,
+                          static_cast<float>(ab.width), static_cast<float>(ab.height));
+    };
+
+    // While a frame is selected the camera may not pan/zoom it off-screen:
+    // the frame's center is clamped inside the usable viewport, so the frame
+    // always stays at least partly on screen, resting against the edge.
+    auto clampCameraToActiveFrame = [&]() {
+        const int abIdx = doc.activeArtboardIndex();
+        if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) return;
+        const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+        const float fb = getFbScale();
+        float leftInset = 0.0f, rightInset = 0.0f, topInset = 0.0f;
+        usableViewportInset(leftInset, rightInset, topInset);
+        const float minX = leftInset * fb;
+        const float maxX = std::max(minX, (io.DisplaySize.x - rightInset) * fb);
+        const float minY = topInset * fb;
+        const float maxY = std::max(minY, io.DisplaySize.y * fb);
+        const canvas::Vec2 center{static_cast<float>(ab.x) + static_cast<float>(ab.width) * 0.5f,
+                                  static_cast<float>(ab.y) + static_cast<float>(ab.height) * 0.5f};
+        const canvas::Vec2 cs = state.camera.canvasToScreen(center, vpPhys());
+        const float clampedX = std::clamp(cs.x, minX, maxX);
+        const float clampedY = std::clamp(cs.y, minY, maxY);
+        if (clampedX != cs.x || clampedY != cs.y) {
+            state.camera.panByScreenDelta({clampedX - cs.x, clampedY - cs.y});
+        }
+    };
+
+    // Create a frame with its own background (paper) layer under any adopted
+    // overlapping content, as one undoable step. Returns the frame index.
+    auto createFrameWithBackground = [&](const std::string& name, int32_t x, int32_t y,
+                                         int32_t w, int32_t h) -> size_t {
+        auto& ab = doc.addArtboard(name, x, y, w, h);
+        const float sr = state.showCanvasBg ? state.canvasBgSRGB[0] : 1.0f;
+        const float sg = state.showCanvasBg ? state.canvasBgSRGB[1] : 1.0f;
+        const float sb = state.showCanvasBg ? state.canvasBgSRGB[2] : 1.0f;
+        // Adopt first so the background inserts below the adopted content.
+        doc.adoptOverlappingLayersToFrame(ab);
+        canvas::Layer* bg = canvas::addFrameBackgroundLayer(doc, ab,
+            canvas::RGBA16F::fromLinear(canvas::srgbToLinear(sr), canvas::srgbToLinear(sg),
+                                        canvas::srgbToLinear(sb), 1.0f));
+        doc.recordFrameAdded(doc.artboards().size() - 1);
+        // Draw on the topmost real content layer of the new frame when there
+        // is one; the background is only the fallback active layer.
+        size_t topContent = doc.layers().size();
+        for (size_t i = doc.layers().size(); i > 0; --i) {
+            const auto& l = doc.layers()[i - 1];
+            if (l && l->frameId == ab.id && !l->isFrameBackground) { topContent = i - 1; break; }
+        }
+        if (topContent < doc.layers().size()) {
+            doc.setActiveLayerIndex(topContent);
+        } else if (bg) {
+            for (size_t i = 0; i < doc.layers().size(); ++i) {
+                if (doc.layers()[i] && doc.layers()[i]->id == bg->id) doc.setActiveLayerIndex(i);
+            }
+        }
+        doc.markModified();
+        return doc.artboards().size() - 1;
+    };
+
     auto beginCanvasPointer = [&](float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/) {
         lastPointerScreen = {sx, sy};
         const float fb = getFbScale();
@@ -1121,21 +1364,27 @@ int main(int argc, char** argv) {
         } else if (isMiddleButton || spaceHeld || state.activeTool == canvas::ToolKind::Pan) {
             isPanning = true;
         } else if (isLeftOrPen) {
-            const bool activeLayerIsImage = !doc.layers().empty() && doc.activeLayer().imageData.isImageLayer;
+            const bool activeLayerIsImage = doc.hasActiveLayer() && doc.activeLayer().imageData.isImageLayer;
             const bool isPaintTool = state.activeTool == canvas::ToolKind::Brush ||
                                      state.activeTool == canvas::ToolKind::Eraser ||
                                      state.activeTool == canvas::ToolKind::Fill ||
                                      state.activeTool == canvas::ToolKind::Line ||
                                      state.activeTool == canvas::ToolKind::Rect ||
                                      state.activeTool == canvas::ToolKind::Ellipse;
-            if (activeLayerIsImage && isPaintTool) {
+            if (!doc.hasActiveLayer() && isPaintTool) {
+                state.showToast(doc.layers().empty()
+                                    ? "No layer to draw on — add a layer with + in the Layers panel"
+                                    : "No layer selected — click a layer to draw on it");
+            } else if (activeLayerIsImage && isPaintTool) {
                 // Image layers keep their source pixels for move/scale, so painting into them is disabled.
                 state.showToast("Image layer: use Select (V) to move it, or add a layer to draw");
             } else if (state.activeTool == canvas::ToolKind::Brush || state.activeTool == canvas::ToolKind::Eraser) {
                 isPainting = true;
                 bool effEraser = state.brush.eraser || penEraserTipActive;
                 doc.beginTransaction(effEraser ? "Erase" : "Brush Stroke");
-                canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, state.lastTiltX, state.lastTiltY};
+                canvas::StrokeSample s{cp.x, cp.y, state.lastPressure, state.lastTiltX, state.lastTiltY,
+                                       state.lastBarrelRad, state.hasBarrel,
+                                       state.lastWheel, state.hasWheel};
                 stampWithSymmetry(s, true);
             } else if (state.activeTool == canvas::ToolKind::Eyedropper) {
                 float r, g, b, a;
@@ -1322,8 +1571,10 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
-                    if (!hit) {
-                        doc.setActiveArtboardIndex(-1);
+                    if (!hit && doc.activeArtboardIndex() < 0) {
+                        // No frame is active: clicking empty canvas clears the
+                        // image selection as before. With a frame active it
+                        // stays selected until Exit Frame (button/Esc).
                         state.selectedImageLayerId = 0;
                         restoreLayerBeforeSelection();
                     }
@@ -1411,11 +1662,49 @@ int main(int argc, char** argv) {
                     state.pendingLasso.clear();
                     state.pendingLasso.push_back(cp);
                 }
+            } else if (state.activeTool == canvas::ToolKind::Frame) {
+                // Grabbing an existing frame moves/resizes it instead of
+                // creating another one: inside the frame moves it, on its
+                // border resizes it (the same drag state machine, live layer
+                // offset, and undo commit the Select tool uses). Only a drag
+                // that starts off every frame creates a new frame.
+                const float borderCanvas = 8.0f * fb / std::max(state.camera.physicalScale(), 1e-4f);
+                canvas::FrameHit frameHit;
+                const int hitIdx = canvas::hitTestFrame(doc.artboards(), cp.x, cp.y, borderCanvas, frameHit);
+                if (hitIdx >= 0) {
+                    rememberLayerBeforeSelection();
+                    deselectImageAndRestoreLayer();
+                    state.selection.clear();
+                    doc.setActiveArtboardIndex(hitIdx);
+                    const canvas::Artboard& ab = doc.artboards()[static_cast<size_t>(hitIdx)];
+                    xformFrameBefore = ab;
+                    xformFrameId = ab.id;
+                    selectTargetIsFrame = true;
+                    selectDragOriginCanvas = cp;
+                    selectOrigX = static_cast<float>(ab.x);
+                    selectOrigY = static_cast<float>(ab.y);
+                    selectOrigW = static_cast<float>(ab.width);
+                    selectOrigH = static_cast<float>(ab.height);
+                    if (frameHit.kind == canvas::FrameHitKind::Border) {
+                        selectDragMode = SelectDragMode::Handle;
+                        selectHandleIdx = frameHit.handleIdx;
+                    } else {
+                        selectDragMode = SelectDragMode::Move;
+                        selectHandleIdx = -1;
+                    }
+                    state.selectedImageLayerId = 0;
+                    state.showRightDock = true;
+                } else {
+                    state.isDraggingPreview = true;
+                    state.dragStartCanvas = cp;
+                    state.dragEndCanvas = cp;
+                    state.pendingLasso.clear();
+                    state.pendingLasso.push_back(cp);
+                }
             } else if (state.activeTool == canvas::ToolKind::Line ||
                        state.activeTool == canvas::ToolKind::Rect ||
                        state.activeTool == canvas::ToolKind::Ellipse ||
-                       state.activeTool == canvas::ToolKind::SelectLasso ||
-                       state.activeTool == canvas::ToolKind::Frame) {
+                       state.activeTool == canvas::ToolKind::SelectLasso) {
                 state.isDraggingPreview = true;
                 state.dragStartCanvas = cp;
                 state.dragEndCanvas = cp;
@@ -1440,7 +1729,9 @@ int main(int argc, char** argv) {
             state.camera.panByScreenDelta({dx * fb, dy * fb});
         } else if (isPainting) {
             canvas::StrokeSample s{state.cursorCanvasPos.x, state.cursorCanvasPos.y,
-                                   state.lastPressure, state.lastTiltX, state.lastTiltY};
+                                   state.lastPressure, state.lastTiltX, state.lastTiltY,
+                                   state.lastBarrelRad, state.hasBarrel,
+                                   state.lastWheel, state.hasWheel};
             stampWithSymmetry(s, false);
         } else if (selectDragMode != SelectDragMode::None) {
             const float dcx = state.cursorCanvasPos.x - selectDragOriginCanvas.x;
@@ -1501,8 +1792,30 @@ int main(int argc, char** argv) {
                 const int abIdx = doc.activeArtboardIndex();
                 if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
                     auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
-                    const int32_t newX = static_cast<int32_t>(std::round(nx));
-                    const int32_t newY = static_cast<int32_t>(std::round(ny));
+                    int32_t newX = static_cast<int32_t>(std::round(nx));
+                    int32_t newY = static_cast<int32_t>(std::round(ny));
+                    {
+                        // Keep the dragged frame's center inside the usable
+                        // viewport: it can be pushed to the edge, never lost.
+                        const float fb = getFbScale();
+                        float li = 0.0f, ri = 0.0f, ti = 0.0f;
+                        usableViewportInset(li, ri, ti);
+                        const canvas::Vec2 center{static_cast<float>(newX) + nw * 0.5f,
+                                                  static_cast<float>(newY) + nh * 0.5f};
+                        const canvas::Vec2 cs = state.camera.canvasToScreen(center, vp);
+                        const float cMinX = li * fb;
+                        const float cMaxX = std::max(cMinX, (io.DisplaySize.x - ri) * fb);
+                        const float cMinY = ti * fb;
+                        const float cMaxY = std::max(cMinY, io.DisplaySize.y * fb);
+                        const float clX = std::clamp(cs.x, cMinX, cMaxX);
+                        const float clY = std::clamp(cs.y, cMinY, cMaxY);
+                        if (clX != cs.x || clY != cs.y) {
+                            const canvas::Vec2 a = state.camera.screenToCanvas(cs, vp);
+                            const canvas::Vec2 b = state.camera.screenToCanvas({clX, clY}, vp);
+                            newX = static_cast<int32_t>(std::round(static_cast<float>(newX) + (b.x - a.x)));
+                            newY = static_cast<int32_t>(std::round(static_cast<float>(newY) + (b.y - a.y)));
+                        }
+                    }
                     const int32_t dx = newX - ab.x;
                     const int32_t dy = newY - ab.y;
                     ab.x = newX;
@@ -1574,6 +1887,20 @@ int main(int argc, char** argv) {
                     state.recordColorHistory(state.colorSRGB);
                 }
                 doc.commitTransaction();
+                // Live calibration: refine anchors from this stroke's raw
+                // pressure distribution (rate-limited inside the algorithm).
+                // Skipped entirely after an explicit reset (opt-out latch) so a
+                // flattened calibration stays flat until recalibrated.
+                const canvas::PenCalibration refined = state.penCalibrationOptOut
+                    ? state.penCalibration
+                    : canvas::refineCalibrationFromUsage(
+                    state.penCalibration, state.penUsageSamples, state.penUsageCount);
+                if (!canvas::penCalibrationNearlyEqual(refined, state.penCalibration)) {
+                    state.penCalibration = refined;
+                    state.penCalibrationDirty = true;
+                    state.lastPressure = canvas::mapCalibratedPressure(state.penCalibration,
+                                                                       state.penRawPressure);
+                }
             }
             if (isMovingSelection || isScalingSelection || hasLiftedSelection) {
                 const bool wasScaling = isScalingSelection;
@@ -1653,6 +1980,10 @@ int main(int argc, char** argv) {
                         if (ab.id == xformFrameId) {
                             doc.recordFrameTransform(xformFrameId, xformFrameBefore, ab,
                                                      pendingFrameDx, pendingFrameDy);
+                            if (ab.width != xformFrameBefore.width ||
+                                ab.height != xformFrameBefore.height) {
+                                canvas::refillFrameBackground(doc, ab);
+                            }
                             break;
                         }
                     }
@@ -1743,14 +2074,14 @@ int main(int argc, char** argv) {
                         char fname[64];
                         std::snprintf(fname, sizeof(fname), "Frame %zu", doc.artboards().size() + 1);
                         rememberLayerBeforeSelection();
-                        auto& ab = doc.addArtboard(fname, static_cast<int32_t>(std::round(minX)),
-                                                   static_cast<int32_t>(std::round(minY)), w, h);
-                        doc.adoptOverlappingLayersToFrame(ab);
-                        doc.recordFrameAdded(doc.artboards().size() - 1);
+                        const size_t newIdx = createFrameWithBackground(fname,
+                            static_cast<int32_t>(std::round(minX)),
+                            static_cast<int32_t>(std::round(minY)), w, h);
                         state.selectedImageLayerId = 0;
-                        doc.markModified();
-                        state.showRightDock = true;
                         state.showToast(std::string("Created ") + fname);
+                        // Close the picker and focus on the new frame.
+                        state.showRightDock = false;
+                        fitFrameToViewport(doc.artboards()[newIdx]);
                     } else {
                         const float cx = state.dragEndCanvas.x;
                         const float cy = state.dragEndCanvas.y;
@@ -1763,10 +2094,11 @@ int main(int argc, char** argv) {
                                 break;
                             }
                         }
-                        doc.setActiveArtboardIndex(hitIdx);
                         if (hitIdx >= 0) {
+                            doc.setActiveArtboardIndex(hitIdx);
                             state.showRightDock = true;
                         }
+                        // A miss keeps the current frame selected (Exit/Esc leaves it).
                     }
                 }
             }
@@ -1889,7 +2221,7 @@ int main(int argc, char** argv) {
                         state.lastLayerBeforeSelection = 0;
                         state.renamingFrameIdx = -1;
                         state.showToast("Deleted frame and contents");
-                    } else if (!doc.layers().empty()) {
+                    } else if (doc.hasActiveLayer()) {
                         doc.deleteLayerRecorded(doc.activeLayerIndex());
                         doc.markModified();
                         state.selectedImageLayerId = 0;
@@ -1899,9 +2231,18 @@ int main(int argc, char** argv) {
                     }
                 } else if (ev.key.key == SDLK_TAB) state.zenMode = !state.zenMode;
                 else if (ev.key.key == SDLK_V) state.activeTool = canvas::ToolKind::Select;
-                else if (ev.key.key == SDLK_F) state.activeTool = canvas::ToolKind::Frame;
-                else if (ev.key.key == SDLK_B) { state.activeTool = canvas::ToolKind::Brush; state.brush.eraser = false; }
-                else if (ev.key.key == SDLK_E) { state.activeTool = canvas::ToolKind::Eraser; state.brush.eraser = true; }
+                else if (ev.key.key == SDLK_F) {
+                    state.activeTool = canvas::ToolKind::Frame;
+                    state.showRightDock = true; // the Frame picker replaces the Layers panel
+                }
+                // Preset-tool shortcuts behave exactly like the rail buttons
+                // (activateStudioPreset): pick the group's last-used preset, keep the
+                // foreground color, leave Custom Brushes, open the sub-sidebar.
+                // B = Pencil (as the rail tooltip promises), A = Brush, P = Pen, E = Eraser.
+                else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_B) canvas::activateStudioPreset(state, state.lastPencilPresetIdx);
+                else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_A) canvas::activateStudioPreset(state, state.lastBrushPresetIdx);
+                else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_P) canvas::activateStudioPreset(state, state.lastPenPresetIdx);
+                else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_E) canvas::activateStudioPreset(state, state.lastEraserPresetIdx);
                 else if (ev.key.key == SDLK_I) state.activeTool = canvas::ToolKind::Eyedropper;
                 else if (ev.key.key == SDLK_G) state.activeTool = canvas::ToolKind::Fill;
                 else if (ev.key.key == SDLK_L) state.activeTool = canvas::ToolKind::Line;
@@ -1924,7 +2265,35 @@ int main(int argc, char** argv) {
                     selectDragMode = SelectDragMode::None;
                     selectHandleIdx = -1;
                 }
+                else if (ev.key.key == SDLK_ESCAPE && doc.activeArtboardIndex() >= 0) {
+                    doc.setActiveArtboardIndex(-1);
+                    restoreLayerBeforeSelection();
+                    state.selectedImageLayerId = 0;
+                    state.showRightDock = true;
+                }
                 else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
+                else if (ctrlHeld && ev.key.key == SDLK_0) {
+                    // Fit the active frame to the viewport (every frame when
+                    // none is selected; reset the view when there are none).
+                    const int abIdx = doc.activeArtboardIndex();
+                    if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+                        fitFrameToViewport(doc.artboards()[static_cast<size_t>(abIdx)]);
+                    } else if (!doc.artboards().empty()) {
+                        int32_t x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+                        for (const auto& ab : doc.artboards()) {
+                            x0 = std::min(x0, ab.x);
+                            y0 = std::min(y0, ab.y);
+                            x1 = std::max(x1, ab.x + ab.width);
+                            y1 = std::max(y1, ab.y + ab.height);
+                        }
+                        fitRectToViewport(static_cast<float>(x0 + x1) * 0.5f,
+                                          static_cast<float>(y0 + y1) * 0.5f,
+                                          static_cast<float>(x1 - x0),
+                                          static_cast<float>(y1 - y0));
+                    } else {
+                        state.camera.reset();
+                    }
+                }
                 else if (ev.key.key == SDLK_0 || ev.key.key == SDLK_1) {
                     // 100% actual size around the viewport center; keeps pan position, rotation and flips.
                     state.camera.setZoomAtViewportCenter(1.0f, vpPhys());
@@ -1952,9 +2321,32 @@ int main(int argc, char** argv) {
                 moveCanvasPointer(ev.pmotion.x, ev.pmotion.y, true);
             } else if (ev.type == SDL_EVENT_PEN_AXIS) {
                 lastPenEventNs = evNow;
-                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) state.lastPressure = std::clamp(ev.paxis.value, 0.01f, 1.0f);
+                if (ev.paxis.axis == SDL_PEN_AXIS_PRESSURE) {
+                    state.penRawPressure = std::clamp(ev.paxis.value, 0.01f, 1.0f);
+                    state.hasPenPressure = true;
+                    state.lastPressure = canvas::mapCalibratedPressure(state.penCalibration,
+                                                                       state.penRawPressure);
+                    // Live learning: record raw pressure from real painting strokes.
+                    if (penInContact && isPainting) {
+                        state.penUsageSamples.push_back(state.penRawPressure);
+                        ++state.penUsageCount;
+                        if (state.penUsageSamples.size() >= 4096) {
+                            state.penUsageSamples.erase(state.penUsageSamples.begin(),
+                                                        state.penUsageSamples.begin() + 2048);
+                        }
+                    }
+                }
                 else if (ev.paxis.axis == SDL_PEN_AXIS_XTILT) state.lastTiltX = ev.paxis.value / 90.0f;
                 else if (ev.paxis.axis == SDL_PEN_AXIS_YTILT) state.lastTiltY = ev.paxis.value / 90.0f;
+                else if (ev.paxis.axis == SDL_PEN_AXIS_ROTATION) {
+                    // Barrel rotation in degrees (-180..180 clockwise); store radians.
+                    state.lastBarrelRad = ev.paxis.value * 3.14159265f / 180.0f;
+                    state.hasBarrel = true;
+                }
+                else if (ev.paxis.axis == SDL_PEN_AXIS_SLIDER) {
+                    state.lastWheel = std::clamp(ev.paxis.value, 0.0f, 1.0f);
+                    state.hasWheel = true;
+                }
             } else if (ev.type == SDL_EVENT_PEN_DOWN) {
                 lastPenEventNs = evNow;
                 penInContact = true;
@@ -2017,6 +2409,12 @@ int main(int argc, char** argv) {
         lastTick = now;
         if (dt > 0.0001) state.fps = static_cast<float>(0.9 * state.fps + 0.1 * (1.0 / dt));
         if (state.statusToastTimer > 0.0f) state.statusToastTimer -= static_cast<float>(dt);
+        // Background selection and layer selection are exclusive: if another
+        // path (undo insert, add layer, import) made a layer active again,
+        // drop the Background highlight.
+        if (state.canvasBgSelected && doc.hasActiveLayer()) {
+            state.canvasBgSelected = false;
+        }
         if (state.selectedImageLayerId == 0 && doc.activeArtboardIndex() < 0) {
             rememberLayerBeforeSelection();
         }
@@ -2039,6 +2437,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (selectDragMode == SelectDragMode::None && !state.isDraggingPreview) {
+            clampCameraToActiveFrame();
+        }
+
         ImGui_ImplSDLGPU3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         if (state.hasCursorPos && isPenRecentlyActive(now)) {
@@ -2048,6 +2450,16 @@ int main(int argc, char** argv) {
 
         canvas::StudioActions actions;
         canvas::renderStudioUI(state, doc, renderer.uploadedTileCount(), actions);
+
+        if (state.penCalibrationDirty) {
+            persistSession();
+            state.penCalibrationDirty = false;
+        }
+
+        if (state.frameSizesDirty) {
+            persistSession();
+            state.frameSizesDirty = false;
+        }
 
         // Persist brush-library edits (rename/reorder/delete) and release deleted icon textures.
         if (state.brushLibraryDirty) {
@@ -2133,6 +2545,13 @@ int main(int argc, char** argv) {
                 state.showToast(std::string("Error loading ") + state.projectPath);
             }
         }
+        if (actions.wantExitFrame) {
+            doc.setActiveArtboardIndex(-1);
+            restoreLayerBeforeSelection();
+            state.selectedImageLayerId = 0;
+            state.showRightDock = true;
+            state.showToast("Exited frame");
+        }
         if (actions.wantCreateFrame) {
             const canvas::Vec2 center = state.camera.screenToCanvas({vpPhys().x * 0.5f, vpPhys().y * 0.5f}, vpPhys());
             const int32_t fx = static_cast<int32_t>(std::round(center.x - actions.newFrameW * 0.5f));
@@ -2141,14 +2560,17 @@ int main(int argc, char** argv) {
                 ? ("Frame " + std::to_string(doc.artboards().size() + 1))
                 : actions.newFrameName;
             rememberLayerBeforeSelection();
-            auto& ab = doc.addArtboard(fname, fx, fy, actions.newFrameW, actions.newFrameH);
-            doc.adoptOverlappingLayersToFrame(ab);
-            doc.recordFrameAdded(doc.artboards().size() - 1);
+            const size_t newIdx = createFrameWithBackground(fname, fx, fy,
+                                                            actions.newFrameW, actions.newFrameH);
             state.selectedImageLayerId = 0;
-            doc.markModified();
-            state.showRightDock = true;
             state.showToast("Created " + fname);
+            // Close the picker and focus on the new frame.
+            state.showRightDock = false;
+            fitFrameToViewport(doc.artboards()[newIdx]);
         }
+        // Removed background exports as transparent (PNG/WebP keep alpha;
+        // JPEG/PDF flatten onto the exporters' white fallback).
+        const float* exportBg = state.showCanvasBg ? state.canvasBgSRGB : nullptr;
         if (actions.wantExportArtboard) {
             const int abIdx = doc.activeArtboardIndex();
             if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
@@ -2157,7 +2579,7 @@ int main(int argc, char** argv) {
                 if (!outPath.empty()) {
                     if (canvas::exportArtboardImage(doc, static_cast<size_t>(abIdx), outPath,
                                                     actions.exportFormat, actions.exportQuality,
-                                                    state.canvasBgSRGB, actions.exportScale)) {
+                                                    exportBg, actions.exportScale)) {
                         state.showToast("Exported " + outPath);
                     } else {
                         state.showToast("Export frame failed");
@@ -2175,7 +2597,7 @@ int main(int argc, char** argv) {
             for (size_t i = 0; i < doc.artboards().size(); ++i) {
                 std::string p = "artboard_" + std::to_string(i + 1) + ext;
                 if (canvas::exportArtboardImage(doc, i, p, actions.exportFormat, actions.exportQuality,
-                                                state.canvasBgSRGB, actions.exportScale)) count++;
+                                                exportBg, actions.exportScale)) count++;
             }
             state.showToast(count > 0 ? ("Exported " + std::to_string(count) + " artboards") : "No artboards to export");
         }
@@ -2183,7 +2605,7 @@ int main(int argc, char** argv) {
             std::string outPath = showExportFileDialog("canvas", actions.exportFormat);
             if (!outPath.empty()) {
                 if (canvas::exportFullCanvasImage(doc, outPath, actions.exportFormat,
-                                                  actions.exportQuality, state.canvasBgSRGB, actions.exportScale)) {
+                                                  actions.exportQuality, exportBg, actions.exportScale)) {
                     state.showToast("Exported " + outPath);
                 } else {
                     state.showToast("Export full canvas failed (canvas empty)");
@@ -2197,7 +2619,7 @@ int main(int argc, char** argv) {
                 if (canvas::exportViewportImage(doc, state.camera,
                                                 static_cast<int>(std::round(vp.x)),
                                                 static_cast<int>(std::round(vp.y)),
-                                                state.canvasBgSRGB, outPath,
+                                                exportBg, outPath,
                                                 actions.exportFormat, actions.exportQuality,
                                                 actions.exportScale)) {
                     state.showToast("Exported " + outPath);
@@ -2213,19 +2635,43 @@ int main(int argc, char** argv) {
                 if (imported.empty()) {
                     state.showToast("No brushes found in " + brushPath);
                 } else {
-                    const int firstNew = static_cast<int>(state.importedBrushes.size());
+                    // Re-importing a brush refreshes its library entry in place
+                    // instead of stacking a same-name duplicate (whose stale
+                    // persisted tip the user might keep selecting).
+                    int firstNew = -1;
                     for (auto& brush : imported) {
+                        size_t insertAt = state.importedBrushes.size();
+                        for (size_t i = 0; i < state.importedBrushes.size();) {
+                            if (state.importedBrushes[i].name == brush.name) {
+                                if (insertAt == state.importedBrushes.size()) insertAt = i;
+                                std::error_code ec;
+                                for (const auto& f : state.importedBrushes[i].tipFiles)
+                                    fs::remove(fs::path(brushLibraryDir) / f, ec);
+                                if (!state.importedBrushes[i].iconFile.empty())
+                                    fs::remove(fs::path(brushLibraryDir) / state.importedBrushes[i].iconFile, ec);
+                                if (!state.importedBrushes[i].textureFile.empty())
+                                    fs::remove(fs::path(brushLibraryDir) / state.importedBrushes[i].textureFile, ec);
+                                if (!state.importedBrushes[i].dualTipFile.empty())
+                                    fs::remove(fs::path(brushLibraryDir) / state.importedBrushes[i].dualTipFile, ec);
+                                state.importedBrushes.erase(state.importedBrushes.begin() + static_cast<ptrdiff_t>(i));
+                            } else {
+                                ++i;
+                            }
+                        }
                         canvas::BrushLibraryEntry entry;
                         entry.id = nextBrushId++;
-                        entry.name = std::move(brush.name);
+                        entry.name = brush.name;
                         entry.settings = std::move(brush.settings);
                         canvas::persistBrushFiles(brushLibraryDir, entry);
-                        state.importedBrushes.push_back(std::move(entry));
+                        if (firstNew < 0) firstNew = static_cast<int>(insertAt);
+                        state.importedBrushes.insert(state.importedBrushes.begin() + static_cast<ptrdiff_t>(insertAt),
+                                                     std::move(entry));
                     }
                     canvas::saveBrushLibrary(brushLibraryDir, state.importedBrushes);
                     const float cr = state.brush.colorR;
                     const float cg = state.brush.colorG;
                     const float cb = state.brush.colorB;
+                    std::string tipInfo;
                     if (firstNew >= 0 && firstNew < static_cast<int>(state.importedBrushes.size())) {
                         state.brush = state.importedBrushes[static_cast<size_t>(firstNew)].settings;
                         state.brush.colorR = cr;
@@ -2235,8 +2681,18 @@ int main(int argc, char** argv) {
                         state.activeTool = canvas::ToolKind::Brush;
                         state.activePresetIdx = -1;
                         state.activeImportedBrushIdx = firstNew;
+                        // Imported brushes live only in Custom Brushes: land there.
+                        state.customBrushMode = true;
+                        state.showLeftSubSidebar = true;
+                        const auto& s = state.brush;
+                        const canvas::BrushTipBitmap* tip =
+                            (!s.customTips.empty() && s.customTips.front()) ? s.customTips.front().get()
+                            : (s.customTip ? s.customTip.get() : nullptr);
+                        if (tip && tip->valid()) {
+                            tipInfo = " Ã¢â‚¬â€ tip " + std::to_string(tip->width) + "x" + std::to_string(tip->height);
+                        }
                     }
-                    state.showToast("Imported " + std::to_string(imported.size()) + " brush(es)");
+                    state.showToast("Imported " + std::to_string(imported.size()) + " brush(es)" + tipInfo);
                 }
             }
         }
@@ -2251,7 +2707,12 @@ int main(int argc, char** argv) {
                 state.showToast(std::string("Import failed: ") + state.importPath);
             }
         }
-        if (actions.wantApplyTransform && state.selection.active) {
+        if (actions.wantApplyTransform && state.selection.active && !doc.hasActiveLayer()) {
+            state.showToast("No layer selected — click a layer first");
+            state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
+            state.transformScale = 1.0f;
+        }
+        if (actions.wantApplyTransform && state.selection.active && doc.hasActiveLayer()) {
             canvas::Layer& active = doc.activeLayer();
             if (active.imageData.isImageLayer) {
                 state.showToast("Use Select (V) to move or resize image layers");
@@ -2280,7 +2741,7 @@ int main(int argc, char** argv) {
             state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
             state.transformScale = 1.0f;
         }
-        if (actions.wantRasterizeActiveText) {
+        if (actions.wantRasterizeActiveText && doc.hasActiveLayer()) {
             doc.beginTransaction("Edit Text Layer");
             doc.activeLayer().grid.forEachAllTiles([&](const canvas::TileKey& tk, const std::vector<canvas::RGBA16F>&) {
                 doc.snapshotTileBeforeEdit(tk);
@@ -2327,26 +2788,59 @@ int main(int argc, char** argv) {
             } else if (captureFrame == 11) {
                 state.camera.x = 0.0f;
                 state.camera.y = -40.0f;
-                state.camera.zoom = 8.0f;
+                state.camera.zoom = 4.4f; // preserves the old 8.0 framing (was 8.0 with the 0.55 base scale)
             } else if (captureFrame == 13) {
                 capturePath = (fs::path(captureDir) / "build_zoomed_pencil.bmp").string();
-            } else if (captureFrame >= 14) {
+            } else if (captureFrame == 14) {
+                // Frame tool: the right panel swaps Layers for the drawing
+                // frame-size picker (seed one saved custom size for the shot;
+                // capture mode never persists the session).
+                state.camera.reset();
+                state.activeTool = canvas::ToolKind::Frame;
+                state.showRightDock = true;
+                doc.addArtboard("Drawing page", -350, -225, 700, 450); // placed frame: grabbable
+                canvas::addFrameBackgroundLayer(doc, doc.artboards().back(),
+                    canvas::RGBA16F::fromLinear(canvas::srgbToLinear(0.82f),
+                                                canvas::srgbToLinear(0.88f),
+                                                canvas::srgbToLinear(1.0f), 1.0f));
+                canvas::addCustomFrameSize(state.customFrameSizes,
+                                           canvas::makeCustomFrameSizePreset("Sketchbook spread", 4200, 2970));
+            } else if (captureFrame == 15) {
+                capturePath = (fs::path(captureDir) / "build_frame_picker.bmp").string();
+            } else if (captureFrame == 16) {
+                // Creation focus: picker closes, camera fits the new frame
+                // (surroundings dimmed by the selected-frame overlay).
+                state.showRightDock = false;
+                if (!doc.artboards().empty()) fitFrameToViewport(doc.artboards().back());
+            } else if (captureFrame == 17) {
+                capturePath = (fs::path(captureDir) / "build_frame_focused.bmp").string();
+            } else if (captureFrame == 18) {
+                // Frame selected under Select: Layers panel shows the frame
+                // section (Background swatch + Delete, no Export controls).
+                state.activeTool = canvas::ToolKind::Select;
+                state.showRightDock = true;
+            } else if (captureFrame == 19) {
+                capturePath = (fs::path(captureDir) / "build_frame_panel.bmp").string();
+            } else if (captureFrame >= 20) {
                 running = false;
             }
             captureFrame++;
         }
 
-        const float bgRGBA[4] = {state.canvasBgSRGB[0], state.canvasBgSRGB[1], state.canvasBgSRGB[2], 1.0f};
-        bool hasOverlay = false;
-        for (const auto& l : doc.layers()) {
-            if (l && l->visible && l->opacity > 0.001f && l->blendMode == canvas::BlendMode::Overlay) {
-                hasOverlay = true;
-                break;
-            }
-        }
-        // GPU compositing is used for normal documents; Overlay needs the CPU compositor.
-        // Image drags always use the GPU path so the drag itself never stalls on CPU blending.
-        const bool useGpuLayers = imageGpuPreview || selectionGpuPreview || xformFrameId != 0 || !hasOverlay;
+        // Removed background: preview the transparent canvas as mid-grey (so both
+        // dark and white ink stay visible); exports above keep real transparency.
+        const float bgRGBA[4] = {
+            state.showCanvasBg ? state.canvasBgSRGB[0] : 0.62f,
+            state.showCanvasBg ? state.canvasBgSRGB[1] : 0.62f,
+            state.showCanvasBg ? state.canvasBgSRGB[2] : 0.62f,
+            1.0f};
+        // GPU compositing is used for documents whose layers the fixed-function
+        // pipelines can express (Normal/Multiply/Screen/Add, no clipping mask,
+        // no fill opacity, no layer styles, no solo). Everything else renders
+        // through the CPU compositor. Image drags always use the GPU path so
+        // the drag itself never stalls on CPU blending.
+        const bool needsCpu = doc.needsCpuComposite();
+        const bool useGpuLayers = imageGpuPreview || selectionGpuPreview || xformFrameId != 0 || !needsCpu;
 
         std::vector<canvas::GPULayerView> layers;
         const canvas::SparseTileGrid* composited = nullptr;

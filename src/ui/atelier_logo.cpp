@@ -28,9 +28,9 @@ struct Col {
     uint8_t b = 0;
 };
 
-constexpr Col kBlue{59, 130, 246};
-constexpr Col kDeepBlue{37, 99, 235};
-constexpr Col kAmber{245, 158, 11};
+constexpr Col kBlue{55, 142, 240};     // Spectrum blue #378EF0
+constexpr Col kDeepBlue{38, 128, 235}; // PS blue #2680EB
+constexpr Col kAmber{122, 184, 255};   // light Spectrum blue (was amber; logo stays blue)
 
 ImU32 toU32(Col c, float alpha) {
     return IM_COL32(c.r, c.g, c.b,

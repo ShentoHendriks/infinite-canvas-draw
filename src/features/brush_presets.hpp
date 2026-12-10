@@ -50,23 +50,43 @@ struct BrushPreset {
     bool pressureCurveActive = false;
     std::array<std::array<float, 2>, 5> pressureCurve = {{
         {0.0f, 0.0f}, {0.25f, 0.25f}, {0.5f, 0.5f}, {0.75f, 0.75f}, {1.0f, 1.0f}}};
+    // Rotation controllers + extended dynamics (see BrushSettings).
+    bool barrelAngle = false;
+    bool initialDirection = false;
+    float directionRotation = 0.0f;
+    int angleFadeSteps = 0;
+    int angleSweep = 0;
+    float angleSweepMin = 0.0f;
+    std::shared_ptr<const BrushTipBitmap> dualTip;
+    float dualSize = 0.0f;
+    float dualAngleDeg = 0.0f;
+    float dualRoundness = 1.0f;
+    int dualBlendMode = 0;
+    bool tiltSize = false;
+    bool tiltRoundness = false;
+    float roundnessMin = 1.0f;
+    float taperInPx = 0.0f;
+    float taperRatio = 0.3f;
+    float taperOutPx = 0.0f;
+    float taperOutRatio = 0.3f;
+    bool patternSequential = false;
 };
 
 inline std::array<BrushPreset, 10>& mutableStudioBrushPresets() noexcept {
     static std::array<BrushPreset, 10> kPresets = {{
-        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.97f, 0.90f, 0.10f, 0.00f, 0.16f, false, 1.20f,
+        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.97f, 0.90f, 0.10f, 0.00f, 0.50f, false, 0.875f,
          {}, true, 0.04f, 1.00f, 0.15f, 1.00f, true},
-        {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.18f, false, 1.00f},
-        {"0.5 Mech",    BrushTipKind::GraphiteMech,     5.0f, 0.82f, 0.98f, 0.92f, 0.08f, 0.00f, 0.24f, false, 1.08f},
-        {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.40f, false, 1.00f},
-        {"Airbrush",    BrushTipKind::SoftRound,      110.0f, 0.08f, 0.55f, 0.35f, 0.10f, 0.00f, 0.20f, false, 1.00f},
-        {"Charcoal",    BrushTipKind::Charcoal,        42.0f, 0.65f, 0.92f, 0.75f, 0.12f, 0.08f, 0.25f, false, 1.10f},
-        {"Calligraphy", BrushTipKind::FlatCalligraphy, 28.0f, 0.88f, 1.00f, 0.95f, 0.08f, 0.00f, 0.35f, false, 1.00f},
-        {"Hard Eraser", BrushTipKind::HardRound,       32.0f, 0.98f, 1.00f, 1.00f, 0.08f, 0.00f, 0.18f, true,  1.00f},
-        {"Soft Eraser", BrushTipKind::SoftRound,       64.0f, 0.25f, 0.88f, 0.72f, 0.10f, 0.00f, 0.15f, true,  1.00f},
+        {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.50f, false, 1.25f},
+        {"0.5 Mech",    BrushTipKind::GraphiteMech,     5.0f, 0.82f, 0.98f, 0.92f, 0.08f, 0.00f, 0.50f, false, 1.10f},
+        {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.50f, false, 1.25f},
+        {"Airbrush",    BrushTipKind::SoftRound,      110.0f, 0.08f, 0.55f, 0.35f, 0.10f, 0.00f, 0.50f, false, 1.25f},
+        {"Charcoal",    BrushTipKind::Charcoal,        42.0f, 0.65f, 0.92f, 0.75f, 0.12f, 0.08f, 0.50f, false, 1.0625f},
+        {"Calligraphy", BrushTipKind::FlatCalligraphy, 28.0f, 0.88f, 1.00f, 0.95f, 0.08f, 0.00f, 0.50f, false, 1.25f},
+        {"Hard Eraser", BrushTipKind::HardRound,       32.0f, 0.98f, 1.00f, 1.00f, 0.08f, 0.00f, 0.50f, true,  1.25f},
+        {"Soft Eraser", BrushTipKind::SoftRound,       64.0f, 0.25f, 0.88f, 0.72f, 0.10f, 0.00f, 0.50f, true,  1.25f},
         // Appended last (index 9) so existing preset indices in saved projects stay valid.
         // The bundled Photoshop .abr tip + dynamics replace these fallback values at startup.
-        {"Ballpoint Pen", BrushTipKind::HardRound,     10.0f, 0.95f, 1.00f, 1.00f, 0.05f, 0.00f, 0.00f, false, 1.00f,
+        {"Ballpoint Pen", BrushTipKind::HardRound,     10.0f, 0.95f, 1.00f, 1.00f, 0.05f, 0.00f, 0.50f, false, 1.25f,
          {}, false, 0.05f, 1.00f, 0.66f, 1.00f, false, 0.0f, 1.0f, 0.0f, 0.0f, true, true, true},
     }};
     return kPresets;
@@ -120,6 +140,25 @@ inline void installPresetTip(int index, const BrushSettings& src, bool pencilCat
     p.textureEachTip = src.textureEachTip;
     p.pressureCurveActive = src.pressureCurveActive;
     p.pressureCurve = src.pressureCurve;
+    p.barrelAngle = src.barrelAngle;
+    p.initialDirection = src.initialDirection;
+    p.directionRotation = src.directionRotation;
+    p.angleFadeSteps = src.angleFadeSteps;
+    p.angleSweep = src.angleSweep;
+    p.angleSweepMin = src.angleSweepMin;
+    p.dualTip = src.dualTip;
+    p.dualSize = src.dualSize;
+    p.dualAngleDeg = src.dualAngleDeg;
+    p.dualRoundness = src.dualRoundness;
+    p.dualBlendMode = src.dualBlendMode;
+    p.tiltSize = src.tiltSize;
+    p.tiltRoundness = src.tiltRoundness;
+    p.roundnessMin = src.roundnessMin;
+    p.taperInPx = src.taperInPx;
+    p.taperRatio = src.taperRatio;
+    p.taperOutPx = src.taperOutPx;
+    p.taperOutRatio = src.taperOutRatio;
+    p.patternSequential = src.patternSequential;
 }
 
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
@@ -158,6 +197,25 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.textureEachTip = p.textureEachTip;
     brush.pressureCurveActive = p.pressureCurveActive;
     brush.pressureCurve = p.pressureCurve;
+    brush.barrelAngle = p.barrelAngle;
+    brush.initialDirection = p.initialDirection;
+    brush.directionRotation = p.directionRotation;
+    brush.angleFadeSteps = p.angleFadeSteps;
+    brush.angleSweep = p.angleSweep;
+    brush.angleSweepMin = p.angleSweepMin;
+    brush.dualTip = p.dualTip;
+    brush.dualSize = p.dualSize;
+    brush.dualAngleDeg = p.dualAngleDeg;
+    brush.dualRoundness = p.dualRoundness;
+    brush.dualBlendMode = p.dualBlendMode;
+    brush.tiltSize = p.tiltSize;
+    brush.tiltRoundness = p.tiltRoundness;
+    brush.roundnessMin = p.roundnessMin;
+    brush.taperInPx = p.taperInPx;
+    brush.taperRatio = p.taperRatio;
+    brush.taperOutPx = p.taperOutPx;
+    brush.taperOutRatio = p.taperOutRatio;
+    brush.patternSequential = p.patternSequential;
 }
 
 inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {
@@ -169,21 +227,11 @@ inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, in
         if (i % 2 != 0) ImGui::SameLine();
         bool selected = (static_cast<int>(i) == activePresetIdx);
         if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.706f, 0.325f, 0.035f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
         }
         if (ImGui::Button(presets[i].name, ImVec2(btnW, 25.0f))) {
-            brush.customTip = presets[i].customTip;
-            brush.tip = presets[i].tip;
-            brush.size = presets[i].size;
-            brush.hardness = presets[i].hardness;
-            brush.opacity = presets[i].opacity;
-            brush.flow = presets[i].flow;
-            brush.spacing = presets[i].spacing;
-            brush.scatter = presets[i].scatter;
-            brush.stabilizer = presets[i].stabilizer;
-            brush.eraser = presets[i].eraser;
-            brush.pressureGamma = presets[i].pressureGamma;
+            applyPresetToBrush(presets[i], brush);
             isEraserTool = presets[i].eraser;
             activePresetIdx = static_cast<int>(i);
         }

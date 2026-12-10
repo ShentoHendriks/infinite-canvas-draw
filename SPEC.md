@@ -7,7 +7,7 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 - **Drawing Paradigm:** Raster (sparse `256×256` GPU/RAM tile engine with LRU eviction)
 - **Color Pipeline:** `16-bit` half-float linear (`RGBA16F`) across tiles and GPU compositing (eliminates banding on soft gradients/brushes, HDR-ready)
 - **Canvas & Artboards:**
-  - Infinite workspace with optional named Artboards (`W×H` px frames placed anywhere on the canvas)
+  - Infinite workspace with optional named Artboards (`W×H` px frames placed anywhere on the canvas), each created with its own settable background layer; creating a frame fits it to the viewport, and a selected frame hides its surroundings behind an opaque backdrop with no canvas chrome drawn (focus mode; exit via the titlebar Exit Frame button or `Esc`; `Ctrl+0` fits the frame; camera movement is bounded so the frame stays on screen; resize handles show only under the Transform tool)
   - Global layer stack; paint freely anywhere on the infinite canvas by default, with an optional per-artboard **"Clip to Artboard"** toggle
   - Export a single Artboard (exact `W×H` px), all Artboards, or the full bounding box of the infinite canvas
 - **Platforms:** Cross-platform from day one (Windows, macOS, Linux + CI builds)
@@ -17,7 +17,7 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 
 ## Features (v1)
 1. **Core Drawing & Navigation:** GPU-accelerated textured stamp brush engine (size, hardness, opacity, flow, spacing, scatter, rotation, texture tips, pressure/tilt curves), Eraser, Eyedropper, smooth Pan/Zoom/Rotate/Flip canvas, Brush Stabilizer (lazy mouse).
-2. **Layers & Compositing:** Layer stack (add, delete, reorder, visibility, opacity, alpha-lock) with Normal, Multiply, Screen, Overlay, and Add blend modes.
+2. **Layers & Compositing:** Photoshop-style layer stack (add, duplicate, delete, drag-reorder, rename, visibility, solo, opacity + fill opacity, alpha-lock, clipping masks) with the full blend-mode set (Normal, Dissolve, Darken/Multiply/Color Burn/Linear Burn/Darker Color, Lighten/Screen/Color Dodge/Linear Dodge/Lighter Color, Overlay/Soft/Hard/Vivid/Linear/Pin/Hard Mix, Difference, Exclusion, Hue/Saturation/Color/Luminosity) and Layer Styles (Drop Shadow, Inner Shadow, Outer/Inner Glow, Stroke, Color/Gradient Overlay, Bevel & Emboss). GPU fast path for plain Normal/Multiply/Screen/Add documents; one shared CPU tile-stack evaluator otherwise (display = export = eyedropper).
 3. **Color & History:** HSV/OKLCH color wheel + palette swatches; copy-on-write GPU tile-delta Undo/Redo stack.
 4. **Selection & Transform:** Rectangular/Lasso selection, Move/Scale/Rotate transform, Flood Fill (paint bucket).
 5. **Shapes & Guides:** Line/Rect/Ellipse tools, Symmetry ruler (mirror/radial), Perspective/Grid overlays.

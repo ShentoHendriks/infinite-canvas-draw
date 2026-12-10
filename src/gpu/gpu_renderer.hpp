@@ -95,6 +95,8 @@ private:
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
     SDL_GPUSampler* tileSampler_ = nullptr;
     SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
+    size_t tileUploadCapacityTiles_ = 0; // tiles the staging buffer can hold
+    static constexpr size_t kUploadBatchTiles = 64; // max tiles uploaded per frame
     SDL_GPUTexture* previewTex_ = nullptr;
     int32_t previewTexW_ = 0;
     int32_t previewTexH_ = 0;

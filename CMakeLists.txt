@@ -123,6 +123,14 @@ target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static freetype)
 add_library(canvas_engine STATIC
     src/core/text_renderer.cpp
     src/core/brush_library.cpp
+    src/core/brush_engine.cpp
+    src/core/brush_tips.cpp
+    src/core/blend_modes.cpp
+    src/core/document.cpp
+    src/core/document_undo.cpp
+    src/core/document_compositor.cpp
+    src/core/tools_selection.cpp
+    src/core/tools_fill_shapes.cpp
     src/io/project_io.cpp
 )
 target_include_directories(canvas_engine PUBLIC
