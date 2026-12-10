@@ -374,7 +374,25 @@ int main(int argc, char** argv) {
         if (fs::exists(hbAbr)) {
             auto abr = canvas::features::importBrushFile(hbAbr);
             if (!abr.empty()) {
-                canvas::features::installPresetTip(0, abr[0].settings, true);
+                canvas::BrushSettings hb = abr[0].settings;
+                hb.size = 10.0f;
+                hb.opacity = 1.0f;
+                hb.flow = 1.0f;
+                hb.spacing = 0.08f;
+                hb.angleDeg = 25.0f;
+                hb.roundness = 0.57f;
+                hb.randomRotation = 0.09f;
+                hb.scatter = 0.45f;
+                hb.sizeJitter = 0.12f;
+                hb.pressureSize = true;
+                hb.pressureOpacity = true;
+                hb.pressureGamma = 1.8f;
+                hb.pressureOpacityMin = 0.05f;
+                hb.pressureOpacityMax = 1.0f;
+                hb.pressureSizeMin = 0.25f;
+                hb.pressureSizeMax = 1.0f;
+                hb.blendByDarken = true;
+                canvas::features::installPresetTip(0, hb, true);
             }
         }
     }

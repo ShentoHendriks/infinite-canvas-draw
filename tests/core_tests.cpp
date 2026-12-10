@@ -285,10 +285,10 @@ int main() {
               abrBrushes[0].settings.customTip->width == 2 &&
               abrBrushes[0].settings.customTip->height == 2,
               "ABR tip dimensions are correct");
-        CHECK(abrBrushes.size() == 1 && abrBrushes[0].settings.customTip->alpha[0] == 255 &&
-              abrBrushes[0].settings.customTip->alpha[1] == 191 &&
-              abrBrushes[0].settings.customTip->alpha[2] == 127 &&
-              abrBrushes[0].settings.customTip->alpha[3] == 0,
+        CHECK(abrBrushes.size() == 1 && abrBrushes[0].settings.customTip->alpha[0] == 0 &&
+              abrBrushes[0].settings.customTip->alpha[1] == 64 &&
+              abrBrushes[0].settings.customTip->alpha[2] == 128 &&
+              abrBrushes[0].settings.customTip->alpha[3] == 255,
               "ABR grayscale tip is converted to alpha");
 
         // Clip Studio .sut brushes are SQLite containers; the brush tip PNG is embedded.

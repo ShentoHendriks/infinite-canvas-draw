@@ -280,12 +280,64 @@ inline bool readSampledBrush(BeReader& r, int32_t version, int32_t subversion,
         }
     }
 
-    auto tip = makeTip(width, height, gray, true);
+    auto tip = makeTip(width, height, gray, false);
     if (!tip) return false;
     out.name = baseName + " " + std::to_string(index);
     out.settings = importedTipSettings(tip);
     r.seek(recordEnd);
     return true;
+}
+
+inline bool abrDescriptorBool(const std::vector<uint8_t>& data, const char* key) {
+    const std::string pattern = std::string(key) + "bool";
+    auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (it == data.end()) return false;
+    const size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+    return at < data.size() && data[at] != 0;
+}
+
+inline int abrDescriptorLong(const std::vector<uint8_t>& data, const char* key) {
+    const std::string pattern = std::string(key) + "long";
+    auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (it == data.end()) return -1;
+    const size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+    if (at + 4 > data.size()) return -1;
+    return static_cast<int>((static_cast<uint32_t>(data[at]) << 24) |
+                            (static_cast<uint32_t>(data[at + 1]) << 16) |
+                            (static_cast<uint32_t>(data[at + 2]) << 8) |
+                            static_cast<uint32_t>(data[at + 3]));
+}
+
+inline double abrDescriptorUntF(const std::vector<uint8_t>& data, const char* key, const char* unit) {
+    const std::string pattern = std::string(key) + "UntF" + unit;
+    auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (it == data.end()) return 0.0;
+    const size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+    if (at + 8 > data.size()) return 0.0;
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; ++i) bits = (bits << 8) | data[at + static_cast<size_t>(i)];
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+inline std::vector<double> abrDescriptorJitters(const std::vector<uint8_t>& data) {
+    std::vector<double> values;
+    const std::string pattern = "jitterUntF#Prc";
+    auto it = data.begin();
+    while (true) {
+        it = std::search(it, data.end(), pattern.begin(), pattern.end());
+        if (it == data.end()) break;
+        const size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+        if (at + 8 > data.size()) break;
+        uint64_t bits = 0;
+        for (int i = 0; i < 8; ++i) bits = (bits << 8) | data[at + static_cast<size_t>(i)];
+        double value = 0.0;
+        std::memcpy(&value, &bits, sizeof(value));
+        values.push_back(value);
+        it = data.begin() + static_cast<ptrdiff_t>(at);
+    }
+    return values;
 }
 
 inline std::vector<ImportedBrush> importAbr(const std::string& path,
@@ -333,7 +385,14 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
     if (version < 6) return result;
     const uint16_t subversion = r.u16();
 
-    // Scan 8BIM sections for sampled brushes.
+    bool hasDescriptor = false;
+    double descDiameter = 0.0, descSpacing = 0.0, descAngle = 0.0, descRoundness = 0.0;
+    int descFlow = -1, descOpacity = -1;
+    bool descUseScatter = false;
+    bool descPressureSize = false, descPressureOpacity = false;
+    double descAngleJitter = 0.0, descScatterJitter = 0.0;
+
+    // Scan 8BIM sections for sampled brushes and the brush descriptor.
     while (r.ok(12)) {
         const uint8_t* tag = r.raw(4);
         if (!tag || std::memcmp(tag, "8BIM", 4) != 0) break;
@@ -357,9 +416,48 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
                 while (aligned % 4 != 0) ++aligned;
                 r.seek(aligned);
             }
-            break;
+        } else if (std::memcmp(sectionTag, "desc", 4) == 0 && sectionSize > 0) {
+            hasDescriptor = true;
+            const std::vector<uint8_t> desc(data.begin() + static_cast<ptrdiff_t>(sectionStart),
+                                            data.begin() + static_cast<ptrdiff_t>(sectionStart + sectionSize));
+            descDiameter = abrDescriptorUntF(desc, "Dmtr", "#Pxl");
+            descSpacing = abrDescriptorUntF(desc, "Spcn", "#Prc");
+            descAngle = abrDescriptorUntF(desc, "Angl", "#Ang");
+            descRoundness = abrDescriptorUntF(desc, "Rndn", "#Prc");
+            descFlow = abrDescriptorLong(desc, "flow");
+            descOpacity = abrDescriptorLong(desc, "Opct");
+            descUseScatter = abrDescriptorBool(desc, "useScatter");
+            descPressureSize = abrDescriptorBool(desc, "usePressureOverridesSize");
+            descPressureOpacity = abrDescriptorBool(desc, "usePressureOverridesOpacity");
+            const auto jitters = abrDescriptorJitters(desc);
+            if (jitters.size() > 1) descAngleJitter = jitters[1];
+            if (jitters.size() > 4) descScatterJitter = jitters[4];
         }
         r.seek(sectionStart + sectionSize);
+    }
+
+    if (hasDescriptor) {
+        for (auto& brush : result) {
+            auto& s = brush.settings;
+            if (descDiameter >= 1.0 && descDiameter <= 400.0) {
+                s.size = std::clamp(static_cast<float>(descDiameter), 1.0f, 400.0f);
+            }
+            if (descSpacing > 0.0) {
+                s.spacing = std::clamp(static_cast<float>(descSpacing / 100.0), 0.02f, 1.0f);
+            }
+            s.angleDeg = static_cast<float>(descAngle);
+            if (descRoundness > 0.0) {
+                s.roundness = std::clamp(static_cast<float>(descRoundness / 100.0), 0.1f, 1.0f);
+            }
+            if (descFlow >= 0) s.flow = std::clamp(static_cast<float>(descFlow / 100.0), 0.05f, 1.0f);
+            if (descOpacity >= 0) s.opacity = std::clamp(static_cast<float>(descOpacity / 100.0), 0.05f, 1.0f);
+            s.pressureSize = descPressureSize;
+            s.pressureOpacity = descPressureOpacity;
+            s.randomRotation = std::clamp(static_cast<float>(descAngleJitter / 100.0), 0.0f, 1.0f);
+            if (descUseScatter) {
+                s.scatter = std::clamp(static_cast<float>(descScatterJitter / 100.0), 0.0f, 2.0f);
+            }
+        }
     }
     return result;
 }

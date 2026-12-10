@@ -1100,6 +1100,10 @@ void renderStudioUI(StudioState& state,
                     pbs.flow = pr.flow;
                     pbs.spacing = pr.spacing;
                     pbs.scatter = pr.scatter;
+                    pbs.angleDeg = pr.angleDeg;
+                    pbs.roundness = pr.roundness;
+                    pbs.randomRotation = pr.randomRotation;
+                    pbs.sizeJitter = pr.sizeJitter;
                     drawTexturedSCurve(dl, ImVec2(rMin.x + 6.0f, rMin.y + 4.0f), 84, 22,
                                        pbs, IM_COL32(236, 240, 248, 240), sPresetCaches[i % 16]);
 

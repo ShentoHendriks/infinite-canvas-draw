@@ -25,6 +25,12 @@ struct BrushPreset {
     float pressureSizeMin = 0.18f;
     float pressureSizeMax = 1.0f;
     bool blendByDarken = false;
+    float angleDeg = 0.0f;
+    float roundness = 1.0f;
+    float randomRotation = 0.0f;
+    float sizeJitter = 0.0f;
+    bool pressureSize = true;
+    bool pressureOpacity = true;
 };
 
 inline std::array<BrushPreset, 9>& mutableStudioBrushPresets() noexcept {
@@ -55,6 +61,25 @@ inline void installPresetTip(int index, const BrushSettings& src, bool pencilCat
     p.customTip = src.customTip;
     p.tip = BrushTipKind::SoftRound; // use the custom-tip engine path
     p.pencil = pencilCategory;
+    p.size = src.size;
+    p.hardness = src.hardness;
+    p.opacity = src.opacity;
+    p.flow = src.flow;
+    p.spacing = src.spacing;
+    p.scatter = src.scatter;
+    p.stabilizer = src.stabilizer;
+    p.pressureGamma = src.pressureGamma;
+    p.pressureOpacityMin = src.pressureOpacityMin;
+    p.pressureOpacityMax = src.pressureOpacityMax;
+    p.pressureSizeMin = src.pressureSizeMin;
+    p.pressureSizeMax = src.pressureSizeMax;
+    p.blendByDarken = src.blendByDarken;
+    p.angleDeg = src.angleDeg;
+    p.roundness = src.roundness;
+    p.randomRotation = src.randomRotation;
+    p.sizeJitter = src.sizeJitter;
+    p.pressureSize = src.pressureSize;
+    p.pressureOpacity = src.pressureOpacity;
 }
 
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
@@ -74,6 +99,12 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.pressureSizeMin = p.pressureSizeMin;
     brush.pressureSizeMax = p.pressureSizeMax;
     brush.blendByDarken = p.blendByDarken;
+    brush.angleDeg = p.angleDeg;
+    brush.roundness = p.roundness;
+    brush.randomRotation = p.randomRotation;
+    brush.sizeJitter = p.sizeJitter;
+    brush.pressureSize = p.pressureSize;
+    brush.pressureOpacity = p.pressureOpacity;
 }
 
 inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {
