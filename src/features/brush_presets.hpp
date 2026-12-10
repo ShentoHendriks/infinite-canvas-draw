@@ -46,6 +46,10 @@ struct BrushPreset {
     float textureContrast = 0.0f;
     bool textureInvert = false;
     bool textureEachTip = false;
+    // Per-brush pressure sensitivity curve (see BrushSettings).
+    bool pressureCurveActive = false;
+    std::array<std::array<float, 2>, 5> pressureCurve = {{
+        {0.0f, 0.0f}, {0.25f, 0.25f}, {0.5f, 0.5f}, {0.75f, 0.75f}, {1.0f, 1.0f}}};
 };
 
 inline std::array<BrushPreset, 10>& mutableStudioBrushPresets() noexcept {
@@ -63,7 +67,7 @@ inline std::array<BrushPreset, 10>& mutableStudioBrushPresets() noexcept {
         // Appended last (index 9) so existing preset indices in saved projects stay valid.
         // The bundled Photoshop .abr tip + dynamics replace these fallback values at startup.
         {"Ballpoint Pen", BrushTipKind::HardRound,     10.0f, 0.95f, 1.00f, 1.00f, 0.05f, 0.00f, 0.00f, false, 1.00f,
-         {}, false, 0.05f, 1.00f, 0.66f, 1.00f, true, 0.0f, 1.0f, 0.0f, 0.0f, true, true, true},
+         {}, false, 0.05f, 1.00f, 0.66f, 1.00f, false, 0.0f, 1.0f, 0.0f, 0.0f, true, true, true},
     }};
     return kPresets;
 }
@@ -114,6 +118,8 @@ inline void installPresetTip(int index, const BrushSettings& src, bool pencilCat
     p.textureContrast = src.textureContrast;
     p.textureInvert = src.textureInvert;
     p.textureEachTip = src.textureEachTip;
+    p.pressureCurveActive = src.pressureCurveActive;
+    p.pressureCurve = src.pressureCurve;
 }
 
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
@@ -150,6 +156,8 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.textureContrast = p.textureContrast;
     brush.textureInvert = p.textureInvert;
     brush.textureEachTip = p.textureEachTip;
+    brush.pressureCurveActive = p.pressureCurveActive;
+    brush.pressureCurve = p.pressureCurve;
 }
 
 inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <array>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -90,6 +91,12 @@ struct BrushSettings {
     float roundness = 1.0f;      // 0.1..1.0 (for flat calligraphy / tilted pencil)
     float stabilizer = 0.16f;    // 0..0.95 lazy mouse smoothing
     float pressureGamma = 1.05f; // 0.35..3.0 (<1 softer touch, >1 firmer control)
+    // Optional per-brush stylus sensitivity curve (input pressure -> effective pressure),
+    // piecewise-linear through 5 control points with x in [0,1] ascending. When active it
+    // replaces the gamma curve in curvedPressure().
+    bool pressureCurveActive = false;
+    std::array<std::array<float, 2>, 5> pressureCurve = {{
+        {0.0f, 0.0f}, {0.25f, 0.25f}, {0.5f, 0.5f}, {0.75f, 0.75f}, {1.0f, 1.0f}}};
     bool pressureSize = true;
     bool pressureOpacity = true;
     bool tiltAngle = false;
@@ -115,8 +122,8 @@ struct BrushSettings {
     // Photoshop brush texture (ABR pattern): the pattern is blended with the dab's alpha
     // mask per mode (see textureCombine). Sampling is canvas-anchored; Texture Each Tip
     // applies the blend per dab (with depth dynamics), otherwise per stroke. Depth is a
-    // percentage; per-dab effective depth lerps MinimumDepth% -> Depth% by the depth
-    // control (Pen Pressure / Fade) with Depth Jitter.
+    // percentage; per-dab effective depth = Depth% * scalar, where the scalar lerps from
+    // MinimumDepth% to 1 by the depth control (Pen Pressure / Fade) with Depth Jitter.
     std::shared_ptr<const BrushTextureBitmap> texture;
     float textureDepthPct = 0.0f;
     float textureMinDepthPct = 0.0f;
@@ -179,7 +186,25 @@ public:
         active_ = false;
     }
 
+    static float evalPressureCurve(const std::array<std::array<float, 2>, 5>& points,
+                                   float p) noexcept {
+        const float x = std::clamp(p, 0.0f, 1.0f);
+        for (size_t i = 1; i < points.size(); ++i) {
+            const float x1 = points[i][0];
+            if (x <= x1) {
+                const float x0 = points[i - 1][0];
+                const float y0 = points[i - 1][1];
+                const float y1 = points[i][1];
+                const float span = x1 - x0;
+                const float t = span > 1e-6f ? (x - x0) / span : 0.0f;
+                return std::clamp(y0 + (y1 - y0) * t, 0.0f, 1.0f);
+            }
+        }
+        return std::clamp(points.back()[1], 0.0f, 1.0f);
+    }
+
     static float curvedPressure(const BrushSettings& b, float clampedPressure) noexcept {
+        if (b.pressureCurveActive) return evalPressureCurve(b.pressureCurve, clampedPressure);
         return std::pow(clampedPressure, std::clamp(b.pressureGamma, 0.35f, 3.0f));
     }
 
@@ -292,19 +317,24 @@ public:
 
         const bool graphite = isGraphiteTip(b.tip);
         const float maxDist = hasCustomTip ? 1.0f : (graphite ? 1.40f : 1.00f);
-        const float boundR = radius * maxDist;
+        // Custom tips stamp their full rectangle (CSP pattern behavior), so the loop
+        // bounds must cover the rotated rectangle corners, not just the inscribed circle.
+        const float boundR = hasCustomTip
+            ? radius * std::sqrt(1.0f + roundness * roundness)
+            : radius * maxDist;
 
-        // Photoshop texture depth per dab: Minimum Depth is an absolute depth floor, so
-        // with Texture Each Tip the effective depth lerps MinimumDepth% -> Depth% by the
-        // depth control (Pen Pressure curve, or Fade step growth), with Depth Jitter
-        // reducing the control value per dab. Without Texture Each Tip: static Depth%.
+        // Photoshop texture depth per dab (measured semantics): effective depth =
+        // Depth% * scalar, where scalar lerps MinimumDepth% -> 1 by the depth control
+        // (Pen Pressure curve, or Fade step growth from MinimumDepth to Depth), reduced
+        // by Depth Jitter and floored at MinimumDepth%. Without Texture Each Tip: static.
         const bool hasTexture = b.texture && b.texture->valid();
         float texDepth01 = 0.0f;
         if (hasTexture) {
-            float depthPct = b.textureDepthPct;
+            float depthFrac = std::clamp(b.textureDepthPct / 100.0f, 0.0f, 1.0f);
             if (b.textureEachTip &&
                 (b.textureDepthControl == 1 || b.textureDepthControl == 2 ||
                  b.textureDepthJitterPct > 0.0f)) {
+                const float min01 = std::clamp(b.textureMinDepthPct / 100.0f, 0.0f, 1.0f);
                 float cv = 1.0f; // Off
                 if (b.textureDepthControl == 2) {
                     cv = pCurved;
@@ -312,13 +342,14 @@ public:
                     const float steps = static_cast<float>(std::max(b.textureFadeSteps, 1));
                     cv = std::clamp(static_cast<float>(dabIndex_) / steps, 0.0f, 1.0f);
                 }
+                float scalar = min01 + (1.0f - min01) * cv;
                 if (b.textureDepthJitterPct > 0.0f) {
                     const float jit = std::clamp(b.textureDepthJitterPct / 100.0f, 0.0f, 1.0f);
-                    cv *= (1.0f - jit * nextRand01());
+                    scalar = std::max(min01, scalar * (1.0f - jit * nextRand01()));
                 }
-                depthPct = b.textureMinDepthPct + (b.textureDepthPct - b.textureMinDepthPct) * cv;
+                depthFrac *= scalar;
             }
-            texDepth01 = std::clamp(depthPct / 100.0f, 0.0f, 1.0f);
+            texDepth01 = std::clamp(depthFrac, 0.0f, 1.0f);
             ++dabIndex_;
         }
         const bool texLegacyTip = hasCustomTip || b.tip == BrushTipKind::HardRound ||
@@ -385,7 +416,11 @@ public:
                         float rx = (dx * cosA - dy * sinA) * invR;
                         float ry = ((dx * sinA + dy * cosA) / roundness) * invR;
                         float dist = std::sqrt(rx * rx + ry * ry);
-                        if (dist >= maxDist) continue;
+                        if (hasCustomTip) {
+                            // Rectangular tip image: clip to the square in tip space, not
+                            // the inscribed circle (which would cut off the corners/edges).
+                            if (rx < -1.0f || rx > 1.0f || ry < -1.0f || ry > 1.0f) continue;
+                        } else if (dist >= maxDist) continue;
 
                         float mask;
                         if (hasCustomTip) {

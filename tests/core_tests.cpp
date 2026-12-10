@@ -341,8 +341,6 @@ int main() {
                       "Size dynamics (Pen Pressure) + minimum diameter map to pressureSizeMin");
                 CHECK(ds.pressureOpacity && std::abs(ds.pressureOpacityMin - 0.05f) < 0.01f,
                       "Paint dynamics (Pen Pressure) map to pressureOpacityMin");
-                CHECK(ds.blendByDarken,
-                      "Pressure-driven opacity imports with the Photoshop opacity-cap accumulation");
                 CHECK(std::abs(ds.stabilizer) < 0.001f, "Authored smoothing value 0 maps to stabilizer 0");
                 CHECK(std::abs(ds.size - 10.0f) < 0.01f && std::abs(ds.spacing - 0.05f) < 0.001f,
                       "Descriptor diameter/spacing still applied with dynamics present");
@@ -592,6 +590,24 @@ int main() {
         }
 #endif
 
+        // Procreate .brush import (real-file test, skipped when the sample is absent).
+        {
+            const std::string proPath = R"(C:\Users\Shento\Downloads\Ballpoint_Pen.brush)";
+            if (fs::exists(proPath)) {
+                auto pro = canvas::features::importBrushFile(proPath);
+                CHECK(pro.size() == 1, "Procreate .brush imports one brush");
+                if (!pro.empty()) {
+                    CHECK(pro[0].name == "Ballpoint Pen", "Procreate brush name from archive");
+                    CHECK(pro[0].settings.texture && pro[0].settings.texture->valid(),
+                          "Procreate grain becomes brush texture");
+                    CHECK(pro[0].settings.pressureOpacity && !pro[0].settings.pressureSize,
+                          "Procreate pressure opacity/size strengths mapped");
+                    CHECK(pro[0].settings.size > 4.0f && pro[0].settings.size < 100.0f,
+                          "Procreate paintSize maps to a pen-like size");
+                }
+            }
+        }
+
         // Pattern tips + per-dab random rotation (CSP brush-pattern behavior).
         {
             auto hardTip = std::make_shared<canvas::BrushTipBitmap>();
@@ -623,6 +639,35 @@ int main() {
                                    0.0f, 0.0f, false, ClipRect{});
             CHECK(patternDoc.activeLayer().grid.getPixel(16, 16).a != 0,
                   "Pattern-tip brush with random rotation stamps pixels");
+        }
+
+        // Custom tips stamp their full rectangle: corners outside the inscribed
+        // circle must still paint (CSP pattern behavior).
+        {
+            auto fullTip = std::make_shared<canvas::BrushTipBitmap>();
+            fullTip->width = 32;
+            fullTip->height = 32;
+            fullTip->alpha.assign(32u * 32u, 255);
+            Document rectDoc;
+            BrushEngine rectEngine;
+            BrushSettings rbs;
+            rbs.tip = BrushTipKind::SoftRound;
+            rbs.customTip = fullTip;
+            rbs.size = 32.0f;
+            rbs.opacity = 1.0f;
+            rbs.flow = 1.0f;
+            rbs.angleDeg = 0.0f;
+            rbs.roundness = 1.0f;
+            rectEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+            rectEngine.stampDab(rectDoc.activeLayer().grid, rbs, 16.0f, 16.0f, 1.0f,
+                                0.0f, 0.0f, false, ClipRect{});
+            // Pixel near the stamp square corner: normalized dist > 1 (outside the
+            // inscribed circle) but inside the rectangle — painted only with
+            // rectangular clipping.
+            CHECK(rectDoc.activeLayer().grid.getPixel(3, 3).a != 0,
+                  "Custom tip corner outside inscribed circle is stamped");
+            CHECK(rectDoc.activeLayer().grid.getPixel(16, 16).a != 0,
+                  "Custom tip center is stamped");
         }
 
         // BrushPatternImageArray order/weights and the remaining CSP brush parameters.
@@ -681,6 +726,28 @@ int main() {
                   "Pressure size minimum is honored");
             CHECK(std::abs(BrushEngine::effectiveBrushSize(pb, 1.0f) - 100.0f) < 0.5f,
                   "Pressure size maximum is honored");
+
+            // Sensitivity curve: piecewise-linear points replace the gamma curve when active.
+            {
+                BrushSettings cb;
+                cb.pressureGamma = 1.8f;
+                CHECK(std::abs(BrushEngine::curvedPressure(cb, 0.5f) - std::pow(0.5f, 1.8f)) < 0.001f,
+                      "Gamma curve applies while sensitivity curve is inactive");
+                cb.pressureCurveActive = true;
+                for (int i = 0; i < 5; ++i) {
+                    const float cx = i * 0.25f;
+                    cb.pressureCurve[i][0] = cx;
+                    cb.pressureCurve[i][1] = std::pow(cx, 1.3f);
+                }
+                CHECK(std::abs(BrushEngine::curvedPressure(cb, 0.5f) - std::pow(0.5f, 1.3f)) < 0.001f,
+                      "Sensitivity curve point is honored at p=0.5");
+                CHECK(std::abs(BrushEngine::curvedPressure(cb, 0.3f) -
+                               BrushEngine::evalPressureCurve(cb.pressureCurve, 0.3f)) < 0.001f,
+                      "Sensitivity curve interpolates between points");
+                CHECK(BrushEngine::curvedPressure(cb, 0.0f) == 0.0f &&
+                      BrushEngine::curvedPressure(cb, 1.0f) == 1.0f,
+                      "Sensitivity curve endpoints stay pinned");
+            }
 
             auto centerAlpha = [](bool darken) {
                 Document d;
@@ -870,9 +937,9 @@ int main() {
                 CHECK(halfToFloat(wDoc.activeLayer().grid.getPixel(16, 16).a) < 0.05f,
                       "Height texture mode erases dab under white texture at depth 7%");
 
-                // Depth dynamics are absolute: MinimumDepth% -> Depth% by Pen Pressure.
-                // At p=0.5 with min 16 / depth 7, effective depth ~= 11.7% (w ~= 1.41), so
-                // most of the dab survives; a fraction-of-depth model would crush it.
+                // Depth dynamics (Photoshop scalar model): depth *= lerp(minimum, 1, cv).
+                // At p=0.5 with min 16% / depth 7%, effective depth ~= 4.1% (w ~= 0.59), so
+                // a mid-gray texture still subtracts visibly (alpha ~0.29 * effAlpha).
                 Document dDoc;
                 BrushSettings dbs = solidTexBrush(77);
                 dbs.textureEachTip = true;
@@ -882,8 +949,11 @@ int main() {
                 hEngine.beginStroke({16.0f, 16.0f, 0.5f, 0.0f, 0.0f});
                 hEngine.stampDab(dDoc.activeLayer().grid, dbs, 16.0f, 16.0f, 0.5f, 0.0f, 0.0f,
                                  false, ClipRect{});
-                CHECK(halfToFloat(dDoc.activeLayer().grid.getPixel(16, 16).a) > 0.4f,
-                      "Texture depth dynamics lerp absolute MinimumDepth -> Depth by pressure");
+                const float dA = halfToFloat(dDoc.activeLayer().grid.getPixel(16, 16).a);
+                // Expected ~0.09 (0.169 textured * 0.524 effAlpha); absolute-depth model
+                // would give ~0.52, no-dynamics would give ~0.30 -- both excluded.
+                CHECK(dA > 0.05f && dA < 0.3f,
+                      "Texture depth dynamics scale depth by lerp(minimum, 1, pressure)");
             }
         }
 
@@ -912,6 +982,8 @@ int main() {
             libTex->rgb.assign(12u, 128);
             entry.settings.texture = libTex;
             entry.settings.textureDepthPct = 42.0f;
+            entry.settings.pressureCurveActive = true;
+            entry.settings.pressureCurve[2][1] = 0.42f;
 
             CHECK(canvas::persistBrushFiles(libDir.string(), entry),
                   "Brush library writes tip and icon files");
@@ -939,6 +1011,9 @@ int main() {
                   std::abs(loaded[0].settings.texture->tileW - 17.0f) < 0.01f &&
                   std::abs(loaded[0].settings.textureDepthPct - 42.0f) < 0.01f,
                   "Brush library restores the texture pattern and depth");
+            CHECK(!loaded.empty() && loaded[0].settings.pressureCurveActive &&
+                  std::abs(loaded[0].settings.pressureCurve[2][1] - 0.42f) < 0.001f,
+                  "Brush library restores the pressure sensitivity curve");
         }
 
         // Straight-alpha round-trip: bright colored brush edges must not turn teal after reload.

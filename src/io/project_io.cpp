@@ -464,13 +464,17 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
 
         json presetsJson = json::array();
         for (const auto& b : toolState->customPresetBrushes) {
+            json curveJson = json::array();
+            for (const auto& pt : b.pressureCurve) curveJson.push_back({pt[0], pt[1]});
             presetsJson.push_back({
                 {"size", b.size}, {"hardness", b.hardness}, {"opacity", b.opacity},
                 {"flow", b.flow}, {"spacing", b.spacing}, {"scatter", b.scatter},
                 {"angleDeg", b.angleDeg}, {"roundness", b.roundness}, {"stabilizer", b.stabilizer},
                 {"pressureGamma", b.pressureGamma}, {"pressureSize", b.pressureSize},
                 {"pressureOpacity", b.pressureOpacity}, {"tiltAngle", b.tiltAngle},
-                {"eraser", b.eraser}, {"tip", static_cast<int>(b.tip)}
+                {"eraser", b.eraser}, {"tip", static_cast<int>(b.tip)},
+                {"pressureCurveActive", b.pressureCurveActive},
+                {"pressureCurve", curveJson}
             });
         }
         ts["customPresetBrushes"] = presetsJson;
@@ -771,6 +775,17 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                         b.tiltAngle = pj.value("tiltAngle", b.tiltAngle);
                         b.eraser = pj.value("eraser", b.eraser);
                         b.tip = static_cast<BrushTipKind>(pj.value("tip", static_cast<int>(b.tip)));
+                        b.pressureCurveActive = pj.value("pressureCurveActive", b.pressureCurveActive);
+                        if (pj.contains("pressureCurve") && pj["pressureCurve"].is_array() &&
+                            pj["pressureCurve"].size() == 5) {
+                            for (size_t ci = 0; ci < 5; ++ci) {
+                                const auto& pt = pj["pressureCurve"][ci];
+                                if (pt.is_array() && pt.size() == 2) {
+                                    b.pressureCurve[ci][0] = std::clamp(pt[0].get<float>(), 0.0f, 1.0f);
+                                    b.pressureCurve[ci][1] = std::clamp(pt[1].get<float>(), 0.0f, 1.0f);
+                                }
+                            }
+                        }
                         toolState->customPresetBrushes.push_back(b);
                     }
                 }

@@ -130,6 +130,10 @@ struct StudioState {
         if (colorHistory.size() > 16) colorHistory.resize(16);
     }
     int activePresetIdx = 0; // Default: HB Sketch
+    // Brush Editor popup (opened by right-clicking a preset/imported brush row).
+    bool showBrushEditor = false;
+    int brushEditorPresetIdx = -1;
+    int brushEditorImportedIdx = -1;
     std::vector<BrushLibraryEntry> importedBrushes;
     int activeImportedBrushIdx = -1;
     // When true the sub-tool sidebar shows only the imported/custom brush list.

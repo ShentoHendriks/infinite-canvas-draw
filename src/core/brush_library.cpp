@@ -91,6 +91,12 @@ nlohmann::json settingsToJson(const BrushSettings& b) {
     s["textureContrast"] = b.textureContrast;
     s["textureInvert"] = b.textureInvert;
     s["textureEachTip"] = b.textureEachTip;
+    s["pressureCurveActive"] = b.pressureCurveActive;
+    {
+        nlohmann::json pts = nlohmann::json::array();
+        for (const auto& pt : b.pressureCurve) pts.push_back({pt[0], pt[1]});
+        s["pressureCurve"] = pts;
+    }
     return s;
 }
 
@@ -140,6 +146,17 @@ BrushSettings settingsFromJson(const nlohmann::json& s) {
     b.textureContrast = getF("textureContrast", b.textureContrast);
     b.textureInvert = getB("textureInvert", b.textureInvert);
     b.textureEachTip = getB("textureEachTip", b.textureEachTip);
+    b.pressureCurveActive = getB("pressureCurveActive", b.pressureCurveActive);
+    if (s.contains("pressureCurve") && s["pressureCurve"].is_array() &&
+        s["pressureCurve"].size() == 5) {
+        for (size_t i = 0; i < 5; ++i) {
+            const auto& pt = s["pressureCurve"][i];
+            if (pt.is_array() && pt.size() == 2 && pt[0].is_number() && pt[1].is_number()) {
+                b.pressureCurve[i][0] = std::clamp(pt[0].get<float>(), 0.0f, 1.0f);
+                b.pressureCurve[i][1] = std::clamp(pt[1].get<float>(), 0.0f, 1.0f);
+            }
+        }
+    }
     return b;
 }
 

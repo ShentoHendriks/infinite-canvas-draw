@@ -386,13 +386,21 @@ int main(int argc, char** argv) {
                 hb.sizeJitter = 0.12f;
                 hb.pressureSize = true;
                 hb.pressureOpacity = true;
-                hb.pressureGamma = 1.8f;
+                hb.pressureGamma = 1.3f;
+                // Gentler sensitivity curve (sampled x^1.3): gamma 1.8 crushed light/mid
+                // pressures into a dried-out line that needed a hard press.
+                hb.pressureCurveActive = true;
+                for (int i = 0; i < 5; ++i) {
+                    const float cx = i * 0.25f;
+                    hb.pressureCurve[i][0] = cx;
+                    hb.pressureCurve[i][1] = std::pow(cx, 1.3f);
+                }
                 hb.pressureOpacityMin = 0.05f;
                 hb.pressureOpacityMax = 1.0f;
                 hb.pressureSizeMin = 0.25f;
                 hb.pressureSizeMax = 1.0f;
                 hb.blendByDarken = true;
-                hb.stabilizer = 0.16f; // HB's hand-tuned feel (its ABR smoothing is off)
+                hb.stabilizer = 0.10f; // HB's hand-tuned feel (its ABR smoothing is off)
                 canvas::features::installPresetTip(0, hb, true);
             }
         }
@@ -407,7 +415,16 @@ int main(int argc, char** argv) {
         if (fs::exists(bpAbr)) {
             auto abr = canvas::features::importBrushFile(bpAbr);
             if (!abr.empty()) {
-                canvas::features::installPresetTip(9, abr[0].settings, false, true);
+                canvas::BrushSettings bp = abr[0].settings;
+                // Mild sensitivity boost (x^0.85) so normal handwriting pressure lays a
+                // proper ballpoint line without pressing hard; adjustable in the editor.
+                bp.pressureCurveActive = true;
+                for (int i = 0; i < 5; ++i) {
+                    const float cx = i * 0.25f;
+                    bp.pressureCurve[i][0] = cx;
+                    bp.pressureCurve[i][1] = std::pow(cx, 0.85f);
+                }
+                canvas::features::installPresetTip(9, bp, false, true);
             }
         }
     }
