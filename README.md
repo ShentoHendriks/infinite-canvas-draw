@@ -13,25 +13,28 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 - **Persistence & I/O:** Fast custom binary project format (`.icdraw` — zstd-compressed JSON manifest + zstd-compressed sparse `RGBA16F` tiles), crash-safe atomic autosave, and PNG (8-bit & 16-bit), JPEG, and WebP export/import.
 - **Zen Mode:** Press `Tab` for an instant distraction-free canvas.
 
-## Build & Run (Windows)
-Requires Visual Studio 2022 BuildTools (MSVC), CMake 3.24+, and Ninja (bundled with VS BuildTools). All C++ dependencies (`SDL3`, `Dear ImGui`, `nlohmann/json`, `zstd`, `FreeType`, `stb`, `libwebp`) are fetched automatically via CMake `FetchContent`.
+## Build & Run
+Requires CMake 3.24+ and Ninja, plus a C++20 compiler (Visual Studio 2022/2026 BuildTools on Windows). All C++ dependencies (`SDL3`, `Dear ImGui`, `nlohmann/json`, `zstd`, `FreeType`, `stb`, `libwebp`, `zlib`) are fetched automatically via CMake `FetchContent`, pinned to exact tags/commits.
 
+Windows (auto-detects Visual Studio via `vswhere`, builds, tests, runs):
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -Run
 ```
 
 To run automated GPU screenshot capture without leaving a window open:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -CaptureDemo .100x/shots
+powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -CaptureDemo shots
 ```
 
-## Build & Run (macOS / Linux)
+macOS / Linux (or any platform, via presets):
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-./build/infinite_canvas
+cmake --preset linux-release        # macos-release / windows-release also exist
+cmake --build --preset linux-release --parallel
+ctest --preset linux-release        # 9 headless suites; filter: core_tests <suite>
+./build/linux-release/src/app/infinite_canvas
 ```
+
+See `docs/ARCHITECTURE.md` for the target/module layout and invariants.
 
 ## Keyboard Shortcuts
 | Key | Action |

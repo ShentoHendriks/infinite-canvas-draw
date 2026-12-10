@@ -1,0 +1,14 @@
+# Advisory static analysis (not enforced in CI yet). Run:
+#   clang-tidy -p build/<preset> src/... 
+Checks: >
+  bugprone-*,
+  clang-analyzer-*,
+  modernize-use-nullptr,
+  modernize-use-override,
+  performance-*,
+  readability-*,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity
+WarningsAsErrors: ''
+HeaderFilterRegex: 'src/.*'

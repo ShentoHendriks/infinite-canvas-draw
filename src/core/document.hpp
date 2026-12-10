@@ -70,7 +70,7 @@ int hitTestFrame(const std::vector<Artboard>& frames, float px, float py,
                  float borderCanvasPx, FrameHit& out);
 
 
-// Defined in project_io.cpp; declared here so undo can rebuild image-layer pixels.
+// Defined in io/image_import.cpp; declared here so undo can rebuild image-layer pixels.
 void rasterizeImageLayer(Layer& layer, bool fastPreview = false, bool forceNearest = false);
 
 std::unique_ptr<Layer> cloneLayerDeep(const Layer& src);

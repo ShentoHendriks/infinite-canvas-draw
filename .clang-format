@@ -1,0 +1,13 @@
+# Approximates the existing hand style (4-space indent, 110 cols,
+# left-aligned pointers/references). Advisory: run on touched files only.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 110
+PointerAlignment: Left
+ReferenceAlignment: Left
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortIfStatementsOnASingleLine: WithoutElse
+IndentCaseLabels: true
+AccessModifierOffset: -4
+SortIncludes: CaseSensitive

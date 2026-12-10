@@ -213,6 +213,167 @@ BrushEngine::DabOutline BrushEngine::dabOutline(const BrushSettings& b, float pr
     return out;
 }
 
+void BrushEngine::resolveDabTip(const BrushSettings& b, uint32_t thisDab,
+                                  std::shared_ptr<const BrushTipBitmap>& holder,
+                                  const BrushTipBitmap*& tip)
+{
+    holder = nullptr;
+    tip = nullptr;
+if (b.customTips.size() > 1) {
+    size_t idx;
+    if (b.patternSequential) {
+        idx = static_cast<size_t>(thisDab % b.customTips.size());
+    } else {
+        idx = static_cast<size_t>(nextRand01() * static_cast<float>(b.customTips.size()));
+        if (idx >= b.customTips.size()) idx = b.customTips.size() - 1;
+    }
+    holder = b.customTips[idx];
+    tip = holder.get();
+} else if (!b.customTips.empty()) {
+    holder = b.customTips[0];
+    tip = holder.get();
+}
+if ((!tip || !tip->valid()) && b.customTip && b.customTip->valid()) {
+    holder = b.customTip;
+    tip = holder.get();
+}
+}
+
+float BrushEngine::computeEffAlpha(const BrushSettings& b, float pCurved, float effSize)
+{
+    float effAlpha = 0.0f;
+if (isGraphiteTip(b.tip)) {
+    float pDark = b.pressureOpacity ? (0.14f + 0.86f * std::pow(pCurved, 0.95f)) : 0.92f;
+    float targetPerceptual = std::clamp(b.opacity * b.flow * pDark, 0.0f, 0.97f);
+    float targetLinear = 1.0f - std::pow(1.0f - targetPerceptual, 2.2f);
+    float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
+    float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
+    effAlpha = 1.0f - std::pow(1.0f - std::clamp(targetLinear, 0.0f, 0.995f), 1.0f / overlapCount);
+} else {
+    const float pAlpha = b.pressureOpacity
+        ? (std::clamp(b.pressureOpacityMin, 0.0f, 1.0f) +
+           (std::clamp(b.pressureOpacityMax, b.pressureOpacityMin, 1.0f) -
+            std::clamp(b.pressureOpacityMin, 0.0f, 1.0f)) * pCurved)
+        : 1.0f;
+    const float target = std::clamp(b.opacity * b.flow * pAlpha, 0.0f, 0.995f);
+    if (b.blendByDarken) {
+        // CSP "Blend brush tips with Darken": overlapping dabs keep the strongest
+        // tip alpha instead of multiplying, so a soft tip stays soft.
+        const float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
+        const float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
+        effAlpha = 1.0f - std::pow(1.0f - target, 1.0f / overlapCount);
+    } else {
+        effAlpha = target;
+    }
+}
+    return effAlpha;
+}
+
+float BrushEngine::resolveAngleRad(const BrushSettings& b, float tiltX, float tiltY,
+                                     float barrelRad, bool hasBarrel, float wheel, bool hasWheel,
+                                     float pCurved, uint32_t thisDab)
+{
+float angleRad = effectiveAngleRad(b, tiltX, tiltY, dirRad_, initDirRad_,
+                                   barrelRad, hasBarrel);
+const bool tiltDrivesAngle =
+    (b.tiltAngle || isGraphiteTip(b.tip)) &&
+    (std::abs(tiltX) > 0.01f || std::abs(tiltY) > 0.01f);
+const bool controllerDrivesAngle = tiltDrivesAngle ||
+    (b.barrelAngle && hasBarrel) ||
+    std::abs(b.directionRotation) > 0.0001f || b.initialDirection ||
+    b.angleFadeSteps > 0 || b.angleSweep != 0;
+if (!controllerDrivesAngle &&
+    (b.tip == BrushTipKind::GraphitePencil || b.tip == BrushTipKind::Graphite6B)) {
+    // Organic nib rotation jitter so the rocky silhouette never repeats uniformly
+    angleRad += nextRand01() * 6.2831853f;
+}
+if (b.angleFadeSteps > 0) {
+    // Photoshop angle Fade: one full turn across the fade steps, then holds.
+    const float t = std::clamp(static_cast<float>(thisDab) /
+                               static_cast<float>(b.angleFadeSteps), 0.0f, 1.0f);
+    angleRad += t * 6.2831853f;
+}
+if (b.angleSweep == 1) {
+    // Photoshop angle control = Pen Pressure: sweep a full turn by pressure.
+    const float lo = std::clamp(b.angleSweepMin, 0.0f, 1.0f);
+    angleRad += (lo + (1.0f - lo) * pCurved) * 6.2831853f;
+} else if (b.angleSweep == 2 && hasWheel) {
+    // Photoshop angle control = Stylus Wheel: sweep a full turn by the wheel.
+    const float lo = std::clamp(b.angleSweepMin, 0.0f, 1.0f);
+    angleRad += (lo + (1.0f - lo) * std::clamp(wheel, 0.0f, 1.0f)) * 6.2831853f;
+}
+if (b.randomRotation > 0.0001f) {
+    // CSP "rotation: random" brushes rotate every dab so patterns never line up
+    angleRad += nextRand01() * 6.2831853f * b.randomRotation;
+}
+    return angleRad;
+}
+
+float BrushEngine::textureDepthForDab(const BrushSettings& b, float pCurved)
+{
+    const bool hasTexture = b.texture && b.texture->valid();
+float texDepth01 = 0.0f;
+if (hasTexture) {
+    float depthFrac = std::clamp(b.textureDepthPct / 100.0f, 0.0f, 1.0f);
+    if (b.textureEachTip &&
+        (b.textureDepthControl == 1 || b.textureDepthControl == 2 ||
+         b.textureDepthJitterPct > 0.0f)) {
+        const float min01 = std::clamp(b.textureMinDepthPct / 100.0f, 0.0f, 1.0f);
+        float cv = 1.0f; // Off
+        if (b.textureDepthControl == 2) {
+            cv = pCurved;
+        } else if (b.textureDepthControl == 1) { // Fade: grows min -> depth over steps
+            const float steps = static_cast<float>(std::max(b.textureFadeSteps, 1));
+            cv = std::clamp(static_cast<float>(dabIndex_) / steps, 0.0f, 1.0f);
+        }
+        float scalar = min01 + (1.0f - min01) * cv;
+        if (b.textureDepthJitterPct > 0.0f) {
+            const float jit = std::clamp(b.textureDepthJitterPct / 100.0f, 0.0f, 1.0f);
+            scalar = std::max(min01, scalar * (1.0f - jit * nextRand01()));
+        }
+        depthFrac *= scalar;
+    }
+    texDepth01 = std::clamp(depthFrac, 0.0f, 1.0f);
+    ++dabIndex_;
+}
+    return texDepth01;
+}
+
+void BrushEngine::stampDualTip(SparseTileGrid& grid, const BrushSettings& b,
+                                 float cx, float cy, float pressure, float tiltX, float tiltY,
+                                 bool alphaLock, const ClipRect& clip,
+                                 const TileTouchCallback& onTileTouch)
+{
+// Dual brush: stamp the second tip at the same centre. Sequential SrcOver
+// is the exact combined-alpha result for Normal mode with a shared ink
+// colour; other authored blend modes are approximated by the sequence.
+if (b.dualTip && b.dualTip->valid()) {
+    BrushSettings ds = b;
+    ds.dualTip.reset();
+    ds.customTip = b.dualTip;
+    ds.customTips.clear();
+    ds.tip = BrushTipKind::SoftRound;
+    if (b.dualSize > 0.0f) ds.size = b.dualSize;
+    ds.angleDeg = b.dualAngleDeg;
+    ds.roundness = std::clamp(b.dualRoundness, 0.1f, 1.0f);
+    ds.texture.reset();
+    ds.randomRotation = 0.0f;
+    ds.sizeJitter = 0.0f;
+    ds.scatter = 0.0f;
+    ds.taperInPx = 0.0f;
+    ds.taperOutPx = 0.0f;
+    ds.taperOutRatio = 1.0f;
+    ds.directionRotation = 0.0f;
+    ds.initialDirection = false;
+    ds.barrelAngle = false;
+    ds.tiltAngle = false;
+    ds.angleSweep = 0;
+    ds.angleFadeSteps = 0;
+    ds.patternSequential = false;
+    stampDab(grid, ds, cx, cy, pressure, tiltX, tiltY, alphaLock, clip, onTileTouch);
+}
+}
+
 void BrushEngine::stampDab(SparseTileGrid& grid,
                   const BrushSettings& b,
                   float cx, float cy,
@@ -239,53 +400,12 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     }
     effSize *= std::clamp(sizeScale, 0.05f, 4.0f); // stroke-end taper (queued dabs)
     const uint32_t thisDab = dabCounter_++;
-    const BrushTipBitmap* dabTip = nullptr;
     std::shared_ptr<const BrushTipBitmap> dabTipHolder;
-    if (b.customTips.size() > 1) {
-        size_t idx;
-        if (b.patternSequential) {
-            idx = static_cast<size_t>(thisDab % b.customTips.size());
-        } else {
-            idx = static_cast<size_t>(nextRand01() * static_cast<float>(b.customTips.size()));
-            if (idx >= b.customTips.size()) idx = b.customTips.size() - 1;
-        }
-        dabTipHolder = b.customTips[idx];
-        dabTip = dabTipHolder.get();
-    } else if (!b.customTips.empty()) {
-        dabTipHolder = b.customTips[0];
-        dabTip = dabTipHolder.get();
-    }
-    if ((!dabTip || !dabTip->valid()) && b.customTip && b.customTip->valid()) {
-        dabTipHolder = b.customTip;
-        dabTip = dabTipHolder.get();
-    }
+    const BrushTipBitmap* dabTip = nullptr;
+    resolveDabTip(b, thisDab, dabTipHolder, dabTip);
     const bool hasCustomTip = dabTip != nullptr && dabTip->valid();
     float radius = std::max(0.5f, effSize * 0.5f);
-    float effAlpha = 0.0f;
-    if (isGraphiteTip(b.tip)) {
-        float pDark = b.pressureOpacity ? (0.14f + 0.86f * std::pow(pCurved, 0.95f)) : 0.92f;
-        float targetPerceptual = std::clamp(b.opacity * b.flow * pDark, 0.0f, 0.97f);
-        float targetLinear = 1.0f - std::pow(1.0f - targetPerceptual, 2.2f);
-        float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
-        float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
-        effAlpha = 1.0f - std::pow(1.0f - std::clamp(targetLinear, 0.0f, 0.995f), 1.0f / overlapCount);
-    } else {
-        const float pAlpha = b.pressureOpacity
-            ? (std::clamp(b.pressureOpacityMin, 0.0f, 1.0f) +
-               (std::clamp(b.pressureOpacityMax, b.pressureOpacityMin, 1.0f) -
-                std::clamp(b.pressureOpacityMin, 0.0f, 1.0f)) * pCurved)
-            : 1.0f;
-        const float target = std::clamp(b.opacity * b.flow * pAlpha, 0.0f, 0.995f);
-        if (b.blendByDarken) {
-            // CSP "Blend brush tips with Darken": overlapping dabs keep the strongest
-            // tip alpha instead of multiplying, so a soft tip stays soft.
-            const float effStep = std::max(0.75f, effSize * std::clamp(b.spacing, 0.04f, 1.5f));
-            const float overlapCount = std::max(1.0f, (effSize * 0.75f) / effStep);
-            effAlpha = 1.0f - std::pow(1.0f - target, 1.0f / overlapCount);
-        } else {
-            effAlpha = target;
-        }
-    }
+    float effAlpha = computeEffAlpha(b, pCurved, effSize);
     if (effAlpha <= 0.0005f) return;
 
     // Apply optional scatter
@@ -296,39 +416,7 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
         cy += ry;
     }
 
-    float angleRad = effectiveAngleRad(b, tiltX, tiltY, dirRad_, initDirRad_,
-                                       barrelRad, hasBarrel);
-    const bool tiltDrivesAngle =
-        (b.tiltAngle || isGraphiteTip(b.tip)) &&
-        (std::abs(tiltX) > 0.01f || std::abs(tiltY) > 0.01f);
-    const bool controllerDrivesAngle = tiltDrivesAngle ||
-        (b.barrelAngle && hasBarrel) ||
-        std::abs(b.directionRotation) > 0.0001f || b.initialDirection ||
-        b.angleFadeSteps > 0 || b.angleSweep != 0;
-    if (!controllerDrivesAngle &&
-        (b.tip == BrushTipKind::GraphitePencil || b.tip == BrushTipKind::Graphite6B)) {
-        // Organic nib rotation jitter so the rocky silhouette never repeats uniformly
-        angleRad += nextRand01() * 6.2831853f;
-    }
-    if (b.angleFadeSteps > 0) {
-        // Photoshop angle Fade: one full turn across the fade steps, then holds.
-        const float t = std::clamp(static_cast<float>(thisDab) /
-                                   static_cast<float>(b.angleFadeSteps), 0.0f, 1.0f);
-        angleRad += t * 6.2831853f;
-    }
-    if (b.angleSweep == 1) {
-        // Photoshop angle control = Pen Pressure: sweep a full turn by pressure.
-        const float lo = std::clamp(b.angleSweepMin, 0.0f, 1.0f);
-        angleRad += (lo + (1.0f - lo) * pCurved) * 6.2831853f;
-    } else if (b.angleSweep == 2 && hasWheel) {
-        // Photoshop angle control = Stylus Wheel: sweep a full turn by the wheel.
-        const float lo = std::clamp(b.angleSweepMin, 0.0f, 1.0f);
-        angleRad += (lo + (1.0f - lo) * std::clamp(wheel, 0.0f, 1.0f)) * 6.2831853f;
-    }
-    if (b.randomRotation > 0.0001f) {
-        // CSP "rotation: random" brushes rotate every dab so patterns never line up
-        angleRad += nextRand01() * 6.2831853f * b.randomRotation;
-    }
+    float angleRad = resolveAngleRad(b, tiltX, tiltY, barrelRad, hasBarrel, wheel, hasWheel, pCurved, thisDab);
     float cosA = std::cos(-angleRad);
     float sinA = std::sin(-angleRad);
     float roundness = effectiveRoundness(b, tiltX, tiltY);
@@ -346,30 +434,7 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     // (Pen Pressure curve, or Fade step growth from MinimumDepth to Depth), reduced
     // by Depth Jitter and floored at MinimumDepth%. Without Texture Each Tip: static.
     const bool hasTexture = b.texture && b.texture->valid();
-    float texDepth01 = 0.0f;
-    if (hasTexture) {
-        float depthFrac = std::clamp(b.textureDepthPct / 100.0f, 0.0f, 1.0f);
-        if (b.textureEachTip &&
-            (b.textureDepthControl == 1 || b.textureDepthControl == 2 ||
-             b.textureDepthJitterPct > 0.0f)) {
-            const float min01 = std::clamp(b.textureMinDepthPct / 100.0f, 0.0f, 1.0f);
-            float cv = 1.0f; // Off
-            if (b.textureDepthControl == 2) {
-                cv = pCurved;
-            } else if (b.textureDepthControl == 1) { // Fade: grows min -> depth over steps
-                const float steps = static_cast<float>(std::max(b.textureFadeSteps, 1));
-                cv = std::clamp(static_cast<float>(dabIndex_) / steps, 0.0f, 1.0f);
-            }
-            float scalar = min01 + (1.0f - min01) * cv;
-            if (b.textureDepthJitterPct > 0.0f) {
-                const float jit = std::clamp(b.textureDepthJitterPct / 100.0f, 0.0f, 1.0f);
-                scalar = std::max(min01, scalar * (1.0f - jit * nextRand01()));
-            }
-            depthFrac *= scalar;
-        }
-        texDepth01 = std::clamp(depthFrac, 0.0f, 1.0f);
-        ++dabIndex_;
-    }
+    const float texDepth01 = textureDepthForDab(b, pCurved);
     const bool texLegacyTip = hasCustomTip || b.tip == BrushTipKind::HardRound ||
                               b.hardness >= 1.0f;
 
@@ -542,34 +607,7 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
         }
     }
 
-    // Dual brush: stamp the second tip at the same centre. Sequential SrcOver
-    // is the exact combined-alpha result for Normal mode with a shared ink
-    // colour; other authored blend modes are approximated by the sequence.
-    if (b.dualTip && b.dualTip->valid()) {
-        BrushSettings ds = b;
-        ds.dualTip.reset();
-        ds.customTip = b.dualTip;
-        ds.customTips.clear();
-        ds.tip = BrushTipKind::SoftRound;
-        if (b.dualSize > 0.0f) ds.size = b.dualSize;
-        ds.angleDeg = b.dualAngleDeg;
-        ds.roundness = std::clamp(b.dualRoundness, 0.1f, 1.0f);
-        ds.texture.reset();
-        ds.randomRotation = 0.0f;
-        ds.sizeJitter = 0.0f;
-        ds.scatter = 0.0f;
-        ds.taperInPx = 0.0f;
-        ds.taperOutPx = 0.0f;
-        ds.taperOutRatio = 1.0f;
-        ds.directionRotation = 0.0f;
-        ds.initialDirection = false;
-        ds.barrelAngle = false;
-        ds.tiltAngle = false;
-        ds.angleSweep = 0;
-        ds.angleFadeSteps = 0;
-        ds.patternSequential = false;
-        stampDab(grid, ds, cx, cy, pressure, tiltX, tiltY, alphaLock, clip, onTileTouch);
-    }
+    stampDualTip(grid, b, cx, cy, pressure, tiltX, tiltY, alphaLock, clip, onTileTouch);
 }
 
 void BrushEngine::strokeTo(SparseTileGrid& grid,

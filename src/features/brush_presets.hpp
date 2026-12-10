@@ -1,6 +1,5 @@
 #pragma once
 #include "core/brush_engine.hpp"
-#include "imgui.h"
 #include <array>
 #include <memory>
 
@@ -216,27 +215,6 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.taperOutPx = p.taperOutPx;
     brush.taperOutRatio = p.taperOutRatio;
     brush.patternSequential = p.patternSequential;
-}
-
-inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {
-    ImGui::TextDisabled("STUDIO BRUSHES");
-    const auto& presets = studioBrushPresets();
-    float availW = ImGui::GetContentRegionAvail().x;
-    float btnW = std::max(90.0f, (availW - ImGui::GetStyle().ItemSpacing.x) * 0.5f);
-    for (size_t i = 0; i < presets.size(); ++i) {
-        if (i % 2 != 0) ImGui::SameLine();
-        bool selected = (static_cast<int>(i) == activePresetIdx);
-        if (selected) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.149f, 0.502f, 0.922f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.98f, 0.99f, 1.0f));
-        }
-        if (ImGui::Button(presets[i].name, ImVec2(btnW, 25.0f))) {
-            applyPresetToBrush(presets[i], brush);
-            isEraserTool = presets[i].eraser;
-            activePresetIdx = static_cast<int>(i);
-        }
-        if (selected) ImGui::PopStyleColor(2);
-    }
 }
 
 } // namespace canvas::features

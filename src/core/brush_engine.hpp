@@ -172,6 +172,17 @@ private:
     // is unchanged while edges gain true area coverage.
     static float evalTipMask(BrushTipKind tip, float rx, float ry, float dist, float hardness, float pressure, int32_t px, int32_t py, float subX = 0.0f, float subY = 0.0f) noexcept;
 
+    void resolveDabTip(const BrushSettings& b, uint32_t thisDab,
+                       std::shared_ptr<const BrushTipBitmap>& holder, const BrushTipBitmap*& tip);
+    static float computeEffAlpha(const BrushSettings& b, float pCurved, float effSize);
+    float resolveAngleRad(const BrushSettings& b, float tiltX, float tiltY,
+                          float barrelRad, bool hasBarrel, float wheel, bool hasWheel,
+                          float pCurved, uint32_t thisDab);
+    float textureDepthForDab(const BrushSettings& b, float pCurved);
+    void stampDualTip(SparseTileGrid& grid, const BrushSettings& b, float cx, float cy,
+                      float pressure, float tiltX, float tiltY, bool alphaLock,
+                      const ClipRect& clip, const TileTouchCallback& onTileTouch);
+
     float nextRand01() noexcept;
 
     bool active_ = false;

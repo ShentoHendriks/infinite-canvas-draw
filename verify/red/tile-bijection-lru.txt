@@ -1,1 +1,0 @@
-FAIL world <-> tile bijection broken for (-1,-1): got (255,255)
