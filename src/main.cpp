@@ -510,8 +510,11 @@ int main(int argc, char** argv) {
             const auto& defaultPresets = canvas::features::studioBrushPresets();
             if (state.customPresetBrushes[0].customTip == nullptr &&
                 defaultPresets[0].customTip != nullptr) {
-                state.customPresetBrushes[0].customTip = defaultPresets[0].customTip;
-                state.customPresetBrushes[0].tip = defaultPresets[0].tip;
+                canvas::BrushSettings& hb = state.customPresetBrushes[0];
+                const float savedSize = hb.size;
+                const bool oldDefaultSize = std::abs(savedSize - 10.0f) < 0.01f;
+                canvas::features::applyPresetToBrush(defaultPresets[0], hb);
+                if (!oldDefaultSize) hb.size = savedSize;
             }
             state.brush = state.customPresetBrushes[static_cast<size_t>(state.activePresetIdx)];
         }

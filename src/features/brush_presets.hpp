@@ -20,11 +20,17 @@ struct BrushPreset {
     float pressureGamma;
     std::shared_ptr<const BrushTipBitmap> customTip;
     bool pencil = false; // pencil-category hint for custom-tip presets
+    float pressureOpacityMin = 0.08f;
+    float pressureOpacityMax = 1.0f;
+    float pressureSizeMin = 0.18f;
+    float pressureSizeMax = 1.0f;
+    bool blendByDarken = false;
 };
 
 inline std::array<BrushPreset, 9>& mutableStudioBrushPresets() noexcept {
     static std::array<BrushPreset, 9> kPresets = {{
-        {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.96f, 0.88f, 0.08f, 0.00f, 0.16f, false, 1.05f, {}, true},
+        {"HB Sketch",   BrushTipKind::GraphitePencil,   4.0f, 0.55f, 0.95f, 0.75f, 0.12f, 0.00f, 0.16f, false, 1.50f,
+         {}, true, 0.01f, 1.00f, 0.10f, 1.00f, true},
         {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.18f, false, 1.00f},
         {"0.5 Mech",    BrushTipKind::GraphiteMech,     5.0f, 0.82f, 0.98f, 0.92f, 0.08f, 0.00f, 0.24f, false, 1.08f},
         {"Inker",       BrushTipKind::HardRound,       12.0f, 0.95f, 1.00f, 1.00f, 0.08f, 0.00f, 0.40f, false, 1.00f},
@@ -63,6 +69,11 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.stabilizer = p.stabilizer;
     brush.eraser = p.eraser;
     brush.pressureGamma = p.pressureGamma;
+    brush.pressureOpacityMin = p.pressureOpacityMin;
+    brush.pressureOpacityMax = p.pressureOpacityMax;
+    brush.pressureSizeMin = p.pressureSizeMin;
+    brush.pressureSizeMax = p.pressureSizeMax;
+    brush.blendByDarken = p.blendByDarken;
 }
 
 inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {
