@@ -95,7 +95,7 @@ struct StudioState {
     int lastPenPresetIdx = 3;
     int lastBrushPresetIdx = 4;
     int lastEraserPresetIdx = 7;
-    BrushSettings customPresetBrushes[9]{};
+    BrushSettings customPresetBrushes[10]{};
     bool customPresetsInitialized = false;
     float layersPanelWidth = 250.0f;
     int renamingLayerIdx = -1;

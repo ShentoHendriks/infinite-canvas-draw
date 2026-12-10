@@ -10,6 +10,7 @@
 #include "features/brush_import.hpp"
 #include "io/project_io.hpp"
 #include <zstd.h>
+#include <zlib.h>
 #include <stb_image_write.h>
 #include <chrono>
 #include <cmath>
@@ -291,6 +292,63 @@ int main() {
               abrBrushes[0].settings.customTip->alpha[3] == 255,
               "ABR grayscale tip is converted to alpha");
 
+        // ABR descriptor dynamics: Pen Pressure size/paint dynamics, minimum diameter and
+        // authored smoothing (the configuration a real Photoshop ink brush ships with).
+        {
+            auto putStr = [](std::vector<uint8_t>& b, const char* s) {
+                while (*s) b.push_back(static_cast<uint8_t>(*s++));
+            };
+            auto putDouble = [&](std::vector<uint8_t>& b, double v) {
+                uint64_t bits = 0;
+                std::memcpy(&bits, &v, sizeof(bits));
+                for (int i = 7; i >= 0; --i) b.push_back(static_cast<uint8_t>(bits >> (i * 8)));
+            };
+            auto putLong = [](std::vector<uint8_t>& b, int32_t v) { be32(b, static_cast<uint32_t>(v)); };
+            std::vector<uint8_t> dynDesc;
+            auto putDyn = [&](const char* obj, int32_t control, double minPct) {
+                putStr(dynDesc, obj); putStr(dynDesc, "Objc");
+                putStr(dynDesc, "bVTylong"); putLong(dynDesc, control);
+                putStr(dynDesc, "jitterUntF#Prc"); putDouble(dynDesc, 0.0);
+                putStr(dynDesc, "Mnm UntF#Prc"); putDouble(dynDesc, minPct);
+            };
+            putStr(dynDesc, "DmtrUntF#Pxl"); putDouble(dynDesc, 10.0);
+            putStr(dynDesc, "SpcnUntF#Prc"); putDouble(dynDesc, 5.0);
+            putStr(dynDesc, "minimumDiameterUntF#Prc"); putDouble(dynDesc, 66.0);
+            putDyn("szVr", 2, 0.0);
+            putDyn("angleDynamics", 6, 0.0);
+            putDyn("prVr", 2, 60.0);
+            putDyn("opVr", 2, 0.0);
+            putStr(dynDesc, "useScatterbool"); dynDesc.push_back(0);
+            putStr(dynDesc, "usePressureOverridesSizebool"); dynDesc.push_back(0);
+            putStr(dynDesc, "usePressureOverridesOpacitybool"); dynDesc.push_back(0);
+            putStr(dynDesc, "flowlong"); putLong(dynDesc, 100);
+            putStr(dynDesc, "Opctlong"); putLong(dynDesc, 100);
+            putStr(dynDesc, "toolOptionsObjc");
+            putStr(dynDesc, "smoothingbool"); dynDesc.push_back(1);
+            putStr(dynDesc, "smoothingValuedoub"); putDouble(dynDesc, 0.0);
+
+            std::vector<uint8_t> abrDyn = abr;
+            abrDyn.insert(abrDyn.end(), {'8', 'B', 'I', 'M', 'd', 'e', 's', 'c'});
+            be32(abrDyn, static_cast<uint32_t>(dynDesc.size()));
+            abrDyn.insert(abrDyn.end(), dynDesc.begin(), dynDesc.end());
+            std::string abrDynPath = (tmpDir / "dyn.abr").string();
+            { std::ofstream f(abrDynPath, std::ios::binary); f.write(reinterpret_cast<const char*>(abrDyn.data()), abrDyn.size()); }
+            auto dynBrushes = canvas::features::importBrushFile(abrDynPath);
+            CHECK(dynBrushes.size() == 1, "ABR with descriptor dynamics imports");
+            if (!dynBrushes.empty()) {
+                const BrushSettings& ds = dynBrushes[0].settings;
+                CHECK(ds.pressureSize && std::abs(ds.pressureSizeMin - 0.66f) < 0.01f,
+                      "Size dynamics (Pen Pressure) + minimum diameter map to pressureSizeMin");
+                CHECK(ds.pressureOpacity && std::abs(ds.pressureOpacityMin - 0.05f) < 0.01f,
+                      "Paint dynamics (Pen Pressure) map to pressureOpacityMin");
+                CHECK(ds.blendByDarken,
+                      "Pressure-driven opacity imports with the Photoshop opacity-cap accumulation");
+                CHECK(std::abs(ds.stabilizer) < 0.001f, "Authored smoothing value 0 maps to stabilizer 0");
+                CHECK(std::abs(ds.size - 10.0f) < 0.01f && std::abs(ds.spacing - 0.05f) < 0.001f,
+                      "Descriptor diameter/spacing still applied with dynamics present");
+            }
+        }
+
         // Clip Studio .sut brushes are SQLite containers; the brush tip PNG is embedded.
         const int tw = 8, th = 8;
         std::vector<uint8_t> tipPixels(static_cast<size_t>(tw) * th * 4, 255);
@@ -338,6 +396,201 @@ int main() {
                   extracted == pngBytes,
                   "SUT TAR thumbnail extraction returns the embedded PNG");
         }
+
+#ifdef _WIN32
+        // Full-resolution CSP tile extraction: synthesize a real .sut (SQLite + TAR +
+        // C2F layer with counter-grid + zlib tiles) and verify the importer rebuilds the
+        // 512x512 tip from tiles instead of falling back to the 64px thumbnail.
+        {
+            auto patternAt = [](int x, int y) -> uint8_t {
+                const double dx = x - 256.0, dy = y - 256.0;
+                const double d = std::sqrt(dx * dx + dy * dy);
+                double v = (255.0 - d * 1.5) / 16.0;
+                v = std::clamp(std::floor(v) * 16.0, 0.0, 255.0);
+                return static_cast<uint8_t>(v);
+            };
+            std::vector<std::vector<uint8_t>> tileStreams;
+            for (int ty = 0; ty < 2; ++ty) {
+                for (int tx = 0; tx < 2; ++tx) {
+                    std::vector<uint8_t> raw(131072);
+                    for (int y = 0; y < 256; ++y) {
+                        for (int x = 0; x < 256; ++x) {
+                            const uint8_t a = patternAt(tx * 256 + x, ty * 256 + y);
+                            raw[static_cast<size_t>(y) * 256 + x] = a;
+                            raw[65536 + static_cast<size_t>(y) * 256 + x] = static_cast<uint8_t>(255 - a);
+                        }
+                    }
+                    uLongf bound = compressBound(static_cast<uLong>(raw.size()));
+                    std::vector<uint8_t> comp(bound);
+                    if (compress2(comp.data(), &bound, raw.data(),
+                                  static_cast<uLong>(raw.size()), 9) == Z_OK) {
+                        comp.resize(bound);
+                        tileStreams.push_back(std::move(comp));
+                    }
+                }
+            }
+            bool tilesFit = tileStreams.size() == 4;
+            for (const auto& ts : tileStreams) tilesFit = tilesFit && ts.size() < 3900;
+            CHECK(tilesFit, "Synthetic CSP tiles compress into single grid cells");
+
+            auto buildSut = [&](bool withGrid, const std::string& outPath) -> bool {
+                const size_t S = 4096, RES = 100;
+                std::vector<uint8_t> d2(140000, 0xAB);
+                // Minimal preview PNG header (signature + IHDR 512x512) at the payload
+                // start, mirroring real .layer files; the importer reads canvas size here.
+                {
+                    const uint8_t pngSig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+                    std::memcpy(d2.data(), pngSig, 8);
+                    d2[11] = 13;
+                    std::memcpy(d2.data() + 12, "IHDR", 4);
+                    d2[16] = 0; d2[17] = 0; d2[18] = 2; d2[19] = 0; // width 512 BE
+                    d2[20] = 0; d2[21] = 0; d2[22] = 2; d2[23] = 0; // height 512 BE
+                    d2[24] = 8;
+                    d2[25] = 6;
+                }
+                if (withGrid) {
+                    for (size_t p = RES, v = 20; p + 4 <= d2.size(); p += S, ++v) {
+                        d2[p] = 0; d2[p + 1] = 0;
+                        d2[p + 2] = static_cast<uint8_t>(v >> 8);
+                        d2[p + 3] = static_cast<uint8_t>(v);
+                    }
+                    size_t at = RES + 100;
+                    for (const auto& ts : tileStreams) {
+                        if (at + ts.size() >= d2.size()) return false;
+                        std::memcpy(d2.data() + at, ts.data(), ts.size());
+                        at += 12288;
+                    }
+                }
+                // C2F envelope: sig + HEAD + dATA(dummy) + dATA(d2) + TAIL.
+                std::vector<uint8_t> layer = {0x89, 'C', '2', 'F', 0x0D, 0x0A, 0x1A, 0x0A};
+                auto chunk = [&](const char* type, const std::vector<uint8_t>& payload) {
+                    const uint32_t len = static_cast<uint32_t>(payload.size());
+                    for (int i = 0; i < 4; ++i) layer.push_back(static_cast<uint8_t>(len >> (8 * i)));
+                    for (int i = 0; i < 4; ++i) layer.push_back(static_cast<uint8_t>(type[i]));
+                    layer.insert(layer.end(), payload.begin(), payload.end());
+                    layer.insert(layer.end(), 4, 0); // CRC (parser ignores it)
+                };
+                chunk("HEAD", {});
+                chunk("dATA", std::vector<uint8_t>(16, 1));
+                chunk("dATA", d2);
+                chunk("TAIL", {});
+                // Thumbnail PNG (64x64 sampling of the same pattern).
+                std::vector<uint8_t> thumbPx(64u * 64u * 4u, 255);
+                for (int y = 0; y < 64; ++y) {
+                    for (int x = 0; x < 64; ++x) {
+                        thumbPx[(static_cast<size_t>(y) * 64 + x) * 4 + 3] = patternAt(x * 8 + 4, y * 8 + 4);
+                    }
+                }
+                const std::string thumbPath = (tmpDir / "csp_thumb.png").string();
+                if (stbi_write_png(thumbPath.c_str(), 64, 64, 4, thumbPx.data(), 64 * 4) == 0) return false;
+                const std::vector<uint8_t> thumbBytes = readAllBytes(thumbPath);
+                // TAR with thumbnail + layer entries.
+                std::vector<uint8_t> tar;
+                auto addEntry = [&](const char* name, const std::vector<uint8_t>& data) {
+                    std::vector<uint8_t> hdr(512, 0);
+                    std::memcpy(hdr.data(), name, std::strlen(name));
+                    char octal[12];
+                    std::snprintf(octal, sizeof(octal), "%011o", static_cast<unsigned>(data.size()));
+                    std::memcpy(hdr.data() + 124, octal, 11);
+                    hdr[156] = '0';
+                    tar.insert(tar.end(), hdr.begin(), hdr.end());
+                    tar.insert(tar.end(), data.begin(), data.end());
+                    while (tar.size() % 512 != 0) tar.push_back(0);
+                };
+                addEntry("thumbnail/thumbnail.png", thumbBytes);
+                addEntry("data/material_0.layer", layer);
+                tar.insert(tar.end(), 1024, 0);
+                // SQLite container via the system winsqlite3 (same DLL the importer uses).
+                HMODULE lib = LoadLibraryA("winsqlite3.dll");
+                if (!lib) lib = LoadLibraryA("sqlite3.dll");
+                if (!lib) return false;
+                using OpenFn = int(*)(const char*, void**, int, const char*);
+                using ExecFn = int(*)(void*, const char*, void*, void*, char**);
+                using PrepareFn = int(*)(void*, const char*, int, void**, const char**);
+                using BindBlobFn = int(*)(void*, int, const void*, int, void*);
+                using BindDoubleFn = int(*)(void*, int, double);
+                using StepFn = int(*)(void*);
+                using FinalizeFn = int(*)(void*);
+                using CloseFn = int(*)(void*);
+                auto openFn = reinterpret_cast<OpenFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_open_v2")));
+                auto execFn = reinterpret_cast<ExecFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_exec")));
+                auto prepareFn = reinterpret_cast<PrepareFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_prepare_v2")));
+                auto bindBlobFn = reinterpret_cast<BindBlobFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_bind_blob")));
+                auto bindDoubleFn = reinterpret_cast<BindDoubleFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_bind_double")));
+                auto stepFn = reinterpret_cast<StepFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_step")));
+                auto finalizeFn = reinterpret_cast<FinalizeFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_finalize")));
+                auto closeFn = reinterpret_cast<CloseFn>(reinterpret_cast<void*>(GetProcAddress(lib, "sqlite3_close")));
+                if (!openFn || !execFn || !prepareFn || !bindBlobFn || !bindDoubleFn || !stepFn || !finalizeFn || !closeFn) {
+                    FreeLibrary(lib);
+                    return false;
+                }
+                void* db = nullptr;
+                if (openFn(outPath.c_str(), &db, 0x00000006, nullptr) != 0 || !db) { FreeLibrary(lib); return false; }
+                auto execSql = [&](const char* sql) {
+                    return execFn(db, sql, nullptr, nullptr, nullptr) == 0;
+                };
+                bool ok = execSql("CREATE TABLE Node(_PW_ID INTEGER PRIMARY KEY, NodeName TEXT);") &&
+                          execSql("CREATE TABLE Variant(_PW_ID INTEGER PRIMARY KEY, BrushSize REAL, BrushInterval REAL, "
+                                  "Opacity REAL, BrushFlow REAL, BrushHardness REAL, BrushRotation REAL, "
+                                  "BrushRotationRandomScale REAL, BrushBlur REAL, BrushThickness REAL, "
+                                  "BrushUsePatternImage REAL, BrushPatternImageArray BLOB, "
+                                  "BrushBlendPatternByDarken REAL, BrushSizeEffector BLOB, BrushOpacityEffector BLOB);") &&
+                          execSql("CREATE TABLE MaterialFile(_PW_ID INTEGER PRIMARY KEY, FileData BLOB, CatalogPath TEXT);") &&
+                          execSql("INSERT INTO Node VALUES(1,'SyntheticCSP');");
+                if (ok) {
+                    void* stmt = nullptr;
+                    ok = prepareFn(db, "INSERT INTO Variant VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?);", -1, &stmt, nullptr) == 0 && stmt;
+                    if (ok) {
+                        const double vals[] = {100.0, 10.0, 100.0, 100.0, 100.0, 0.0, 0.0, 0.0, 100.0, 0.0};
+                        for (int i = 0; i < 10; ++i) bindDoubleFn(stmt, i + 1, vals[i]);
+                        bindBlobFn(stmt, 11, nullptr, 0, reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+                        bindDoubleFn(stmt, 12, 0.0);
+                        bindBlobFn(stmt, 13, nullptr, 0, reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+                        bindBlobFn(stmt, 14, nullptr, 0, reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+                        ok = stepFn(stmt) == 101;
+                        finalizeFn(stmt);
+                    }
+                }
+                if (ok) {
+                    void* stmt = nullptr;
+                    ok = prepareFn(db, "INSERT INTO MaterialFile VALUES(1,?,'0123456789abcdef0123456789abcdefABCD');",
+                                   -1, &stmt, nullptr) == 0 && stmt;
+                    if (ok) {
+                        bindBlobFn(stmt, 1, tar.data(), static_cast<int>(tar.size()),
+                                   reinterpret_cast<void*>(static_cast<intptr_t>(-1)));
+                        ok = stepFn(stmt) == 101;
+                        finalizeFn(stmt);
+                    }
+                }
+                closeFn(db);
+                FreeLibrary(lib);
+                return ok;
+            };
+
+            if (tilesFit) {
+                const std::string fullPath = (tmpDir / "fullres.sut").string();
+                CHECK(buildSut(true, fullPath), "Synthetic full-res SUT built");
+                auto fullBrushes = canvas::features::importBrushFile(fullPath);
+                CHECK(fullBrushes.size() == 1 && fullBrushes[0].settings.customTip &&
+                      fullBrushes[0].settings.customTip->width == 512 &&
+                      fullBrushes[0].settings.customTip->height == 512,
+                      "CSP full-res tile tip reconstructs at 512x512");
+                if (!fullBrushes.empty() && fullBrushes[0].settings.customTip &&
+                    fullBrushes[0].settings.customTip->width == 512) {
+                    const auto& tip = fullBrushes[0].settings.customTip;
+                    CHECK(tip->alpha[static_cast<size_t>(256) * 512 + 256] > 200,
+                          "Full-res tip center is opaque");
+                    CHECK(tip->alpha[0] == 0, "Full-res tip corner is transparent");
+                }
+                const std::string thumbPath2 = (tmpDir / "thumbonly.sut").string();
+                CHECK(buildSut(false, thumbPath2), "Synthetic thumbnail-only SUT built");
+                auto thumbBrushes = canvas::features::importBrushFile(thumbPath2);
+                CHECK(thumbBrushes.size() == 1 && thumbBrushes[0].settings.customTip &&
+                      thumbBrushes[0].settings.customTip->width == 64,
+                      "CSP import falls back to thumbnail without tile grid");
+            }
+        }
+#endif
 
         // Pattern tips + per-dab random rotation (CSP brush-pattern behavior).
         {
@@ -459,6 +712,181 @@ int main() {
         brushEngine.stampDab(brushDoc.activeLayer().grid, bs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
         CHECK(brushDoc.activeLayer().grid.getPixel(20, 16).a != 0, "Imported brush tip stamps pixels");
 
+        // Small-size downscale filtering: a 1px-stripe tip at brush size 4 must area-average
+        // to ~50% gray instead of point-sampling into black/white strands.
+        {
+            auto stripeTip = std::make_shared<BrushTipBitmap>();
+            stripeTip->width = 32;
+            stripeTip->height = 32;
+            stripeTip->alpha.resize(32u * 32u);
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    stripeTip->alpha[static_cast<size_t>(y) * 32 + x] = (x % 2 == 0) ? 255 : 0;
+            Document smallDoc;
+            BrushEngine smallEngine;
+            BrushSettings sbs;
+            sbs.tip = BrushTipKind::SoftRound;
+            sbs.customTip = stripeTip;
+            sbs.size = 4.0f;
+            sbs.opacity = 1.0f;
+            sbs.flow = 1.0f;
+            smallEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+            smallEngine.stampDab(smallDoc.activeLayer().grid, sbs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
+            const float centerA = halfToFloat(smallDoc.activeLayer().grid.getPixel(16, 16).a);
+            CHECK(centerA > 0.25f && centerA < 0.75f,
+                  "Small-size tip stamp area-averages instead of aliasing into strands");
+        }
+
+        // ABR texture pattern (patt section) + texture descriptor parameters.
+        {
+            auto putU32At = [](std::vector<uint8_t>& b, size_t pos, uint32_t v) {
+                b[pos] = static_cast<uint8_t>(v >> 24);
+                b[pos + 1] = static_cast<uint8_t>(v >> 16);
+                b[pos + 2] = static_cast<uint8_t>(v >> 8);
+                b[pos + 3] = static_cast<uint8_t>(v);
+            };
+            std::vector<uint8_t> patt;
+            be32(patt, 0); // total length placeholder
+            be32(patt, 1); // pattern count
+            be32(patt, 3); // mode (RGB)
+            be16(patt, 4); be16(patt, 4); // width/height (u16)
+            be32(patt, 0); // name chars
+            patt.push_back(4);
+            for (char ch : {'g', 'u', 'i', 'd'}) patt.push_back(static_cast<uint8_t>(ch));
+            be32(patt, 3); // mode again
+            const size_t blockLenPos = patt.size();
+            be32(patt, 0); // block length placeholder
+            const size_t blockStart = patt.size();
+            be16(patt, 0); be16(patt, 0); be32(patt, 0); // compression/reserved
+            be32(patt, 4); be32(patt, 4); // width/height (u32)
+            be32(patt, 24); be32(patt, 1); be32(patt, 16); be32(patt, 8);
+            be32(patt, 0); be32(patt, 0); be32(patt, 4); be32(patt, 4); // bounds
+            be16(patt, 8); patt.push_back(0);
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) {
+                    const uint8_t v = x < 2 ? 0 : 255;
+                    patt.push_back(v); patt.push_back(v); patt.push_back(v);
+                }
+            putU32At(patt, blockLenPos, static_cast<uint32_t>(patt.size() - blockStart));
+            putU32At(patt, 0, static_cast<uint32_t>(patt.size() - 4));
+
+            auto putStr2 = [](std::vector<uint8_t>& b, const char* s) {
+                while (*s) b.push_back(static_cast<uint8_t>(*s++));
+            };
+            auto putDbl2 = [&](std::vector<uint8_t>& b, double v) {
+                uint64_t bits = 0;
+                std::memcpy(&bits, &v, sizeof(bits));
+                for (int i = 7; i >= 0; --i) b.push_back(static_cast<uint8_t>(bits >> (i * 8)));
+            };
+            std::vector<uint8_t> texDesc;
+            putStr2(texDesc, "DmtrUntF#Pxl"); putDbl2(texDesc, 10.0);
+            putStr2(texDesc, "useTexturebool"); texDesc.push_back(1);
+            putStr2(texDesc, "textureDepthUntF#Prc"); putDbl2(texDesc, 100.0);
+            putStr2(texDesc, "minimumDepthUntF#Prc"); putDbl2(texDesc, 0.0);
+            putStr2(texDesc, "textureScaleUntF#Prc"); putDbl2(texDesc, 100.0);
+            putStr2(texDesc, "textureBrightnesslong"); be32(texDesc, 0);
+            putStr2(texDesc, "textureContrastlong"); be32(texDesc, 0);
+            putStr2(texDesc, "textureBlendModeenum");
+            be32(texDesc, 0); putStr2(texDesc, "BlnM"); be32(texDesc, 0); putStr2(texDesc, "Nrml");
+            putStr2(texDesc, "IdntTEXT"); be32(texDesc, 5);
+            for (char ch : {'g', 'u', 'i', 'd'}) { texDesc.push_back(0); texDesc.push_back(static_cast<uint8_t>(ch)); }
+            texDesc.push_back(0); texDesc.push_back(0);
+            putStr2(texDesc, "protectTexturebool"); texDesc.push_back(1);
+            putStr2(texDesc, "InvTbool"); texDesc.push_back(0);
+
+            std::vector<uint8_t> abrTex = abr;
+            abrTex.insert(abrTex.end(), {'8', 'B', 'I', 'M', 'p', 'a', 't', 't'});
+            be32(abrTex, static_cast<uint32_t>(patt.size()));
+            abrTex.insert(abrTex.end(), patt.begin(), patt.end());
+            abrTex.insert(abrTex.end(), {'8', 'B', 'I', 'M', 'd', 'e', 's', 'c'});
+            be32(abrTex, static_cast<uint32_t>(texDesc.size()));
+            abrTex.insert(abrTex.end(), texDesc.begin(), texDesc.end());
+            std::string abrTexPath = (tmpDir / "tex.abr").string();
+            { std::ofstream f(abrTexPath, std::ios::binary); f.write(reinterpret_cast<const char*>(abrTex.data()), abrTex.size()); }
+            auto texBrushes = canvas::features::importBrushFile(abrTexPath);
+            CHECK(texBrushes.size() == 1 && texBrushes[0].settings.texture &&
+                  texBrushes[0].settings.texture->valid() &&
+                  texBrushes[0].settings.texture->width == 4 &&
+                  texBrushes[0].settings.texture->tileW == 4.0f &&
+                  std::abs(texBrushes[0].settings.textureDepthPct - 100.0f) < 0.01f,
+                  "ABR patt pattern + texture descriptor import onto brush settings");
+
+            // Engine modulation: black pattern columns erase the dab, white keep it.
+            if (!texBrushes.empty() && texBrushes[0].settings.texture) {
+                Document texDoc;
+                BrushEngine texEngine;
+                BrushSettings tbs = texBrushes[0].settings;
+                auto solidTip = std::make_shared<BrushTipBitmap>();
+                solidTip->width = 4;
+                solidTip->height = 4;
+                solidTip->alpha.assign(16u, 255);
+                tbs.customTip = solidTip;
+                tbs.size = 32.0f;
+                texEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+                texEngine.stampDab(texDoc.activeLayer().grid, tbs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f,
+                                   false, ClipRect{});
+                const float darkA = halfToFloat(texDoc.activeLayer().grid.getPixel(16, 16).a);
+                const float liteA = halfToFloat(texDoc.activeLayer().grid.getPixel(18, 16).a);
+                CHECK(darkA < 0.1f && liteA > 0.8f,
+                      "Texture pattern modulates dab alpha (black pattern = no ink)");
+            }
+
+            // Photoshop Height mode: result = clamp(12.5 * depth * dab - tex). At the
+            // Ballpoint-style depth of 7% with a solid dab and mid-gray texture this is
+            // still strong subtract-like grain, not a faint tint.
+            auto solidTexBrush = [](uint8_t gray) {
+                BrushSettings bs;
+                bs.tip = BrushTipKind::SoftRound; // custom-tip engine path
+                auto tip = std::make_shared<BrushTipBitmap>();
+                tip->width = 4; tip->height = 4; tip->alpha.assign(16u, 255);
+                bs.customTip = tip;
+                auto tex = std::make_shared<BrushTextureBitmap>();
+                tex->width = 1; tex->height = 1; tex->tileW = 1.0f; tex->tileH = 1.0f;
+                tex->rgb = {gray, gray, gray};
+                bs.texture = tex;
+                bs.textureBlendMode = static_cast<int>(BrushTextureBlend::Height);
+                bs.textureDepthPct = 7.0f;
+                bs.size = 32.0f;
+                bs.opacity = 1.0f;
+                bs.flow = 1.0f;
+                return bs;
+            };
+            {
+                Document hDoc;
+                BrushEngine hEngine;
+                BrushSettings hbs = solidTexBrush(77); // tex ~= 0.302
+                hEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+                hEngine.stampDab(hDoc.activeLayer().grid, hbs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f,
+                                 false, ClipRect{});
+                const float hA = halfToFloat(hDoc.activeLayer().grid.getPixel(16, 16).a);
+                // Photoshop Height: 12 * round255(0.07) * 1 - 0.302 = 0.847 - 0.302 = 0.545
+                CHECK(hA > 0.45f && hA < 0.72f, "Height texture mode follows clamp(w*dab - tex) at depth 7%");
+
+                Document wDoc;
+                BrushSettings wbs = solidTexBrush(255);
+                hEngine.beginStroke({16.0f, 16.0f, 1.0f, 0.0f, 0.0f});
+                hEngine.stampDab(wDoc.activeLayer().grid, wbs, 16.0f, 16.0f, 1.0f, 0.0f, 0.0f,
+                                 false, ClipRect{});
+                CHECK(halfToFloat(wDoc.activeLayer().grid.getPixel(16, 16).a) < 0.05f,
+                      "Height texture mode erases dab under white texture at depth 7%");
+
+                // Depth dynamics are absolute: MinimumDepth% -> Depth% by Pen Pressure.
+                // At p=0.5 with min 16 / depth 7, effective depth ~= 11.7% (w ~= 1.41), so
+                // most of the dab survives; a fraction-of-depth model would crush it.
+                Document dDoc;
+                BrushSettings dbs = solidTexBrush(77);
+                dbs.textureEachTip = true;
+                dbs.textureDepthControl = 2;
+                dbs.textureDepthPct = 7.0f;
+                dbs.textureMinDepthPct = 16.0f;
+                hEngine.beginStroke({16.0f, 16.0f, 0.5f, 0.0f, 0.0f});
+                hEngine.stampDab(dDoc.activeLayer().grid, dbs, 16.0f, 16.0f, 0.5f, 0.0f, 0.0f,
+                                 false, ClipRect{});
+                CHECK(halfToFloat(dDoc.activeLayer().grid.getPixel(16, 16).a) > 0.4f,
+                      "Texture depth dynamics lerp absolute MinimumDepth -> Depth by pressure");
+            }
+        }
+
         // Brush library persistence: tips, generated icon and settings round-trip.
         {
             const fs::path libDir = tmpDir / "brush_library";
@@ -476,6 +904,14 @@ int main() {
             libTip->alpha.assign(16u * 16u, 200);
             entry.settings.customTip = libTip;
             entry.settings.customTips = {libTip};
+            auto libTex = std::make_shared<canvas::BrushTextureBitmap>();
+            libTex->width = 2;
+            libTex->height = 2;
+            libTex->tileW = 17.0f;
+            libTex->tileH = 17.0f;
+            libTex->rgb.assign(12u, 128);
+            entry.settings.texture = libTex;
+            entry.settings.textureDepthPct = 42.0f;
 
             CHECK(canvas::persistBrushFiles(libDir.string(), entry),
                   "Brush library writes tip and icon files");
@@ -497,6 +933,12 @@ int main() {
             CHECK(!loaded.empty() && loaded[0].settings.customTips.size() == 1 &&
                   loaded[0].settings.customTips[0]->width == 16,
                   "Brush library restores the tip bitmap");
+            CHECK(!loaded.empty() && loaded[0].settings.texture &&
+                  loaded[0].settings.texture->valid() &&
+                  loaded[0].settings.texture->width == 2 &&
+                  std::abs(loaded[0].settings.texture->tileW - 17.0f) < 0.01f &&
+                  std::abs(loaded[0].settings.textureDepthPct - 42.0f) < 0.01f,
+                  "Brush library restores the texture pattern and depth");
         }
 
         // Straight-alpha round-trip: bright colored brush edges must not turn teal after reload.

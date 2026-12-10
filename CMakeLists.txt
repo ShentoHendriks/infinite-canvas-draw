@@ -52,6 +52,14 @@ FetchContent_Declare(
     SOURCE_SUBDIR build/cmake
 )
 
+# --- zlib (inflate for CSP tile extraction) ---
+FetchContent_Declare(
+    zlib
+    GIT_REPOSITORY https://github.com/madler/zlib.git
+    GIT_TAG v1.3.1
+    GIT_SHALLOW TRUE
+)
+
 # --- FreeType ---
 set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
 set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
@@ -91,7 +99,7 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
-FetchContent_MakeAvailable(SDL3 imgui nlohmann_json zstd freetype stb libwebp)
+FetchContent_MakeAvailable(SDL3 imgui nlohmann_json zstd freetype stb libwebp zlib)
 
 # --- Dear ImGui static library (with SDL3 + SDL_GPU3 backends) ---
 add_library(imgui_lib STATIC
@@ -127,6 +135,7 @@ target_link_libraries(canvas_engine PUBLIC
     libzstd_static
     freetype
     webp
+    zlibstatic
 )
 if(MSVC)
     target_compile_options(canvas_engine PRIVATE /W3 /permissive- /utf-8)
@@ -228,7 +237,10 @@ add_custom_command(TARGET infinite_canvas POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/assets/brushes/hb_sketch.abr"
         "$<TARGET_FILE_DIR:infinite_canvas>/assets/brushes/hb_sketch.abr"
-    COMMENT "Bundling fonts and the default HB Sketch brush"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/assets/brushes/ballpoint_pen.abr"
+        "$<TARGET_FILE_DIR:infinite_canvas>/assets/brushes/ballpoint_pen.abr"
+    COMMENT "Bundling fonts and the default HB Sketch and Ballpoint Pen brushes"
 )
 
 if(MSVC)

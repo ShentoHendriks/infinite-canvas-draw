@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace canvas {
@@ -37,6 +38,45 @@ struct BrushTipBitmap {
         return width > 0 && height > 0 &&
                alpha.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
     }
+};
+
+// RGB pattern tile for Photoshop brush textures (ABR "patt" section). The bitmap may be
+// pre-downscaled to its authored display scale; tileW/tileH give the on-canvas period
+// (original pattern size * texture scale) at which the tile repeats.
+struct BrushTextureBitmap {
+    int32_t width = 0;
+    int32_t height = 0;
+    std::vector<uint8_t> rgb; // width * height * 3, chunky RGB
+    float tileW = 0.0f;       // canvas pixels per tile repetition
+    float tileH = 0.0f;
+
+    bool valid() const noexcept {
+        return width > 0 && height > 0 && tileW > 0.0f && tileH > 0.0f &&
+               rgb.size() == static_cast<size_t>(width) * static_cast<size_t>(height) * 3u;
+    }
+};
+
+// Photoshop texture modes: blend-modes applied to the dab's alpha mask (not ink color),
+// with depth scaling the texture values toward white -- except Height/LinearHeight, where
+// depth scales the dab itself (see textureCombine). Codes follow the ABR BlnM enum.
+enum class BrushTextureBlend : int {
+    Normal = 0,       // Nrml
+    Multiply = 1,     // Mltp
+    Screen = 2,       // Scrn
+    Darken = 3,       // Drkn
+    Lighten = 4,      // Lghn
+    Overlay = 5,      // Ovrl
+    ColorDodge = 6,   // CDdg
+    ColorBurn = 7,    // CBrn
+    LinearDodge = 8,  // linearDodge
+    LinearBurn = 9,   // linearBurn
+    HardMix = 10,     // hardMix
+    Subtract = 11,    // Sbtr / blendSubtraction
+    Height = 12,      // Hght (ABR-only)
+    LinearHeight = 13, // linearHeight (ABR-only)
+    SoftLight = 14,   // SftL
+    HardLight = 15,   // HrdL
+    Dissolve = 16,    // Dslv
 };
 
 struct BrushSettings {
@@ -71,6 +111,23 @@ struct BrushSettings {
     float pressureOpacityMax = 1.0f;
     // CSP "Blend brush tips with Darken": overlapping tips do not multiply opacity.
     bool blendByDarken = false;
+
+    // Photoshop brush texture (ABR pattern): the pattern is blended with the dab's alpha
+    // mask per mode (see textureCombine). Sampling is canvas-anchored; Texture Each Tip
+    // applies the blend per dab (with depth dynamics), otherwise per stroke. Depth is a
+    // percentage; per-dab effective depth lerps MinimumDepth% -> Depth% by the depth
+    // control (Pen Pressure / Fade) with Depth Jitter.
+    std::shared_ptr<const BrushTextureBitmap> texture;
+    float textureDepthPct = 0.0f;
+    float textureMinDepthPct = 0.0f;
+    int textureDepthControl = 0; // Photoshop dynamics control (1 = Fade, 2 = Pen Pressure)
+    float textureDepthJitterPct = 0.0f;
+    int textureFadeSteps = 25;
+    int textureBlendMode = static_cast<int>(BrushTextureBlend::Normal);
+    float textureBrightness = 0.0f; // authored slider (-150..150)
+    float textureContrast = 0.0f;   // authored slider (-50..100)
+    bool textureInvert = false;
+    bool textureEachTip = false; // TxtC
 
     // Linear RGB color (darker CSP-matched graphite #141519)
     float colorR = srgbToLinear(0.08f);
@@ -107,6 +164,7 @@ public:
         active_ = true;
         smoothX_ = s.x;
         smoothY_ = s.y;
+        dabIndex_ = 0;
         lastSampleX_ = s.x;
         lastSampleY_ = s.y;
         lastPressure_ = std::clamp(s.pressure, 0.0f, 1.0f);
@@ -156,15 +214,19 @@ public:
             effSize *= std::max(0.25f, 1.0f + (nextRand01() * 2.0f - 1.0f) * b.sizeJitter);
         }
         const BrushTipBitmap* dabTip = nullptr;
+        std::shared_ptr<const BrushTipBitmap> dabTipHolder;
         if (b.customTips.size() > 1) {
             size_t idx = static_cast<size_t>(nextRand01() * static_cast<float>(b.customTips.size()));
             if (idx >= b.customTips.size()) idx = b.customTips.size() - 1;
-            dabTip = b.customTips[idx].get();
+            dabTipHolder = b.customTips[idx];
+            dabTip = dabTipHolder.get();
         } else if (!b.customTips.empty()) {
-            dabTip = b.customTips[0].get();
+            dabTipHolder = b.customTips[0];
+            dabTip = dabTipHolder.get();
         }
         if ((!dabTip || !dabTip->valid()) && b.customTip && b.customTip->valid()) {
-            dabTip = b.customTip.get();
+            dabTipHolder = b.customTip;
+            dabTip = dabTipHolder.get();
         }
         const bool hasCustomTip = dabTip != nullptr && dabTip->valid();
         float radius = std::max(0.5f, effSize * 0.5f);
@@ -232,6 +294,53 @@ public:
         const float maxDist = hasCustomTip ? 1.0f : (graphite ? 1.40f : 1.00f);
         const float boundR = radius * maxDist;
 
+        // Photoshop texture depth per dab: Minimum Depth is an absolute depth floor, so
+        // with Texture Each Tip the effective depth lerps MinimumDepth% -> Depth% by the
+        // depth control (Pen Pressure curve, or Fade step growth), with Depth Jitter
+        // reducing the control value per dab. Without Texture Each Tip: static Depth%.
+        const bool hasTexture = b.texture && b.texture->valid();
+        float texDepth01 = 0.0f;
+        if (hasTexture) {
+            float depthPct = b.textureDepthPct;
+            if (b.textureEachTip &&
+                (b.textureDepthControl == 1 || b.textureDepthControl == 2 ||
+                 b.textureDepthJitterPct > 0.0f)) {
+                float cv = 1.0f; // Off
+                if (b.textureDepthControl == 2) {
+                    cv = pCurved;
+                } else if (b.textureDepthControl == 1) { // Fade: grows min -> depth over steps
+                    const float steps = static_cast<float>(std::max(b.textureFadeSteps, 1));
+                    cv = std::clamp(static_cast<float>(dabIndex_) / steps, 0.0f, 1.0f);
+                }
+                if (b.textureDepthJitterPct > 0.0f) {
+                    const float jit = std::clamp(b.textureDepthJitterPct / 100.0f, 0.0f, 1.0f);
+                    cv *= (1.0f - jit * nextRand01());
+                }
+                depthPct = b.textureMinDepthPct + (b.textureDepthPct - b.textureMinDepthPct) * cv;
+            }
+            texDepth01 = std::clamp(depthPct / 100.0f, 0.0f, 1.0f);
+            ++dabIndex_;
+        }
+        const bool texLegacyTip = hasCustomTip || b.tip == BrushTipKind::HardRound ||
+                                  b.hardness >= 1.0f;
+
+        // Downscale filtering for custom tips: when one canvas pixel covers many tip
+        // pixels (small brush sizes), point sampling aliases the tip grain into broken
+        // strands. Area-average instead via a cached summed-area table. Photoshop
+        // resamples the stamp bitmap the same way, so small sizes stay continuous.
+        const TipIntegralEntry* tipIntegral = nullptr;
+        float tipFootHalfX = 0.0f, tipFootHalfY = 0.0f;
+        if (hasCustomTip) {
+            const float footX = static_cast<float>(dabTip->width) / std::max(effSize, 0.001f);
+            const float footY = static_cast<float>(dabTip->height) /
+                                std::max(effSize * roundness, 0.001f);
+            if (footX > 1.0f || footY > 1.0f) {
+                tipIntegral = integralFor(dabTipHolder);
+                tipFootHalfX = footX * 0.5f;
+                tipFootHalfY = footY * 0.5f;
+            }
+        }
+
         int32_t minX = static_cast<int32_t>(std::floor(cx - boundR - 1.0f));
         int32_t maxX = static_cast<int32_t>(std::ceil(cx + boundR + 1.0f));
         int32_t minY = static_cast<int32_t>(std::floor(cy - boundR - 1.0f));
@@ -285,23 +394,39 @@ public:
                             const auto& tip = *dabTip;
                             const float fx = u * static_cast<float>(tip.width - 1);
                             const float fy = v * static_cast<float>(tip.height - 1);
-                            const int32_t x0 = static_cast<int32_t>(std::floor(fx));
-                            const int32_t y0 = static_cast<int32_t>(std::floor(fy));
-                            const int32_t x1 = std::min(tip.width - 1, x0 + 1);
-                            const int32_t y1 = std::min(tip.height - 1, y0 + 1);
-                            const float tx = fx - static_cast<float>(x0);
-                            const float ty = fy - static_cast<float>(y0);
-                            const float a00 = tip.alpha[static_cast<size_t>(y0) * tip.width + x0];
-                            const float a10 = tip.alpha[static_cast<size_t>(y0) * tip.width + x1];
-                            const float a01 = tip.alpha[static_cast<size_t>(y1) * tip.width + x0];
-                            const float a11 = tip.alpha[static_cast<size_t>(y1) * tip.width + x1];
-                            mask = ((a00 * (1.0f - tx) + a10 * tx) * (1.0f - ty) +
-                                    (a01 * (1.0f - tx) + a11 * tx) * ty) / 255.0f;
+                            if (tipIntegral) {
+                                mask = sampleTipBox(*tipIntegral, fx, fy, tipFootHalfX, tipFootHalfY);
+                            } else {
+                                const int32_t x0 = static_cast<int32_t>(std::floor(fx));
+                                const int32_t y0 = static_cast<int32_t>(std::floor(fy));
+                                const int32_t x1 = std::min(tip.width - 1, x0 + 1);
+                                const int32_t y1 = std::min(tip.height - 1, y0 + 1);
+                                const float tx = fx - static_cast<float>(x0);
+                                const float ty = fy - static_cast<float>(y0);
+                                const float a00 = tip.alpha[static_cast<size_t>(y0) * tip.width + x0];
+                                const float a10 = tip.alpha[static_cast<size_t>(y0) * tip.width + x1];
+                                const float a01 = tip.alpha[static_cast<size_t>(y1) * tip.width + x0];
+                                const float a11 = tip.alpha[static_cast<size_t>(y1) * tip.width + x1];
+                                mask = ((a00 * (1.0f - tx) + a10 * tx) * (1.0f - ty) +
+                                        (a01 * (1.0f - tx) + a11 * tx) * ty) / 255.0f;
+                            }
                         } else {
                             mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py);
                         }
                         float sa = mask * effAlpha;
                         if (sa <= 0.0005f) continue;
+                        if (hasTexture) {
+                            // Photoshop blends the pattern with the dab mask first, then
+                            // applies opacity/flow. The pattern is canvas-anchored in both
+                            // Texture-Each-Tip and per-stroke modes, so overlapping dabs
+                            // sample the same texel and grain holes survive buildup.
+                            const float tex = textureValue(b, static_cast<float>(px) + 0.5f,
+                                                           static_cast<float>(py) + 0.5f);
+                            const float texturedMask =
+                                textureCombine(b.textureBlendMode, mask, tex, texDepth01, texLegacyTip);
+                            sa = texturedMask * effAlpha;
+                            if (sa <= 0.0005f) continue;
+                        }
 
                         int32_t lx = px - tileX0;
                         float dr, dg, db, da;
@@ -389,6 +514,228 @@ public:
     }
 
 private:
+    // Summed-area table over a tip's alpha, cached per tip bitmap for area-averaged
+    // downscale sampling. The holder keeps the bitmap alive while cached so its address
+    // cannot be reused by a different tip.
+    struct TipIntegralEntry {
+        std::shared_ptr<const BrushTipBitmap> holder;
+        int32_t width = 0;
+        int32_t height = 0;
+        std::vector<uint32_t> sat; // (width+1) x (height+1)
+    };
+    std::unordered_map<const BrushTipBitmap*, TipIntegralEntry> tipIntegralCache_;
+
+    const TipIntegralEntry* integralFor(const std::shared_ptr<const BrushTipBitmap>& holder) {
+        if (!holder || !holder->valid()) return nullptr;
+        const BrushTipBitmap* key = holder.get();
+        auto it = tipIntegralCache_.find(key);
+        if (it != tipIntegralCache_.end() && it->second.width == holder->width &&
+            it->second.height == holder->height) {
+            return &it->second;
+        }
+        const int64_t pixels = static_cast<int64_t>(holder->width) * holder->height;
+        if (pixels <= 0 || pixels > 9000000) return nullptr; // huge tips: fall back to bilinear
+        TipIntegralEntry entry;
+        entry.holder = holder;
+        entry.width = holder->width;
+        entry.height = holder->height;
+        const int32_t w = holder->width;
+        const int32_t h = holder->height;
+        entry.sat.assign(static_cast<size_t>(w + 1) * static_cast<size_t>(h + 1), 0);
+        for (int32_t y = 0; y < h; ++y) {
+            uint32_t rowSum = 0;
+            const uint8_t* srcRow = &holder->alpha[static_cast<size_t>(y) * w];
+            uint32_t* dstRow = &entry.sat[static_cast<size_t>(y + 1) * (w + 1)];
+            const uint32_t* upRow = &entry.sat[static_cast<size_t>(y) * (w + 1)];
+            for (int32_t x = 0; x < w; ++x) {
+                rowSum += srcRow[x];
+                dstRow[x + 1] = upRow[x + 1] + rowSum;
+            }
+        }
+        auto [inserted, ok] = tipIntegralCache_.try_emplace(key, std::move(entry));
+        (void)ok;
+        return &inserted->second;
+    }
+
+    // Photoshop texture modes applied to the dab alpha mask, measured against Photoshop
+    // with single dabs over a grey ramp (PhotoCraft engine, render.rs texture_combine):
+    //   Subtract: v - d*t        (white pattern removes the most paint)
+    //   Height: paint reaches 12 * round255(depth) * v into the pattern height field;
+    //           alpha = reach - t (low depth paints only dark valleys)
+    //   LinearHeight: reach*(1-t) below the top, reach-t above it
+    // Other modes fall back to maskCombine (depth lerps untextured -> full formula).
+    // legacyTip (hard/sampled/aliased tips) keeps the plain ColorDodge/HardMix forms.
+    static float textureMaskCombine(int blendMode, float v, float t, float d) noexcept {
+        auto lerpTo = [](float a, float b, float f) { return a + (b - a) * f; };
+        float r = v;
+        switch (blendMode) {
+            case static_cast<int>(BrushTextureBlend::Multiply):
+                r = v * (1.0f - d + d * t);
+                break;
+            case static_cast<int>(BrushTextureBlend::Subtract):
+                r = std::max(v - d * (1.0f - t), 0.0f);
+                break;
+            case static_cast<int>(BrushTextureBlend::Darken):
+                r = std::min(v, 1.0f - d + d * t);
+                break;
+            case static_cast<int>(BrushTextureBlend::Overlay): {
+                const float o = v < 0.5f ? 2.0f * v * t : 1.0f - 2.0f * (1.0f - v) * (1.0f - t);
+                r = lerpTo(v, o, d);
+                break;
+            }
+            case static_cast<int>(BrushTextureBlend::ColorDodge):
+                r = lerpTo(v, std::min(v / std::max(1.0f - t, 1e-3f), 1.0f), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::ColorBurn):
+                r = lerpTo(v, 1.0f - std::min((1.0f - v) / std::max(t, 1e-3f), 1.0f), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::LinearBurn):
+                r = lerpTo(v, std::max(v + t - 1.0f, 0.0f), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::HardMix):
+                r = lerpTo(v, (v + t > 1.0f ? 1.0f : 0.0f), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::Screen):
+                r = lerpTo(v, 1.0f - (1.0f - v) * (1.0f - t), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::Lighten):
+                r = lerpTo(v, std::max(v, t), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::LinearDodge):
+                r = lerpTo(v, std::min(v + t, 1.0f), d);
+                break;
+            case static_cast<int>(BrushTextureBlend::SoftLight): {
+                const float o = t <= 0.5f ? v - (1.0f - 2.0f * t) * v * (1.0f - v)
+                                          : v + (2.0f * t - 1.0f) * (std::sqrt(std::max(v, 0.0f)) - v);
+                r = lerpTo(v, o, d);
+                break;
+            }
+            case static_cast<int>(BrushTextureBlend::HardLight): {
+                const float o = t < 0.5f ? 2.0f * v * t : 1.0f - 2.0f * (1.0f - v) * (1.0f - t);
+                r = lerpTo(v, o, d);
+                break;
+            }
+            default: // Normal / Dissolve: multiply-like ramp toward white
+                r = v * (1.0f - d + d * t);
+                break;
+        }
+        return std::clamp(r, 0.0f, 1.0f);
+    }
+
+    static float textureCombine(int blendMode, float v, float t, float d, bool legacyTip) noexcept {
+        if (v <= 0.0f) return 0.0f;
+        float r = v;
+        switch (blendMode) {
+            case static_cast<int>(BrushTextureBlend::Subtract):
+                r = v - d * t;
+                break;
+            case static_cast<int>(BrushTextureBlend::ColorDodge): {
+                const float tex = legacyTip ? t : t * (1.0f - (1.0f - v) / 32.0f);
+                r = v / std::max(1.0f - d * tex, 1e-3f);
+                break;
+            }
+            case static_cast<int>(BrushTextureBlend::ColorBurn):
+                r = 1.0f - (1.0f - v) / std::max(1.0f - d + d * t, 1e-3f);
+                break;
+            case static_cast<int>(BrushTextureBlend::Height): {
+                // Photoshop steps depth in 1/255ths here.
+                const float reach = 12.0f * (std::round(d * 255.0f) / 255.0f) * v;
+                r = reach - t;
+                break;
+            }
+            case static_cast<int>(BrushTextureBlend::LinearHeight): {
+                const float reach = 12.0f * (std::round(d * 255.0f) / 255.0f) * v;
+                r = reach < 1.0f ? reach * (1.0f - t) : reach - t;
+                break;
+            }
+            case static_cast<int>(BrushTextureBlend::HardMix): {
+                constexpr float kNearBlack = 1.0f / 255.0f;
+                constexpr float kDarkest = 64.0f / 255.0f;
+                if (legacyTip || v >= 1.0f || t <= kNearBlack) {
+                    r = textureMaskCombine(blendMode, v, t, d);
+                } else {
+                    float mixed;
+                    if (t < kDarkest) {
+                        const float width = (t - kNearBlack) / (kDarkest - kNearBlack);
+                        const float threshold = 1.0f - t;
+                        mixed = width > 0.0f ? threshold + 4.0f * (v - threshold) / width : v;
+                    } else {
+                        mixed = 4.0f * v - 3.0f * (1.0f - t);
+                    }
+                    mixed = std::clamp(mixed, 0.0f, 1.0f);
+                    r = v + (mixed - v) * d;
+                }
+                break;
+            }
+            default:
+                r = textureMaskCombine(blendMode, v, t, d);
+                break;
+        }
+        return std::isfinite(r) ? std::clamp(r, 0.0f, 1.0f) : 0.0f;
+    }
+
+    // Bilinear pattern sample (wrapping tile, canvas-anchored) -> brightness/contrast-
+    // adjusted luminance in 0..1. The level curve follows Photoshop's texture panel
+    // (PhotoCraft Texture::level): brightness slider -150..150 (offset /255), contrast
+    // -50..100 mapped to -1..1 with a reciprocal curve above neutral.
+    static float textureValue(const BrushSettings& b, float sampleX, float sampleY) {
+        const BrushTextureBitmap& tex = *b.texture;
+        auto wrapCoord = [](float v, float period) {
+            float u = std::fmod(v, period);
+            return u < 0.0f ? u + period : u;
+        };
+        const float u = wrapCoord(sampleX, tex.tileW);
+        const float v = wrapCoord(sampleY, tex.tileH);
+        const float fx = u / tex.tileW * static_cast<float>(tex.width) - 0.5f;
+        const float fy = v / tex.tileH * static_cast<float>(tex.height) - 0.5f;
+        const int32_t x0 = static_cast<int32_t>(std::floor(fx));
+        const int32_t y0 = static_cast<int32_t>(std::floor(fy));
+        const float tx = fx - static_cast<float>(x0);
+        const float ty = fy - static_cast<float>(y0);
+        auto texel = [&](int32_t x, int32_t y, int32_t c) {
+            const int32_t wx = ((x % tex.width) + tex.width) % tex.width;
+            const int32_t wy = ((y % tex.height) + tex.height) % tex.height;
+            return static_cast<float>(tex.rgb[(static_cast<size_t>(wy) * tex.width + wx) * 3 + c]);
+        };
+        constexpr float kWeights[3] = {0.299f, 0.587f, 0.114f};
+        float lum = 0.0f;
+        for (int32_t c = 0; c < 3; ++c) {
+            const float v00 = texel(x0, y0, c), v10 = texel(x0 + 1, y0, c);
+            const float v01 = texel(x0, y0 + 1, c), v11 = texel(x0 + 1, y0 + 1, c);
+            const float ch = ((v00 * (1.0f - tx) + v10 * tx) * (1.0f - ty) +
+                              (v01 * (1.0f - tx) + v11 * tx) * ty) / 255.0f;
+            lum += kWeights[c] * ch;
+        }
+        const float br = std::clamp(b.textureBrightness, -150.0f, 150.0f) / 255.0f;
+        const float ct = b.textureContrast >= 0.0f
+            ? std::clamp(b.textureContrast / 100.0f, -1.0f, 1.0f)
+            : std::clamp(b.textureContrast / 50.0f, -1.0f, 1.0f);
+        float x = ct >= 0.0f ? (lum + br - 0.5f) / std::max(1.0f - ct, 1e-4f) + 0.5f
+                             : (lum - 0.5f) * (1.0f + ct * 0.5f) + 0.5f + br;
+        x = std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.5f;
+        return b.textureInvert ? 1.0f - x : x;
+    }
+
+    static float sampleTipBox(const TipIntegralEntry& e, float fx, float fy,
+                              float halfW, float halfH) {
+        const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor(fx - halfW)), 0, e.width);
+        const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil(fx + halfW)), 0, e.width);
+        const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor(fy - halfH)), 0, e.height);
+        const int32_t y1 = std::clamp(static_cast<int32_t>(std::ceil(fy + halfH)), 0, e.height);
+        if (x1 <= x0 || y1 <= y0) {
+            const int32_t px = std::clamp(static_cast<int32_t>(std::lround(fx)), 0, e.width - 1);
+            const int32_t py = std::clamp(static_cast<int32_t>(std::lround(fy)), 0, e.height - 1);
+            return e.holder->alpha[static_cast<size_t>(py) * e.width + px] / 255.0f;
+        }
+        const int32_t stride = e.width + 1;
+        const uint32_t sum = e.sat[static_cast<size_t>(y1) * stride + x1] -
+                             e.sat[static_cast<size_t>(y0) * stride + x1] -
+                             e.sat[static_cast<size_t>(y1) * stride + x0] +
+                             e.sat[static_cast<size_t>(y0) * stride + x0];
+        const float area = static_cast<float>(x1 - x0) * static_cast<float>(y1 - y0);
+        return static_cast<float>(sum) / (area * 255.0f);
+    }
+
     static float hashNoise(int32_t x, int32_t y) noexcept {
         uint32_t h = static_cast<uint32_t>(x) * 374761393u + static_cast<uint32_t>(y) * 668265263u;
         h = (h ^ (h >> 13)) * 1274126177u;
@@ -543,6 +890,7 @@ private:
     bool active_ = false;
     float smoothX_ = 0.0f;
     float smoothY_ = 0.0f;
+    uint32_t dabIndex_ = 0; // dabs stamped in the current stroke (texture Fade steps)
     float lastSampleX_ = 0.0f;
     float lastSampleY_ = 0.0f;
     float lastPressure_ = 1.0f;

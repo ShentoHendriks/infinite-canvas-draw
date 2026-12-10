@@ -392,7 +392,22 @@ int main(int argc, char** argv) {
                 hb.pressureSizeMin = 0.25f;
                 hb.pressureSizeMax = 1.0f;
                 hb.blendByDarken = true;
+                hb.stabilizer = 0.16f; // HB's hand-tuned feel (its ABR smoothing is off)
                 canvas::features::installPresetTip(0, hb, true);
+            }
+        }
+    }
+
+    // Install the bundled Photoshop ABR as the Ballpoint Pen ink preset (index 9) exactly
+    // as authored: the importer now maps its size/flow/opacity dynamics (Pen Pressure),
+    // 66% minimum diameter, and smoothing value (0) onto the brush settings.
+    {
+        std::string bpAbr = (exeDir / "assets" / "brushes" / "ballpoint_pen.abr").string();
+        if (!fs::exists(bpAbr)) bpAbr = "assets/brushes/ballpoint_pen.abr";
+        if (fs::exists(bpAbr)) {
+            auto abr = canvas::features::importBrushFile(bpAbr);
+            if (!abr.empty()) {
+                canvas::features::installPresetTip(9, abr[0].settings, false, true);
             }
         }
     }
@@ -506,12 +521,13 @@ int main(int argc, char** argv) {
     auto importToolState = [&](const canvas::ProjectToolState& ts) {
         if (!ts.valid) return;
         state.activeTool = static_cast<canvas::ToolKind>(std::clamp(ts.activeTool, 0, 11));
-        state.activePresetIdx = std::clamp(ts.activePresetIdx, 0, 8);
+        const int maxPresetIdx = static_cast<int>(canvas::features::studioBrushPresets().size()) - 1;
+        state.activePresetIdx = std::clamp(ts.activePresetIdx, 0, maxPresetIdx);
         state.subToolCategory = ts.subToolCategory;
-        state.lastPencilPresetIdx = std::clamp(ts.lastPencilPresetIdx, 0, 8);
-        state.lastPenPresetIdx = std::clamp(ts.lastPenPresetIdx, 0, 8);
-        state.lastBrushPresetIdx = std::clamp(ts.lastBrushPresetIdx, 0, 8);
-        state.lastEraserPresetIdx = std::clamp(ts.lastEraserPresetIdx, 0, 8);
+        state.lastPencilPresetIdx = std::clamp(ts.lastPencilPresetIdx, 0, maxPresetIdx);
+        state.lastPenPresetIdx = std::clamp(ts.lastPenPresetIdx, 0, maxPresetIdx);
+        state.lastBrushPresetIdx = std::clamp(ts.lastBrushPresetIdx, 0, maxPresetIdx);
+        state.lastEraserPresetIdx = std::clamp(ts.lastEraserPresetIdx, 0, maxPresetIdx);
         for (int i = 0; i < 3; ++i) {
             state.colorSRGB[i] = ts.colorSRGB[i];
             state.secondaryColorSRGB[i] = ts.secondaryColorSRGB[i];
@@ -520,12 +536,18 @@ int main(int argc, char** argv) {
         state.colorHue = ts.colorHue;
         state.colorSat = ts.colorSat;
         state.colorVal = ts.colorVal;
-        if (ts.customPresetBrushes.size() == 9) {
-            for (size_t i = 0; i < 9; ++i) state.customPresetBrushes[i] = ts.customPresetBrushes[i];
+        const size_t savedPresetCount = ts.customPresetBrushes.size();
+        if (savedPresetCount == 9 || savedPresetCount == 10) {
+            for (size_t i = 0; i < savedPresetCount; ++i) state.customPresetBrushes[i] = ts.customPresetBrushes[i];
             state.customPresetsInitialized = true;
+            const auto& defaultPresets = canvas::features::studioBrushPresets();
+            // Projects saved before Ballpoint Pen existed have only 9 entries; seed the new
+            // preset from its bundled default instead of leaving it default-constructed.
+            for (size_t i = savedPresetCount; i < defaultPresets.size(); ++i) {
+                canvas::features::applyPresetToBrush(defaultPresets[i], state.customPresetBrushes[i]);
+            }
             // Older projects saved HB Sketch without the bundled custom tip; attach it now
             // while keeping the project's own size/opacity settings.
-            const auto& defaultPresets = canvas::features::studioBrushPresets();
             if (state.customPresetBrushes[0].customTip == nullptr &&
                 defaultPresets[0].customTip != nullptr) {
                 canvas::BrushSettings& hb = state.customPresetBrushes[0];
@@ -534,6 +556,27 @@ int main(int argc, char** argv) {
                                             std::abs(savedSize - 4.0f) < 0.01f;
                 canvas::features::applyPresetToBrush(defaultPresets[0], hb);
                 if (!oldDefaultSize) hb.size = savedSize;
+            }
+            // Project files do not serialize tip/texture bitmaps, so reattach the Ballpoint
+            // Pen tip and pattern the same way while keeping the project's own settings.
+            if (state.customPresetBrushes[9].customTip == nullptr &&
+                defaultPresets[9].customTip != nullptr) {
+                state.customPresetBrushes[9].customTip = defaultPresets[9].customTip;
+            }
+            if (state.customPresetBrushes[9].texture == nullptr &&
+                defaultPresets[9].texture != nullptr) {
+                canvas::BrushSettings& bp = state.customPresetBrushes[9];
+                bp.texture = defaultPresets[9].texture;
+                bp.textureDepthPct = defaultPresets[9].textureDepthPct;
+                bp.textureMinDepthPct = defaultPresets[9].textureMinDepthPct;
+                bp.textureDepthControl = defaultPresets[9].textureDepthControl;
+                bp.textureDepthJitterPct = defaultPresets[9].textureDepthJitterPct;
+                bp.textureFadeSteps = defaultPresets[9].textureFadeSteps;
+                bp.textureBlendMode = defaultPresets[9].textureBlendMode;
+                bp.textureBrightness = defaultPresets[9].textureBrightness;
+                bp.textureContrast = defaultPresets[9].textureContrast;
+                bp.textureInvert = defaultPresets[9].textureInvert;
+                bp.textureEachTip = defaultPresets[9].textureEachTip;
             }
             state.brush = state.customPresetBrushes[static_cast<size_t>(state.activePresetIdx)];
         }

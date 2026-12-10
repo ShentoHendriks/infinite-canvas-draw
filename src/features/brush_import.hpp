@@ -1,6 +1,7 @@
 #pragma once
 #include "core/brush_engine.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <stb_image.h>
+#include <zlib.h>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -321,6 +323,313 @@ inline double abrDescriptorUntF(const std::vector<uint8_t>& data, const char* ke
     return value;
 }
 
+// Big-endian IEEE-754 double at a byte offset (0 when out of range).
+inline double abrBeDouble(const std::vector<uint8_t>& data, size_t at) {
+    if (at + 8 > data.size()) return 0.0;
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; ++i) bits = (bits << 8) | data[at + static_cast<size_t>(i)];
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+// One Photoshop brush-dynamics variable (size/angle/roundness/texture-depth/paint...).
+// Control enum as stored in the descriptor: 0 = Off, 1 = Fade, 2 = Pen Pressure,
+// 3 = Pen Tilt, 4 = Stylus Wheel, 5 = Rotation, 6 = Random (angle dynamics).
+struct AbrDynamics {
+    bool present = false;
+    int control = -1;
+    double jitter = 0.0;  // percent
+    double minPct = 0.0;  // "Mnm " minimum, percent
+    int fadeSteps = 25;   // "fStp" fade length in steps
+};
+
+inline AbrDynamics abrDynamics(const std::vector<uint8_t>& data, const char* objKey) {
+    AbrDynamics out;
+    const std::string pattern = std::string(objKey) + "Objc";
+    auto begin = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (begin == data.end()) return out;
+    const size_t start = static_cast<size_t>(begin - data.begin());
+    // Bound the search at the next dynamics object so fields can't bleed across objects.
+    size_t end = std::min(start + 512, data.size());
+    for (const char* other : {"szVr", "angleDynamics", "roundnessDynamics", "textureDepthDynamics",
+                              "prVr", "opVr", "wtVr", "mxVr"}) {
+        const std::string otherPat = std::string(other) + "Objc";
+        if (otherPat == pattern) continue;
+        auto it = std::search(data.begin() + static_cast<ptrdiff_t>(start + pattern.size()),
+                              data.end(), otherPat.begin(), otherPat.end());
+        if (it != data.end()) end = std::min(end, static_cast<size_t>(it - data.begin()));
+    }
+    auto findIn = [&](const char* pat) -> size_t {
+        const std::string p(pat);
+        auto it = std::search(data.begin() + static_cast<ptrdiff_t>(start),
+                              data.begin() + static_cast<ptrdiff_t>(end), p.begin(), p.end());
+        return it == data.end() ? std::string::npos : static_cast<size_t>(it - data.begin()) + p.size();
+    };
+    out.present = true;
+    const size_t bvt = findIn("bVTylong");
+    if (bvt != std::string::npos && bvt + 4 <= data.size()) {
+        out.control = static_cast<int>((static_cast<uint32_t>(data[bvt]) << 24) |
+                                       (static_cast<uint32_t>(data[bvt + 1]) << 16) |
+                                       (static_cast<uint32_t>(data[bvt + 2]) << 8) |
+                                       static_cast<uint32_t>(data[bvt + 3]));
+    }
+    if (const size_t f = findIn("fStplong"); f != std::string::npos && f + 4 <= data.size()) {
+        out.fadeSteps = static_cast<int>((static_cast<uint32_t>(data[f]) << 24) |
+                                         (static_cast<uint32_t>(data[f + 1]) << 16) |
+                                         (static_cast<uint32_t>(data[f + 2]) << 8) |
+                                         static_cast<uint32_t>(data[f + 3]));
+    }
+    if (const size_t j = findIn("jitterUntF#Prc"); j != std::string::npos) out.jitter = abrBeDouble(data, j);
+    if (const size_t m = findIn("Mnm UntF#Prc"); m != std::string::npos) out.minPct = abrBeDouble(data, m);
+    return out;
+}
+
+// Scatter amount (percent): the UntF value stored right after useScatter.
+inline double abrScatterAmount(const std::vector<uint8_t>& data) {
+    const std::string key = "useScatter";
+    auto it = std::search(data.begin(), data.end(), key.begin(), key.end());
+    if (it == data.end()) return -1.0;
+    const std::string unit = "UntF#Prc";
+    auto uit = std::search(it, data.end(), unit.begin(), unit.end());
+    if (uit == data.end()) return -1.0;
+    return abrBeDouble(data, static_cast<size_t>(uit - data.begin()) + unit.size());
+}
+
+// Tool-options smoothing toggle + value (percent), searched from toolOptionsObjc onward
+// so "pressureSmoothing" later in the object can't shadow the plain smoothing key.
+inline bool abrSmoothing(const std::vector<uint8_t>& data, bool& enabled, double& value) {
+    const std::string anchor = "toolOptionsObjc";
+    auto begin = std::search(data.begin(), data.end(), anchor.begin(), anchor.end());
+    const size_t start = begin == data.end() ? 0 : static_cast<size_t>(begin - data.begin());
+    const std::string boolPat = "smoothingbool";
+    auto bit = std::search(data.begin() + static_cast<ptrdiff_t>(start), data.end(),
+                           boolPat.begin(), boolPat.end());
+    if (bit == data.end()) return false;
+    const size_t at = static_cast<size_t>(bit - data.begin()) + boolPat.size();
+    enabled = at < data.size() && data[at] != 0;
+    const std::string valPat = "smoothingValuedoub";
+    auto vit = std::search(bit, data.end(), valPat.begin(), valPat.end());
+    value = vit == data.end() ? 0.0 : abrBeDouble(data, static_cast<size_t>(vit - data.begin()) + valPat.size());
+    return true;
+}
+
+// One pattern image decoded from an ABR "patt" section (chunky, channels as stored).
+struct AbrPatternImage {
+    std::string guid;
+    int32_t width = 0;
+    int32_t height = 0;
+    int32_t channels = 0;
+    std::vector<uint8_t> data; // width * height * channels
+};
+
+// ABR patt layout (Photoshop v6+): u32 total length, u32 pattern count, then per pattern:
+// u32 mode, u16 width, u16 height, u32 UCS-2 name length + name, u8 GUID length + GUID,
+// u32 mode, u32 image-block length, then the image block: u16 compression (0 = raw,
+// 1 = PackBits), u16 reserved, u32 reserved, u32 width, u32 height, u32 depth (bits per
+// pixel), u32 planar configuration (1 = chunky, 2 = planar), u32 plane length, u32 bits
+// per channel, bounds (top/left/bottom/right u32), u16 bits, u8 compression, pixel data.
+inline std::vector<AbrPatternImage> parseAbrPatterns(const std::vector<uint8_t>& payload) {
+    std::vector<AbrPatternImage> out;
+    BeReader r(payload);
+    r.u32(); // total length (excluding this field)
+    const uint32_t count = r.u32();
+    if (count == 0 || count > 64) return out;
+    for (uint32_t i = 0; i < count && r.ok(8); ++i) {
+        const uint32_t mode = r.u32();
+        const uint16_t w16 = r.u16();
+        const uint16_t h16 = r.u16();
+        const uint32_t nameChars = r.u32();
+        if (nameChars > 4096) break;
+        r.skip(static_cast<size_t>(nameChars) * 2);
+        const uint8_t guidLen = r.u8();
+        const uint8_t* guidPtr = r.raw(guidLen);
+        if (!guidPtr) break;
+        AbrPatternImage pat;
+        pat.guid.assign(reinterpret_cast<const char*>(guidPtr), guidLen);
+        const uint32_t mode2 = r.u32();
+        const uint32_t blockLen = r.u32();
+        const size_t blockStart = r.pos();
+        const uint32_t compression = r.u16();
+        r.skip(2);
+        r.u32();
+        const uint32_t w32 = r.u32();
+        const uint32_t h32 = r.u32();
+        const uint32_t depth = r.u32();
+        const uint32_t planar = r.u32();
+        r.u32(); // plane length
+        r.u32(); // bits per channel
+        r.u32(); // top
+        r.u32(); // left
+        r.u32(); // bottom
+        r.u32(); // right
+        r.u16(); // bits
+        r.u8();  // compression (repeated)
+        pat.width = w32 ? static_cast<int32_t>(w32) : w16;
+        pat.height = h32 ? static_cast<int32_t>(h32) : h16;
+        int32_t channels = depth >= 8 ? static_cast<int32_t>(depth / 8) : 0;
+        if (mode == 1 || mode2 == 1) channels = 1;
+        if (mode == 3 || mode2 == 3) channels = 3;
+        pat.channels = std::clamp(channels, 1, 4);
+        const int64_t needed = static_cast<int64_t>(pat.width) * pat.height * pat.channels;
+        bool ok = pat.width > 0 && pat.height > 0 && needed > 0 && needed <= 200000000;
+        if (ok && compression == 0) {
+            pat.data.assign(static_cast<size_t>(needed), 0);
+            if (planar == 2) {
+                const size_t planeBytes = static_cast<size_t>(pat.width) * pat.height;
+                for (int32_t c = 0; c < pat.channels && ok; ++c) {
+                    const uint8_t* plane = r.raw(planeBytes);
+                    if (!plane) { ok = false; break; }
+                    for (size_t px = 0; px < planeBytes; ++px) {
+                        pat.data[px * static_cast<size_t>(pat.channels) + c] = plane[px];
+                    }
+                }
+            } else {
+                const uint8_t* rawPtr = r.raw(static_cast<size_t>(needed));
+                if (!rawPtr) ok = false;
+                else std::memcpy(pat.data.data(), rawPtr, static_cast<size_t>(needed));
+            }
+        } else if (ok && compression == 1 && planar != 2) {
+            // PackBits stream (chunky): packets run continuously across rows.
+            size_t idx = r.pos();
+            while (static_cast<int64_t>(pat.data.size()) < needed && idx < payload.size()) {
+                const int8_t n = static_cast<int8_t>(payload[idx++]);
+                if (n >= 0) {
+                    const size_t cnt = static_cast<size_t>(n) + 1;
+                    const size_t copy = std::min({cnt, payload.size() - idx,
+                                                  static_cast<size_t>(needed) - pat.data.size()});
+                    pat.data.insert(pat.data.end(), payload.begin() + static_cast<ptrdiff_t>(idx),
+                                    payload.begin() + static_cast<ptrdiff_t>(idx + copy));
+                    idx += cnt;
+                } else if (n != -128) {
+                    if (idx >= payload.size()) break;
+                    const uint8_t value = payload[idx++];
+                    const size_t cnt = static_cast<size_t>(-n) + 1;
+                    const size_t copy = std::min(cnt, static_cast<size_t>(needed) - pat.data.size());
+                    pat.data.insert(pat.data.end(), copy, value);
+                }
+            }
+            r.seek(idx);
+            ok = static_cast<int64_t>(pat.data.size()) >= needed;
+        } else {
+            ok = false;
+        }
+        if (ok) out.push_back(std::move(pat));
+        if (blockLen == 0 || blockStart + blockLen > payload.size()) break;
+        r.seek(blockStart + blockLen);
+    }
+    return out;
+}
+
+// Prepares a pattern for the engine: box-downscales to its authored display scale
+// (textureScale percent) so sampling is ~1:1, converts to chunky RGB, and records the
+// on-canvas tile period (original size * scale).
+inline std::shared_ptr<const BrushTextureBitmap> makeBrushTexture(const AbrPatternImage& raw,
+                                                                  float scalePct) {
+    if (raw.width <= 0 || raw.height <= 0 || raw.channels <= 0 ||
+        raw.data.size() < static_cast<size_t>(raw.width) * raw.height * raw.channels) {
+        return nullptr;
+    }
+    const float scale = scalePct > 0.0f ? scalePct / 100.0f : 1.0f;
+    int32_t dw = static_cast<int32_t>(std::lround(raw.width * scale));
+    int32_t dh = static_cast<int32_t>(std::lround(raw.height * scale));
+    dw = std::clamp(dw, 1, raw.width);
+    dh = std::clamp(dh, 1, raw.height);
+    while (static_cast<int64_t>(dw) * dh > 16000000 && (dw > 1 || dh > 1)) {
+        dw = std::max(1, dw / 2);
+        dh = std::max(1, dh / 2);
+    }
+    auto tex = std::make_shared<BrushTextureBitmap>();
+    tex->width = dw;
+    tex->height = dh;
+    tex->tileW = raw.width * scale;
+    tex->tileH = raw.height * scale;
+    tex->rgb.resize(static_cast<size_t>(dw) * dh * 3u);
+    const int32_t sw = raw.width, sh = raw.height, ch = raw.channels;
+    for (int32_t oy = 0; oy < dh; ++oy) {
+        const int32_t y0 = oy * sh / dh;
+        const int32_t y1 = std::min(sh, std::max(y0 + 1, (oy + 1) * sh / dh));
+        for (int32_t ox = 0; ox < dw; ++ox) {
+            const int32_t x0 = ox * sw / dw;
+            const int32_t x1 = std::min(sw, std::max(x0 + 1, (ox + 1) * sw / dw));
+            uint32_t sum[3] = {0, 0, 0};
+            for (int32_t sy = y0; sy < y1; ++sy) {
+                const uint8_t* row = &raw.data[static_cast<size_t>(sy) * sw * ch];
+                for (int32_t sx = x0; sx < x1; ++sx) {
+                    const uint8_t* px = row + static_cast<size_t>(sx) * ch;
+                    if (ch == 1) {
+                        sum[0] += px[0]; sum[1] += px[0]; sum[2] += px[0];
+                    } else {
+                        sum[0] += px[0]; sum[1] += px[1]; sum[2] += px[2];
+                    }
+                }
+            }
+            const uint32_t count = static_cast<uint32_t>(x1 - x0) * (y1 - y0);
+            uint8_t* dst = &tex->rgb[(static_cast<size_t>(oy) * dw + ox) * 3];
+            for (int32_t c = 0; c < 3; ++c) dst[c] = static_cast<uint8_t>((sum[c] + count / 2) / count);
+        }
+    }
+    return tex;
+}
+
+// Texture pattern GUID from the descriptor's Ptrn/Idnt item (UCS-2BE text).
+inline std::string abrTextureGuid(const std::vector<uint8_t>& data) {
+    const std::string pattern = "IdntTEXT";
+    auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (it == data.end()) return {};
+    size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+    if (at + 4 > data.size()) return {};
+    const uint32_t count = (static_cast<uint32_t>(data[at]) << 24) |
+                           (static_cast<uint32_t>(data[at + 1]) << 16) |
+                           (static_cast<uint32_t>(data[at + 2]) << 8) |
+                           static_cast<uint32_t>(data[at + 3]);
+    at += 4;
+    std::string out;
+    for (uint32_t i = 0; i < count && at + 2 <= data.size(); ++i, at += 2) {
+        const uint16_t ch = static_cast<uint16_t>((data[at] << 8) | data[at + 1]);
+        if (ch > 0 && ch < 0x80) out.push_back(static_cast<char>(ch));
+    }
+    return out;
+}
+
+// Texture blend mode OSType (the value half of the enum) mapped to BrushTextureBlend.
+inline int abrTextureBlendMode(const std::vector<uint8_t>& data) {
+    const std::string pattern = "textureBlendModeenum";
+    auto it = std::search(data.begin(), data.end(), pattern.begin(), pattern.end());
+    if (it == data.end()) return 0;
+    size_t at = static_cast<size_t>(it - data.begin()) + pattern.size();
+    auto readTag = [&]() {
+        if (at + 4 > data.size()) return std::string{};
+        at += 4; // string-length prefix
+        std::string tag;
+        if (at + 4 <= data.size()) tag.assign(reinterpret_cast<const char*>(data.data() + at), 4);
+        at += 4;
+        return tag;
+    };
+    readTag(); // enum type class (BlnM)
+    const std::string value = readTag();
+    // BlnM codes (ag-psd/blnm_decode): note Hght = Height (ABR-only texture mode),
+    // while Hard Light is "HrdL".
+    if (value == "Hght") return static_cast<int>(BrushTextureBlend::Height);
+    if (value == "linearHeight") return static_cast<int>(BrushTextureBlend::LinearHeight);
+    if (value == "HrdL") return static_cast<int>(BrushTextureBlend::HardLight);
+    if (value == "SftL") return static_cast<int>(BrushTextureBlend::SoftLight);
+    if (value == "Ovrl") return static_cast<int>(BrushTextureBlend::Overlay);
+    if (value == "Mltp" || value == "Mly ") return static_cast<int>(BrushTextureBlend::Multiply);
+    if (value == "Scrn") return static_cast<int>(BrushTextureBlend::Screen);
+    if (value == "Drkn") return static_cast<int>(BrushTextureBlend::Darken);
+    if (value == "Lghn") return static_cast<int>(BrushTextureBlend::Lighten);
+    if (value == "CDdg") return static_cast<int>(BrushTextureBlend::ColorDodge);
+    if (value == "CBrn") return static_cast<int>(BrushTextureBlend::ColorBurn);
+    if (value == "linearDodge") return static_cast<int>(BrushTextureBlend::LinearDodge);
+    if (value == "linearBurn") return static_cast<int>(BrushTextureBlend::LinearBurn);
+    if (value == "hardMix") return static_cast<int>(BrushTextureBlend::HardMix);
+    if (value == "Sbtr" || value == "blendSubtraction")
+        return static_cast<int>(BrushTextureBlend::Subtract);
+    if (value == "Dslv") return static_cast<int>(BrushTextureBlend::Dissolve);
+    return static_cast<int>(BrushTextureBlend::Normal);
+}
+
 inline std::vector<double> abrDescriptorJitters(const std::vector<uint8_t>& data) {
     std::vector<double> values;
     const std::string pattern = "jitterUntF#Prc";
@@ -390,7 +699,16 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
     int descFlow = -1, descOpacity = -1;
     bool descUseScatter = false;
     bool descPressureSize = false, descPressureOpacity = false;
-    double descAngleJitter = 0.0, descScatterJitter = 0.0;
+    AbrDynamics descSizeDyn, descAngleDyn, descFlowDyn, descOpacityDyn, descTexDepthDyn;
+    double descMinDiameterPct = 0.0, descScatterPct = -1.0;
+    bool descSmoothingFound = false, descSmoothingEnabled = false;
+    double descSmoothingValue = 0.0;
+    bool descUseTexture = false, descTextureInvert = false;
+    bool descTextureEachTip = false; // TxtC
+    double descTextureScalePct = 100.0, descTextureDepthPct = 0.0, descTextureMinDepthPct = 0.0;
+    int descTextureBrightness = 0, descTextureContrast = 0, descTextureBlend = 0;
+    std::string descTextureGuid;
+    std::vector<AbrPatternImage> abrPatterns;
 
     // Scan 8BIM sections for sampled brushes and the brush descriptor.
     while (r.ok(12)) {
@@ -429,14 +747,55 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             descUseScatter = abrDescriptorBool(desc, "useScatter");
             descPressureSize = abrDescriptorBool(desc, "usePressureOverridesSize");
             descPressureOpacity = abrDescriptorBool(desc, "usePressureOverridesOpacity");
-            const auto jitters = abrDescriptorJitters(desc);
-            if (jitters.size() > 1) descAngleJitter = jitters[1];
-            if (jitters.size() > 4) descScatterJitter = jitters[4];
+            // Photoshop brushes usually drive pressure response through dynamics variables
+            // (control = Pen Pressure) even when the pressure-override flags above are off.
+            descSizeDyn = abrDynamics(desc, "szVr");
+            descAngleDyn = abrDynamics(desc, "angleDynamics");
+            descFlowDyn = abrDynamics(desc, "prVr");
+            descOpacityDyn = abrDynamics(desc, "opVr");
+            descMinDiameterPct = abrDescriptorUntF(desc, "minimumDiameter", "#Prc");
+            descScatterPct = abrScatterAmount(desc);
+            descSmoothingFound = abrSmoothing(desc, descSmoothingEnabled, descSmoothingValue);
+            descUseTexture = abrDescriptorBool(desc, "useTexture");
+            // TxtC = Texture Each Tip. (protectTexturebool is Photoshop's preset-switch
+            // lock for texture settings, not a rendering mode, so it is not mapped.)
+            descTextureEachTip = abrDescriptorBool(desc, "TxtC");
+            descTextureInvert = abrDescriptorBool(desc, "InvT");
+            descTextureScalePct = abrDescriptorUntF(desc, "textureScale", "#Prc");
+            descTextureDepthPct = abrDescriptorUntF(desc, "textureDepth", "#Prc");
+            descTextureMinDepthPct = abrDescriptorUntF(desc, "minimumDepth", "#Prc");
+            descTextureBrightness = abrDescriptorLong(desc, "textureBrightness");
+            descTextureContrast = abrDescriptorLong(desc, "textureContrast");
+            descTextureBlend = abrTextureBlendMode(desc);
+            descTextureGuid = abrTextureGuid(desc);
+            descTexDepthDyn = abrDynamics(desc, "textureDepthDynamics");
+        } else if (std::memcmp(sectionTag, "patt", 4) == 0 && sectionSize > 0) {
+            const std::vector<uint8_t> payload(data.begin() + static_cast<ptrdiff_t>(sectionStart),
+                                               data.begin() + static_cast<ptrdiff_t>(sectionStart + sectionSize));
+            auto pats = parseAbrPatterns(payload);
+            for (auto& p : pats) abrPatterns.push_back(std::move(p));
         }
         r.seek(sectionStart + sectionSize);
     }
 
     if (hasDescriptor) {
+        // Resolve the descriptor's texture pattern (matched by GUID) once for all brushes.
+        std::shared_ptr<const BrushTextureBitmap> preparedTexture;
+        if (descUseTexture && !abrPatterns.empty()) {
+            auto stripDollar = [](std::string s) {
+                if (!s.empty() && s.front() == '$') s.erase(s.begin());
+                return s;
+            };
+            const std::string wanted = stripDollar(descTextureGuid);
+            const AbrPatternImage* match = nullptr;
+            for (const auto& p : abrPatterns) {
+                if (stripDollar(p.guid) == wanted && !wanted.empty()) { match = &p; break; }
+            }
+            if (!match && abrPatterns.size() == 1) match = &abrPatterns.front();
+            if (match) {
+                preparedTexture = makeBrushTexture(*match, static_cast<float>(descTextureScalePct));
+            }
+        }
         for (auto& brush : result) {
             auto& s = brush.settings;
             if (descDiameter >= 1.0 && descDiameter <= 400.0) {
@@ -453,9 +812,57 @@ inline std::vector<ImportedBrush> importAbr(const std::string& path,
             if (descOpacity >= 0) s.opacity = std::clamp(static_cast<float>(descOpacity / 100.0), 0.05f, 1.0f);
             s.pressureSize = descPressureSize;
             s.pressureOpacity = descPressureOpacity;
-            s.randomRotation = std::clamp(static_cast<float>(descAngleJitter / 100.0), 0.0f, 1.0f);
-            if (descUseScatter) {
-                s.scatter = std::clamp(static_cast<float>(descScatterJitter / 100.0), 0.0f, 2.0f);
+            // Size dynamics (Pen Pressure): diameter ranges from the larger of the dynamics
+            // minimum and the sampled-tip minimum diameter up to the authored diameter.
+            if (descSizeDyn.present && descSizeDyn.control == 2) {
+                s.pressureSize = true;
+                const double loPct = std::max(descSizeDyn.minPct, descMinDiameterPct);
+                s.pressureSizeMin = std::clamp(static_cast<float>(loPct / 100.0), 0.05f, 1.0f);
+                s.pressureSizeMax = 1.0f;
+            }
+            // Paint dynamics (Pen Pressure): opacity and flow minima fold into one pressure
+            // opacity range (the engine has no separate pressure-flow curve).
+            const bool flowDynPressure = descFlowDyn.present && descFlowDyn.control == 2;
+            const bool opacityDynPressure = descOpacityDyn.present && descOpacityDyn.control == 2;
+            if (flowDynPressure || opacityDynPressure) {
+                const double opMin = opacityDynPressure ? descOpacityDyn.minPct / 100.0 : 1.0;
+                const double flMin = flowDynPressure ? descFlowDyn.minPct / 100.0 : 1.0;
+                s.pressureOpacity = true;
+                s.pressureOpacityMin = std::clamp(static_cast<float>(opMin * flMin), 0.05f, 1.0f);
+                s.pressureOpacityMax = 1.0f;
+            }
+            // Photoshop's Opacity is a stroke-alpha cap (Flow is the build-up rate), so
+            // pressure-driven opacity must not accumulate past it over overlapping dabs.
+            // The blendByDarken engine path asymptotes to the opacity target instead.
+            if (s.pressureOpacity) s.blendByDarken = true;
+            // Angle dynamics: jitter only applies under Random control (6).
+            if (descAngleDyn.present) {
+                s.randomRotation = descAngleDyn.control == 6
+                    ? std::clamp(static_cast<float>(descAngleDyn.jitter / 100.0), 0.0f, 1.0f)
+                    : 0.0f;
+            }
+            if (descUseScatter && descScatterPct >= 0.0) {
+                s.scatter = std::clamp(static_cast<float>(descScatterPct / 100.0), 0.0f, 2.0f);
+            }
+            // Authored tool smoothing (0 = none) maps onto the lazy-mouse stabilizer.
+            if (descSmoothingFound) {
+                s.stabilizer = descSmoothingEnabled
+                    ? std::clamp(static_cast<float>(descSmoothingValue / 100.0), 0.0f, 0.9f)
+                    : 0.0f;
+            }
+            if (preparedTexture) {
+                s.texture = preparedTexture;
+                s.textureDepthPct = static_cast<float>(descTextureDepthPct);
+                s.textureMinDepthPct = static_cast<float>(descTextureMinDepthPct);
+                s.textureDepthControl = descTexDepthDyn.present ? descTexDepthDyn.control : 0;
+                s.textureDepthJitterPct = descTexDepthDyn.present
+                    ? static_cast<float>(descTexDepthDyn.jitter) : 0.0f;
+                s.textureFadeSteps = descTexDepthDyn.present ? descTexDepthDyn.fadeSteps : 25;
+                s.textureBlendMode = descTextureBlend;
+                s.textureBrightness = static_cast<float>(descTextureBrightness);
+                s.textureContrast = static_cast<float>(descTextureContrast);
+                s.textureInvert = descTextureInvert;
+                s.textureEachTip = descTextureEachTip;
             }
         }
     }
@@ -565,6 +972,307 @@ inline std::vector<std::string> sutPatternUuids(const std::vector<uint8_t>& blob
         off = next;
     }
     return uuids;
+}
+
+// --- Full-resolution CSP tip extraction ---
+// A .sut pattern material's layer file (C2F envelope) holds the tip at full resolution
+// as zlib-compressed 256x256 tiles (2 bytes/pixel: premultiplied gray + alpha planes),
+// but the whole payload is written through a record layer that inserts a 4-byte
+// big-endian sequence counter every S bytes (S observed 1024 or 4096). Stripping those
+// counters makes every tile stream contiguous. Plane 0 (premultiplied gray) matches the
+// thumbnail alpha closely for grayscale tips; the assembled result is validated against
+// the thumbnail before use, with the thumbnail tip as fallback.
+
+inline bool tarEntryData(const std::vector<uint8_t>& blob, const char* wantedSuffix,
+                         std::vector<uint8_t>& out) {
+    size_t pos = 0;
+    const size_t suffixLen = std::strlen(wantedSuffix);
+    while (pos + 512 <= blob.size()) {
+        if (blob[pos] == 0) break;
+        std::string name;
+        for (size_t i = pos; i < pos + 100 && blob[i] != 0; ++i) name.push_back(static_cast<char>(blob[i]));
+        if (name.empty()) break;
+        size_t fileSize = 0;
+        bool sizeOk = false;
+        for (size_t i = pos + 124; i < pos + 136 && i < blob.size(); ++i) {
+            const uint8_t c = blob[i];
+            if (c == 0 || c == ' ') continue;
+            if (c < '0' || c > '7') break;
+            fileSize = fileSize * 8 + static_cast<size_t>(c - '0');
+            sizeOk = true;
+        }
+        if (!sizeOk) break;
+        const size_t dataStart = pos + 512;
+        if (dataStart + fileSize > blob.size()) break;
+        if (name.size() >= suffixLen &&
+            name.compare(name.size() - suffixLen, suffixLen, wantedSuffix) == 0) {
+            out.assign(blob.begin() + static_cast<ptrdiff_t>(dataStart),
+                       blob.begin() + static_cast<ptrdiff_t>(dataStart + fileSize));
+            return true;
+        }
+        pos = dataStart + ((fileSize + 511) / 512) * 512;
+    }
+    return false;
+}
+
+inline std::vector<uint8_t> cspLargestDataChunk(const std::vector<uint8_t>& layer) {
+    std::vector<uint8_t> best;
+    static const uint8_t sig[8] = {0x89, 'C', '2', 'F', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (layer.size() < 8 || std::memcmp(layer.data(), sig, 8) != 0) return best;
+    size_t pos = 8;
+    while (pos + 12 <= layer.size()) {
+        const uint32_t len = static_cast<uint32_t>(layer[pos]) |
+                             (static_cast<uint32_t>(layer[pos + 1]) << 8) |
+                             (static_cast<uint32_t>(layer[pos + 2]) << 16) |
+                             (static_cast<uint32_t>(layer[pos + 3]) << 24);
+        if (pos + 8 + len + 4 > layer.size()) break;
+        if (std::memcmp(layer.data() + pos + 4, "dATA", 4) == 0 && len > best.size()) {
+            best.assign(layer.begin() + static_cast<ptrdiff_t>(pos + 8),
+                        layer.begin() + static_cast<ptrdiff_t>(pos + 8 + len));
+        }
+        pos += 8 + static_cast<size_t>(len) + 4;
+    }
+    return best;
+}
+
+// Finds the serializer counter grid: big-endian u32 values increasing by 1 every
+// `spacing` bytes. Returns the first spacing/residue with a run of at least 12.
+inline bool findCspCounterGrid(const std::vector<uint8_t>& d2, size_t& spacing, size_t& residue) {
+    const size_t n = d2.size();
+    for (size_t p = 0; p + 4 <= n; ++p) {
+        if (d2[p] != 0 || d2[p + 1] != 0) continue;
+        const uint32_t v0 = readBe32(d2, p);
+        if (v0 == 0 || v0 > 1000) continue;
+        for (const size_t S : {size_t(512), size_t(1024), size_t(2048), size_t(4096), size_t(8192)}) {
+            size_t run = 1;
+            uint32_t v = v0;
+            for (size_t q = p + S; q + 4 <= n; q += S) {
+                if (readBe32(d2, q) == v + 1) { ++run; ++v; } else break;
+            }
+            if (run >= 12) {
+                spacing = S;
+                residue = p % S;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+inline std::vector<uint8_t> stripCspCounterGrid(const std::vector<uint8_t>& d2,
+                                                size_t spacing, size_t residue) {
+    std::vector<uint8_t> out;
+    out.reserve(d2.size());
+    size_t next = residue;
+    const size_t n = d2.size();
+    for (size_t i = 0; i < n; ++i) {
+        if (i == next && next + 4 <= n) {
+            next += spacing;
+            i += 3; // skip the 4 counter bytes (loop ++i makes 4)
+            continue;
+        }
+        out.push_back(d2[i]);
+    }
+    return out;
+}
+
+// Inflates every zlib stream in `stripped` that decodes to exactly one 256x256 two-plane
+// tile; returns plane 0 (premultiplied gray) of each, in file order.
+inline std::vector<std::vector<uint8_t>> extractCspTilePlanes(const std::vector<uint8_t>& stripped) {
+    std::vector<std::vector<uint8_t>> planes;
+    const size_t n = stripped.size();
+    std::vector<uint8_t> buf(131072);
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (stripped[i] != 0x78) continue;
+        const unsigned hdr = (static_cast<unsigned>(stripped[i]) << 8) | stripped[i + 1];
+        if (hdr % 31 != 0) continue;
+        z_stream zs{};
+        zs.next_in = const_cast<Bytef*>(stripped.data() + i);
+        zs.avail_in = static_cast<uInt>(std::min<size_t>(n - i, size_t(1) << 20));
+        zs.next_out = buf.data();
+        zs.avail_out = 131072;
+        if (inflateInit(&zs) != Z_OK) continue;
+        const int ret = inflate(&zs, Z_FINISH);
+        const unsigned long produced = zs.total_out;
+        inflateEnd(&zs);
+        if (ret == Z_STREAM_END && produced == 131072) {
+            planes.emplace_back(buf.begin(), buf.begin() + 65536);
+        }
+    }
+    return planes;
+}
+
+inline bool cspCanvasSize(const std::vector<uint8_t>& d2, int& w, int& h) {
+    for (size_t i = 0; i + 24 <= d2.size(); ++i) {
+        if (!isPngAt(d2, i)) continue;
+        w = static_cast<int>(readBe32(d2, i + 16));
+        h = static_cast<int>(readBe32(d2, i + 20));
+        if (w > 0 && h > 0 && w <= 16384 && h <= 16384) return true;
+    }
+    return false;
+}
+
+// Hungarian assignment (rows <= cols), minimizing total cost. Returns col per row.
+inline std::vector<int> hungarianAssign(const std::vector<std::vector<float>>& cost) {
+    const int n = static_cast<int>(cost.size());
+    if (n == 0) return {};
+    const int m = static_cast<int>(cost[0].size());
+    const float INF = 1e18f;
+    std::vector<float> u(n + 1, 0.0f), v(m + 1, 0.0f);
+    std::vector<int> p(m + 1, 0), way(m + 1, 0);
+    for (int i = 1; i <= n; ++i) {
+        p[0] = i;
+        int j0 = 0;
+        std::vector<float> minv(m + 1, INF);
+        std::vector<char> used(m + 1, false);
+        do {
+            used[j0] = true;
+            const int i0 = p[j0];
+            float delta = INF;
+            int j1 = -1;
+            for (int j = 1; j <= m; ++j) {
+                if (used[j]) continue;
+                const float cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+                if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+                if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+            }
+            for (int j = 0; j <= m; ++j) {
+                if (used[j]) { u[p[j]] += delta; v[j] -= delta; }
+                else minv[j] -= delta;
+            }
+            j0 = j1;
+        } while (p[j0] != 0);
+        do {
+            const int j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0);
+    }
+    std::vector<int> ans(n, -1);
+    for (int j = 1; j <= m; ++j) {
+        if (p[j]) ans[p[j] - 1] = j - 1;
+    }
+    return ans;
+}
+
+inline double cspAssembledMad(const BrushTipBitmap& assembled, const BrushTipBitmap& thumb) {
+    const int W = assembled.width, H = assembled.height;
+    const int tw = thumb.width, th = thumb.height;
+    if (W <= 0 || H <= 0 || tw <= 0 || th <= 0) return 1e9;
+    double sum = 0.0;
+    long long cnt = 0;
+    for (int y = 0; y < th; ++y) {
+        for (int x = 0; x < tw; ++x) {
+            float acc = 0.0f;
+            int k = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                const int cy = std::min(H - 1, static_cast<int>((y + (sy + 0.5f) / 4.0f) * H / th));
+                const uint8_t* row = &assembled.alpha[static_cast<size_t>(cy) * W];
+                for (int sx = 0; sx < 4; ++sx) {
+                    const int cx = std::min(W - 1, static_cast<int>((x + (sx + 0.5f) / 4.0f) * W / tw));
+                    acc += row[cx];
+                    ++k;
+                }
+            }
+            const float got = acc / static_cast<float>(k);
+            const float want = static_cast<float>(thumb.alpha[static_cast<size_t>(y) * tw + x]);
+            sum += std::fabs(got - want);
+            ++cnt;
+        }
+    }
+    return cnt ? sum / static_cast<double>(cnt) : 1e9;
+}
+
+inline std::shared_ptr<BrushTipBitmap> extractCspFullResTip(const std::vector<uint8_t>& tarBytes,
+                                                            const BrushTipBitmap& thumbTip) {
+    std::vector<uint8_t> layer;
+    if (!tarEntryData(tarBytes, "material_0.layer", layer)) return nullptr;
+    const std::vector<uint8_t> d2 = cspLargestDataChunk(layer);
+    if (d2.size() < 100000) return nullptr;
+    int W = 0, H = 0;
+    if (!cspCanvasSize(d2, W, H)) return nullptr;
+    size_t spacing = 0, residue = 0;
+    if (!findCspCounterGrid(d2, spacing, residue)) return nullptr;
+    const std::vector<uint8_t> stripped = stripCspCounterGrid(d2, spacing, residue);
+    const std::vector<std::vector<uint8_t>> planes = extractCspTilePlanes(stripped);
+    const int COLS = (W + 255) / 256;
+    const int ROWS = (H + 255) / 256;
+    const int cells = COLS * ROWS;
+    if (planes.empty() || static_cast<int>(planes.size()) > cells) return nullptr;
+    if (!thumbTip.valid()) return nullptr;
+
+    constexpr int N = 32;
+    auto downscaleTile = [&](const std::vector<uint8_t>& plane) {
+        std::array<float, N * N> out{};
+        for (int oy = 0; oy < N; ++oy) {
+            for (int ox = 0; ox < N; ++ox) {
+                float acc = 0.0f;
+                for (int dy = 0; dy < 8; ++dy) {
+                    const uint8_t* row = &plane[static_cast<size_t>(oy * 8 + dy) * 256];
+                    for (int dx = 0; dx < 8; ++dx) acc += row[ox * 8 + dx];
+                }
+                out[oy * N + ox] = acc / 64.0f;
+            }
+        }
+        return out;
+    };
+    auto thumbCell = [&](int cx, int cy) {
+        std::array<float, N * N> out{};
+        const int tw = thumbTip.width, th = thumbTip.height;
+        for (int oy = 0; oy < N; ++oy) {
+            const int canvasY = cy * 256 + oy * 8 + 4;
+            const int ty = std::min(th - 1, canvasY * th / H);
+            const uint8_t* row = &thumbTip.alpha[static_cast<size_t>(ty) * tw];
+            for (int ox = 0; ox < N; ++ox) {
+                const int canvasX = cx * 256 + ox * 8 + 4;
+                const int tx = std::min(tw - 1, canvasX * tw / W);
+                out[oy * N + ox] = static_cast<float>(row[tx]);
+            }
+        }
+        return out;
+    };
+
+    std::vector<std::array<float, N * N>> tileThumbs;
+    tileThumbs.reserve(planes.size());
+    for (const auto& plane : planes) tileThumbs.push_back(downscaleTile(plane));
+    std::vector<std::array<float, N * N>> cellThumbs;
+    cellThumbs.reserve(static_cast<size_t>(cells));
+    for (int cy = 0; cy < ROWS; ++cy) {
+        for (int cx = 0; cx < COLS; ++cx) cellThumbs.push_back(thumbCell(cx, cy));
+    }
+
+    std::vector<std::vector<float>> cost(planes.size(), std::vector<float>(static_cast<size_t>(cells), 0.0f));
+    for (size_t t = 0; t < planes.size(); ++t) {
+        for (int c = 0; c < cells; ++c) {
+            float s = 0.0f;
+            const auto& a = tileThumbs[t];
+            const auto& b = cellThumbs[static_cast<size_t>(c)];
+            for (int i = 0; i < N * N; ++i) s += std::fabs(a[static_cast<size_t>(i)] - b[static_cast<size_t>(i)]);
+            cost[t][static_cast<size_t>(c)] = s / static_cast<float>(N * N);
+        }
+    }
+    const std::vector<int> assignment = hungarianAssign(cost);
+
+    auto tip = std::make_shared<BrushTipBitmap>();
+    tip->width = W;
+    tip->height = H;
+    tip->alpha.assign(static_cast<size_t>(W) * static_cast<size_t>(H), 0);
+    for (size_t t = 0; t < planes.size(); ++t) {
+        const int cell = (t < assignment.size()) ? assignment[t] : -1;
+        if (cell < 0 || cell >= cells) continue;
+        const int cx = cell % COLS;
+        const int cy = cell / COLS;
+        const int ox = cx * 256, oy = cy * 256;
+        const auto& plane = planes[t];
+        for (int y = 0; y < 256 && oy + y < H; ++y) {
+            const uint8_t* src = &plane[static_cast<size_t>(y) * 256];
+            uint8_t* dst = &tip->alpha[static_cast<size_t>(oy + y) * W + ox];
+            const int copyW = std::min(256, W - ox);
+            std::memcpy(dst, src, static_cast<size_t>(copyW));
+        }
+    }
+    if (cspAssembledMad(*tip, thumbTip) > 12.0) return nullptr;
+    return tip;
 }
 
 #ifdef _WIN32
@@ -702,6 +1410,9 @@ inline std::vector<ImportedBrush> importSutWindows(const std::string& path) {
             if (!tarLargestPng(tarBytes, pngBytes)) continue;
             auto tip = decodePngTip(pngBytes.data(), pngBytes.size());
             if (!tip) continue;
+            // Prefer the full-resolution tile payload over the small thumbnail when the
+            // layer file carries one (validated against the thumbnail before use).
+            if (auto full = extractCspFullResTip(tarBytes, *tip)) tip = std::move(full);
             // CSP's "blur" softens the pattern edges; scale it into the tip's resolution.
             if (blur > 0.0) {
                 const int maxDim = std::max(tip->width, tip->height);

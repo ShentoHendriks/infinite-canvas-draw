@@ -31,10 +31,25 @@ struct BrushPreset {
     float sizeJitter = 0.0f;
     bool pressureSize = true;
     bool pressureOpacity = true;
+    // Pen/ink-category hint for custom-tip presets (e.g. Ballpoint Pen). Kept last so the
+    // positional initializers above stay valid.
+    bool ink = false;
+    // Photoshop texture pattern (e.g. Ballpoint Pen's paper grain), installed from the ABR.
+    std::shared_ptr<const BrushTextureBitmap> texture;
+    float textureDepthPct = 0.0f;
+    float textureMinDepthPct = 0.0f;
+    int textureDepthControl = 0;
+    float textureDepthJitterPct = 0.0f;
+    int textureFadeSteps = 25;
+    int textureBlendMode = 0;
+    float textureBrightness = 0.0f;
+    float textureContrast = 0.0f;
+    bool textureInvert = false;
+    bool textureEachTip = false;
 };
 
-inline std::array<BrushPreset, 9>& mutableStudioBrushPresets() noexcept {
-    static std::array<BrushPreset, 9> kPresets = {{
+inline std::array<BrushPreset, 10>& mutableStudioBrushPresets() noexcept {
+    static std::array<BrushPreset, 10> kPresets = {{
         {"HB Sketch",   BrushTipKind::GraphitePencil,  10.0f, 0.55f, 0.97f, 0.90f, 0.10f, 0.00f, 0.16f, false, 1.20f,
          {}, true, 0.04f, 1.00f, 0.15f, 1.00f, true},
         {"6B Soft",     BrushTipKind::Graphite6B,      22.0f, 0.32f, 0.95f, 0.82f, 0.08f, 0.02f, 0.18f, false, 1.00f},
@@ -45,22 +60,30 @@ inline std::array<BrushPreset, 9>& mutableStudioBrushPresets() noexcept {
         {"Calligraphy", BrushTipKind::FlatCalligraphy, 28.0f, 0.88f, 1.00f, 0.95f, 0.08f, 0.00f, 0.35f, false, 1.00f},
         {"Hard Eraser", BrushTipKind::HardRound,       32.0f, 0.98f, 1.00f, 1.00f, 0.08f, 0.00f, 0.18f, true,  1.00f},
         {"Soft Eraser", BrushTipKind::SoftRound,       64.0f, 0.25f, 0.88f, 0.72f, 0.10f, 0.00f, 0.15f, true,  1.00f},
+        // Appended last (index 9) so existing preset indices in saved projects stay valid.
+        // The bundled Photoshop .abr tip + dynamics replace these fallback values at startup.
+        {"Ballpoint Pen", BrushTipKind::HardRound,     10.0f, 0.95f, 1.00f, 1.00f, 0.05f, 0.00f, 0.00f, false, 1.00f,
+         {}, false, 0.05f, 1.00f, 0.66f, 1.00f, true, 0.0f, 1.0f, 0.0f, 0.0f, true, true, true},
     }};
     return kPresets;
 }
 
-inline const std::array<BrushPreset, 9>& studioBrushPresets() noexcept {
+inline const std::array<BrushPreset, 10>& studioBrushPresets() noexcept {
     return mutableStudioBrushPresets();
 }
 
-// Installs a custom tip into a studio preset (used for the default HB Sketch pencil).
-inline void installPresetTip(int index, const BrushSettings& src, bool pencilCategory) {
+// Installs a custom tip into a studio preset (used for the bundled HB Sketch pencil and
+// the Ballpoint Pen ink brush). inkCategory marks the preset as a pen/ink brush even though
+// the custom-tip engine path uses SoftRound internally.
+inline void installPresetTip(int index, const BrushSettings& src, bool pencilCategory,
+                             bool inkCategory = false) {
     auto& presets = mutableStudioBrushPresets();
     if (index < 0 || index >= static_cast<int>(presets.size())) return;
     BrushPreset& p = presets[static_cast<size_t>(index)];
     p.customTip = src.customTip;
     p.tip = BrushTipKind::SoftRound; // use the custom-tip engine path
     p.pencil = pencilCategory;
+    p.ink = inkCategory;
     p.size = src.size;
     p.hardness = src.hardness;
     p.opacity = src.opacity;
@@ -80,6 +103,17 @@ inline void installPresetTip(int index, const BrushSettings& src, bool pencilCat
     p.sizeJitter = src.sizeJitter;
     p.pressureSize = src.pressureSize;
     p.pressureOpacity = src.pressureOpacity;
+    p.texture = src.texture;
+    p.textureDepthPct = src.textureDepthPct;
+    p.textureMinDepthPct = src.textureMinDepthPct;
+    p.textureDepthControl = src.textureDepthControl;
+    p.textureDepthJitterPct = src.textureDepthJitterPct;
+    p.textureFadeSteps = src.textureFadeSteps;
+    p.textureBlendMode = src.textureBlendMode;
+    p.textureBrightness = src.textureBrightness;
+    p.textureContrast = src.textureContrast;
+    p.textureInvert = src.textureInvert;
+    p.textureEachTip = src.textureEachTip;
 }
 
 inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexcept {
@@ -105,6 +139,17 @@ inline void applyPresetToBrush(const BrushPreset& p, BrushSettings& brush) noexc
     brush.sizeJitter = p.sizeJitter;
     brush.pressureSize = p.pressureSize;
     brush.pressureOpacity = p.pressureOpacity;
+    brush.texture = p.texture;
+    brush.textureDepthPct = p.textureDepthPct;
+    brush.textureMinDepthPct = p.textureMinDepthPct;
+    brush.textureDepthControl = p.textureDepthControl;
+    brush.textureDepthJitterPct = p.textureDepthJitterPct;
+    brush.textureFadeSteps = p.textureFadeSteps;
+    brush.textureBlendMode = p.textureBlendMode;
+    brush.textureBrightness = p.textureBrightness;
+    brush.textureContrast = p.textureContrast;
+    brush.textureInvert = p.textureInvert;
+    brush.textureEachTip = p.textureEachTip;
 }
 
 inline void renderBrushPresetsShelf(BrushSettings& brush, bool& isEraserTool, int& activePresetIdx) {

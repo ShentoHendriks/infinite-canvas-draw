@@ -895,8 +895,13 @@ void renderStudioUI(StudioState& state,
             const bool importedActive = (state.activeImportedBrushIdx >= 0);
             const bool brushMode =
                 (state.activeTool == ToolKind::Brush && !state.brush.eraser && !importedActive);
+            const bool activePresetInk =
+                (state.activePresetIdx >= 0 &&
+                 state.activePresetIdx < static_cast<int>(presets.size()) &&
+                 presets[state.activePresetIdx].ink);
             const bool isPenActive = brushMode &&
-                (state.brush.tip == BrushTipKind::HardRound ||
+                (activePresetInk ||
+                 state.brush.tip == BrushTipKind::HardRound ||
                  state.brush.tip == BrushTipKind::FlatCalligraphy);
             const bool activePresetPencil =
                 (state.activePresetIdx >= 0 &&
@@ -906,7 +911,7 @@ void renderStudioUI(StudioState& state,
                 brushMode && (isGraphiteTip(state.brush.tip) || activePresetPencil);
             const bool isBrushActive = brushMode && !isPenActive && !isPencilActive;
 
-            drawPresetToolBtn("T_Pen",    ui::StudioIcon::Pen,    state.lastPenPresetIdx,    2, isPenActive,    "Pen (Inker)");
+            drawPresetToolBtn("T_Pen",    ui::StudioIcon::Pen,    state.lastPenPresetIdx,    2, isPenActive,    "Pen / Ink (Inker, Ballpoint Pen)");
             drawPresetToolBtn("T_Pencil", ui::StudioIcon::Pencil, state.lastPencilPresetIdx, 0, isPencilActive, "Pencil (B)");
             drawPresetToolBtn("T_Brush",  ui::StudioIcon::Brush,  state.lastBrushPresetIdx,  1, isBrushActive,  "Brush (Airbrush / Charcoal)");
 
@@ -1064,8 +1069,13 @@ void renderStudioUI(StudioState& state,
                      presets[state.activePresetIdx].pencil);
                 const bool showPencils = (state.activeTool == ToolKind::Brush &&
                                           (isGraphiteTip(state.brush.tip) || activePresetPencil));
+                const bool activePresetInk =
+                    (state.activePresetIdx >= 0 &&
+                     state.activePresetIdx < static_cast<int>(presets.size()) &&
+                     presets[state.activePresetIdx].ink);
                 const bool showPens    = (state.activeTool == ToolKind::Brush &&
-                                          (state.brush.tip == BrushTipKind::HardRound || state.brush.tip == BrushTipKind::FlatCalligraphy));
+                                          (activePresetInk ||
+                                           state.brush.tip == BrushTipKind::HardRound || state.brush.tip == BrushTipKind::FlatCalligraphy));
                 const bool showBrushes = (state.activeTool == ToolKind::Brush && !showPencils && !showPens);
                 const bool showErasers = (state.activeTool == ToolKind::Eraser);
 
@@ -1073,7 +1083,7 @@ void renderStudioUI(StudioState& state,
                 for (size_t i = 0; i < presets.size(); ++i) {
                     const auto& pr = presets[i];
                     const bool prPencil = !pr.eraser && (pr.pencil || isGraphiteTip(pr.tip));
-                    const bool prPen    = !pr.eraser && (pr.tip == BrushTipKind::HardRound || pr.tip == BrushTipKind::FlatCalligraphy);
+                    const bool prPen    = !pr.eraser && (pr.ink || pr.tip == BrushTipKind::HardRound || pr.tip == BrushTipKind::FlatCalligraphy);
                     const bool prBrush  = !pr.eraser && !prPencil && !prPen;
                     const bool prEraser = pr.eraser;
 
@@ -1278,6 +1288,9 @@ void renderStudioUI(StudioState& state,
                         for (const auto& tipFile : victim.tipFiles) {
                             if (!tipFile.empty()) state.pendingBrushFileRemove.push_back(tipFile);
                         }
+                        if (!victim.textureFile.empty()) {
+                            state.pendingBrushFileRemove.push_back(victim.textureFile);
+                        }
                         state.importedBrushes.erase(state.importedBrushes.begin() + deleteIdx);
                         if (state.activeImportedBrushIdx == deleteIdx) {
                             state.activeImportedBrushIdx = -1;
@@ -1311,7 +1324,8 @@ void renderStudioUI(StudioState& state,
                         std::abs(state.brush.stabilizer - defP.stabilizer) > 0.005f ||
                         std::abs(state.brush.spacing - defP.spacing) > 0.002f ||
                         std::abs(state.brush.flow - defP.flow) > 0.005f ||
-                        std::abs(state.brush.scatter - defP.scatter) > 0.005f;
+                        std::abs(state.brush.scatter - defP.scatter) > 0.005f ||
+                        std::abs(state.brush.textureDepthPct - defP.textureDepthPct) > 0.05f;
                     if (modified) {
                         ImGui::SetCursorScreenPos(ImVec2(hdrStart.x + innerW - 20.0f, hdrStart.y + 1.0f));
                         if (ui::studioIconButton("##ResetToolProp", ui::StudioIcon::Reset, ImVec2(20.0f, 20.0f),
@@ -1360,6 +1374,12 @@ void renderStudioUI(StudioState& state,
                 float spPct = state.brush.spacing * 100.0f;
                 if (minimalFilledSlider("Spacing", &spPct, 4.0f, 150.0f, innerW, "%.0f%%")) {
                     state.brush.spacing = spPct / 100.0f;
+                }
+                if (state.brush.texture) {
+                    float texPct = state.brush.textureDepthPct;
+                    if (minimalFilledSlider("Texture", &texPct, 0.0f, 100.0f, innerW, "%.0f%%")) {
+                        state.brush.textureDepthPct = texPct;
+                    }
                 }
                 if (state.activePresetIdx >= 0 && state.activePresetIdx < static_cast<int>(presets.size())) {
                     state.customPresetBrushes[state.activePresetIdx] = state.brush;

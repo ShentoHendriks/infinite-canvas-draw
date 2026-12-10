@@ -81,6 +81,16 @@ nlohmann::json settingsToJson(const BrushSettings& b) {
     s["pressureOpacityMin"] = b.pressureOpacityMin;
     s["pressureOpacityMax"] = b.pressureOpacityMax;
     s["blendByDarken"] = b.blendByDarken;
+    s["textureDepthPct"] = b.textureDepthPct;
+    s["textureMinDepthPct"] = b.textureMinDepthPct;
+    s["textureDepthControl"] = b.textureDepthControl;
+    s["textureDepthJitterPct"] = b.textureDepthJitterPct;
+    s["textureFadeSteps"] = b.textureFadeSteps;
+    s["textureBlendMode"] = b.textureBlendMode;
+    s["textureBrightness"] = b.textureBrightness;
+    s["textureContrast"] = b.textureContrast;
+    s["textureInvert"] = b.textureInvert;
+    s["textureEachTip"] = b.textureEachTip;
     return s;
 }
 
@@ -120,7 +130,60 @@ BrushSettings settingsFromJson(const nlohmann::json& s) {
     b.pressureOpacityMin = getF("pressureOpacityMin", b.pressureOpacityMin);
     b.pressureOpacityMax = getF("pressureOpacityMax", b.pressureOpacityMax);
     b.blendByDarken = getB("blendByDarken", b.blendByDarken);
+    b.textureDepthPct = getF("textureDepthPct", b.textureDepthPct);
+    b.textureMinDepthPct = getF("textureMinDepthPct", b.textureMinDepthPct);
+    b.textureDepthControl = static_cast<int>(getF("textureDepthControl", static_cast<float>(b.textureDepthControl)));
+    b.textureDepthJitterPct = getF("textureDepthJitterPct", b.textureDepthJitterPct);
+    b.textureFadeSteps = static_cast<int>(getF("textureFadeSteps", static_cast<float>(b.textureFadeSteps)));
+    b.textureBlendMode = static_cast<int>(getF("textureBlendMode", static_cast<float>(b.textureBlendMode)));
+    b.textureBrightness = getF("textureBrightness", b.textureBrightness);
+    b.textureContrast = getF("textureContrast", b.textureContrast);
+    b.textureInvert = getB("textureInvert", b.textureInvert);
+    b.textureEachTip = getB("textureEachTip", b.textureEachTip);
     return b;
+}
+
+constexpr uint32_t kTextureMagic = 0x41544258u; // "ATBX"
+constexpr uint32_t kTextureVersion = 1u;
+
+bool writeTextureFile(const std::string& path, const BrushTextureBitmap& tex) {
+    if (!tex.valid()) return false;
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    const uint32_t w = static_cast<uint32_t>(tex.width);
+    const uint32_t h = static_cast<uint32_t>(tex.height);
+    f.write(reinterpret_cast<const char*>(&kTextureMagic), 4);
+    f.write(reinterpret_cast<const char*>(&kTextureVersion), 4);
+    f.write(reinterpret_cast<const char*>(&w), 4);
+    f.write(reinterpret_cast<const char*>(&h), 4);
+    f.write(reinterpret_cast<const char*>(&tex.tileW), 4);
+    f.write(reinterpret_cast<const char*>(&tex.tileH), 4);
+    f.write(reinterpret_cast<const char*>(tex.rgb.data()), static_cast<std::streamsize>(tex.rgb.size()));
+    return f.good();
+}
+
+std::shared_ptr<BrushTextureBitmap> readTextureFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return nullptr;
+    uint32_t magic = 0, version = 0, w = 0, h = 0;
+    float tileW = 0, tileH = 0;
+    f.read(reinterpret_cast<char*>(&magic), 4);
+    f.read(reinterpret_cast<char*>(&version), 4);
+    f.read(reinterpret_cast<char*>(&w), 4);
+    f.read(reinterpret_cast<char*>(&h), 4);
+    f.read(reinterpret_cast<char*>(&tileW), 4);
+    f.read(reinterpret_cast<char*>(&tileH), 4);
+    if (!f || magic != kTextureMagic || version != kTextureVersion) return nullptr;
+    if (w == 0 || h == 0 || static_cast<uint64_t>(w) * h > 64ull * 1024ull * 1024ull) return nullptr;
+    auto tex = std::make_shared<BrushTextureBitmap>();
+    tex->width = static_cast<int32_t>(w);
+    tex->height = static_cast<int32_t>(h);
+    tex->tileW = tileW;
+    tex->tileH = tileH;
+    tex->rgb.resize(static_cast<size_t>(w) * h * 3u);
+    f.read(reinterpret_cast<char*>(tex->rgb.data()), static_cast<std::streamsize>(tex->rgb.size()));
+    if (!f || !tex->valid()) return nullptr;
+    return tex;
 }
 
 std::string tipFileName(uint32_t id, size_t index) {
@@ -129,6 +192,10 @@ std::string tipFileName(uint32_t id, size_t index) {
 
 std::string iconFileName(uint32_t id) {
     return "brush_" + std::to_string(id) + "_icon.png";
+}
+
+std::string textureFileName(uint32_t id) {
+    return "brush_" + std::to_string(id) + "_texture.btex";
 }
 
 } // namespace
@@ -255,6 +322,13 @@ bool persistBrushFiles(const std::string& dir, BrushLibraryEntry& entry) {
         entry.tipFiles.push_back(fileName);
     }
 
+    entry.textureFile.clear();
+    if (entry.settings.texture && entry.settings.texture->valid()) {
+        const std::string fileName = textureFileName(entry.id);
+        if (!writeTextureFile((fs::path(dir) / fileName).string(), *entry.settings.texture)) return false;
+        entry.textureFile = fileName;
+    }
+
     int w = 0, h = 0;
     const std::vector<uint8_t> rgba = makeBrushIconRGBA(entry.settings, 64, w, h);
     const std::string icon = iconFileName(entry.id);
@@ -277,6 +351,7 @@ bool saveBrushLibrary(const std::string& dir, const std::vector<BrushLibraryEntr
         j["name"] = entry.name;
         j["icon"] = entry.iconFile;
         j["tips"] = entry.tipFiles;
+        j["texture"] = entry.textureFile;
         j["settings"] = settingsToJson(entry.settings);
         root["brushes"].push_back(std::move(j));
     }
@@ -335,6 +410,11 @@ bool loadBrushLibrary(const std::string& dir, std::vector<BrushLibraryEntry>& ou
             entry.settings.customTip.reset();
         } else if (!tips.empty()) {
             entry.settings.customTip = tips.front();
+        }
+        entry.textureFile = j.value("texture", std::string());
+        if (!entry.textureFile.empty()) {
+            entry.settings.texture =
+                readTextureFile((fs::path(dir) / entry.textureFile).string());
         }
         out.push_back(std::move(entry));
     }
