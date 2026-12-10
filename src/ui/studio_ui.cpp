@@ -1183,13 +1183,13 @@ void renderStudioUI(StudioState& state,
 
             ImGui::Spacing();
             ImGui::Separator();
-            // Imported Photoshop (.abr) / Clip Studio (.sut) brush tips
+            // Imported Photoshop (.abr) / Clip Studio (.sut) / Procreate (.brush) tips
             {
-                if (ImGui::Button("Import ABR / SUT Brush...", ImVec2(innerW, 24.0f))) {
+                if (ImGui::Button("Import ABR / SUT / Procreate Brush...", ImVec2(innerW, 24.0f))) {
                     actions.wantImportBrushes = true;
                 }
                 if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Import Photoshop .abr, Clip Studio .sut, or a PNG/JPG brush tip");
+                    ImGui::SetTooltip("Import Photoshop .abr, Clip Studio .sut, Procreate .brush, or a PNG/JPG brush tip");
                 }
                 ImGui::Spacing();
                 if (state.customBrushMode) {

@@ -215,9 +215,10 @@ static std::string showBrushImportDialog() {
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.lpstrFilter =
-        "Brush files (*.abr;*.sut;*.png;*.jpg;*.webp)\0*.abr;*.sut;*.png;*.jpg;*.jpeg;*.webp\0"
+        "Brush files (*.abr;*.sut;*.brush;*.brushset;*.png;*.jpg;*.webp)\0*.abr;*.sut;*.brush;*.brushset;*.png;*.jpg;*.jpeg;*.webp\0"
         "Photoshop Brushes (*.abr)\0*.abr\0"
         "Clip Studio Brushes (*.sut)\0*.sut\0"
+        "Procreate Brushes (*.brush;*.brushset)\0*.brush;*.brushset\0"
         "Brush tip images (*.png;*.jpg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0"
         "All Files (*.*)\0*.*\0";
     ofn.lpstrFile = fileBuf;
