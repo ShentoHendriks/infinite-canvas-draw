@@ -1667,6 +1667,55 @@ inline AbrPatternImage downscaleGray(const uint8_t* gray, int w, int h, int maxD
     return img;
 }
 
+// Procreate Shape images: white ink on black/transparent. Uses the alpha channel when
+// it varies, otherwise luminance as the mask (white paints), then trims empty edges
+// (converters trim shape images to their painted bbox).
+inline std::shared_ptr<BrushTipBitmap> decodeProcreateShape(const uint8_t* data, size_t size) {
+    int w = 0, h = 0, ch = 0;
+    uint8_t* decoded = stbi_load_from_memory(data, static_cast<int>(size), &w, &h, &ch, 4);
+    if (!decoded || w <= 0 || h <= 0) {
+        if (decoded) stbi_image_free(decoded);
+        return nullptr;
+    }
+    const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+    std::vector<uint8_t> alpha(pixels, 0);
+    bool hasAlpha = false;
+    for (size_t i = 0; i < pixels; ++i) {
+        const uint8_t a = decoded[i * 4 + 3];
+        if (a != 0 && a != 255) hasAlpha = true;
+    }
+    int minX = w, minY = h, maxX = -1, maxY = -1;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = static_cast<size_t>(y) * w + x;
+            uint8_t a;
+            if (hasAlpha) {
+                a = decoded[i * 4 + 3];
+            } else {
+                a = static_cast<uint8_t>((decoded[i * 4 + 0] * 77 + decoded[i * 4 + 1] * 150 +
+                                          decoded[i * 4 + 2] * 29) >> 8);
+            }
+            alpha[i] = a;
+            if (a > 0) {
+                minX = std::min(minX, x); maxX = std::max(maxX, x);
+                minY = std::min(minY, y); maxY = std::max(maxY, y);
+            }
+        }
+    }
+    stbi_image_free(decoded);
+    if (maxX < 0) return nullptr;
+    auto tip = std::make_shared<BrushTipBitmap>();
+    tip->width = maxX - minX + 1;
+    tip->height = maxY - minY + 1;
+    tip->alpha.resize(static_cast<size_t>(tip->width) * static_cast<size_t>(tip->height));
+    for (int y = 0; y < tip->height; ++y) {
+        const uint8_t* src = &alpha[static_cast<size_t>(minY + y) * w + minX];
+        std::memcpy(&tip->alpha[static_cast<size_t>(y) * tip->width], src,
+                    static_cast<size_t>(tip->width));
+    }
+    return tip;
+}
+
 inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
                                                        const std::vector<uint8_t>& data) {
     std::vector<ImportedBrush> result;
@@ -1704,21 +1753,40 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
         s.tip = BrushTipKind::SoftRound;
         s.hardness = plistBool(settings, "shapeFilter", false) ? 0.9f : 0.7f;
         const double paintSize = plistNum(settings, "paintSize", 0.05);
-        s.size = std::clamp(static_cast<float>(paintSize * 800.0), 2.0f, 400.0f);
+        const double maxSizeFrac = plistNum(settings, "maxSize", 1.0);
+        const double minSizeFrac = plistNum(settings, "minSize", 0.0);
+        // Diameter is set after the shape lookup (round tips stamp at a share of the
+        // size square). Brushconv descriptors: diameter = 256 * lerp(min,max,paintSize).
+        (void)paintSize;
         const double paintOpacity = plistNum(settings, "paintOpacity", 1.0);
         const double maxOpacity = plistNum(settings, "maxOpacity", 1.0);
         const double minOpacity = plistNum(settings, "minOpacity", 0.0);
-        s.opacity = std::clamp(static_cast<float>(paintOpacity * maxOpacity), 0.05f, 1.0f);
-        s.flow = 1.0f;
+        // Opacity slider lerps min..max (brushconv Brush::opacity).
+        s.opacity = std::clamp(static_cast<float>(minOpacity + (maxOpacity - minOpacity) * paintOpacity), 0.05f, 1.0f);
+        const double glaze = plistNum(settings, "dynamicsGlazedFlow",
+                                      plistNum(settings, "dynamicsGlazeFlow", 1.0));
+        s.flow = std::clamp(static_cast<float>(std::pow(std::max(glaze, 0.0), 2.5)), 0.01f, 1.0f);
+        // Procreate's build-up rendering accumulates sublinearly and keeps grain holes;
+        // blendByDarken gives the same overlap compensation + strongest-texel wins.
+        s.blendByDarken = true;
         const double plotSpacing = plistNum(settings, "plotSpacing", 0.0);
-        s.spacing = plotSpacing > 0.005 ? std::clamp(static_cast<float>(plotSpacing), 0.02f, 1.0f) : 0.08f;
-        s.scatter = std::clamp(static_cast<float>(plistNum(settings, "shapeScatter", 0.0)), 0.0f, 2.0f);
+        // File spacing -> control: (v/2)^(1/2.2) (brushconv Curve(2.0)); 0 clamps to a
+        // dense continuous stamp (engine minimum step still applies).
+        const double spacingControl = std::pow(std::max(plotSpacing, 0.0) / 2.0, 1.0 / 2.2);
+        s.spacing = std::clamp(static_cast<float>(spacingControl), 0.04f, 1.5f);
+        // shapeScatter is rotation scatter (half-turns 0..2); lateral stamp throw comes
+        // from plotJitter (Curve(3.0) control), used as the engine position scatter.
+        const double lateralControl = std::pow(std::max(plistNum(settings, "plotJitter", 0.0), 0.0) / 3.0, 1.0 / 2.2);
+        s.scatter = std::clamp(static_cast<float>(lateralControl), 0.0f, 2.0f);
+        s.roundness = std::clamp(static_cast<float>(plistNum(settings, "shapeRoundness", 1.0)), 0.1f, 1.0f);
         s.sizeJitter = std::clamp(static_cast<float>(plistNum(settings, "dynamicsJitterSize", 0.0)), 0.0f, 1.0f);
         s.stabilizer = std::clamp(static_cast<float>(plistNum(settings, "plotSmoothing", 0.0)), 0.0f, 0.9f);
         s.tiltAngle = plistBool(settings, "shapeAzimuth", false) &&
                       plistNum(settings, "dynamicsTiltAngle", 0.0) > 0.5;
+        // shapeScatter is rotation scatter in half-turns (0..2); engine randomRotation
+        // is a fraction of a full turn, gated by the randomise flag.
         s.randomRotation = plistBool(settings, "shapeRandomise", false)
-            ? std::clamp(static_cast<float>(plistNum(settings, "shapeRotation", 0.0)), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>(plistNum(settings, "shapeScatter", 0.0) * 0.5), 0.0f, 1.0f)
             : 0.0f;
 
         // Pressure dynamics: strength gates the range; curves map onto the shared
@@ -1730,16 +1798,14 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
             s.pressureOpacityMax = 1.0f;
         }
         const double sizeStrength = plistNum(settings, "dynamicsPressureSize", 0.0);
-        const double maxSize = plistNum(settings, "maxSize", 1.0);
-        const double minSize = plistNum(settings, "minSize", 0.0);
-        s.pressureSize = sizeStrength > 0.5 && maxSize > 0.001;
+        s.pressureSize = sizeStrength > 0.5 && maxSizeFrac > 0.001;
         if (s.pressureSize) {
-            s.pressureSizeMin = std::clamp(static_cast<float>(minSize / maxSize), 0.01f, 1.0f);
+            s.pressureSizeMin = std::clamp(static_cast<float>(minSizeFrac / maxSizeFrac), 0.01f, 1.0f);
             s.pressureSizeMax = 1.0f;
         }
         std::array<std::array<float, 2>, 5> curve{};
-        bool curveSet = false;
-        if (s.pressureOpacity) {
+        bool curveSet = procreatePressureCurve(plistDictGet(settings, "dynamicsPressureOverall"), curve);
+        if (!curveSet && s.pressureOpacity) {
             curveSet = procreatePressureCurve(plistDictGet(settings, "dynamicsPressureOpacityCurve"), curve);
         }
         if (!curveSet && s.pressureSize) {
@@ -1778,8 +1844,21 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
                 shapeEntry = &e;
             }
         }
+        {
+            // Stamp diameter from the size slider (brushconv: 256px per size unit,
+            // round tips cover a share of the square).
+            const double share = shapeEntry ? 1.0 : 0.8157;
+            const double diam = 256.0 * (minSizeFrac + (maxSizeFrac - minSizeFrac) * paintSize) * share;
+            s.size = std::clamp(static_cast<float>(diam), 1.0f, 400.0f);
+            const double orient = plistNum(settings, "shapeOrientation", 1.0);
+            const double turnDeg = (orient >= 1.5 && orient < 2.5) ? 180.0
+                                 : (orient >= 2.5 && orient < 3.5) ? 90.0
+                                 : (orient >= 3.5) ? -90.0 : 0.0;
+            s.angleDeg = static_cast<float>(
+                plistNum(settings, "shapeAngle", 0.0) * 180.0 / 3.14159265 + turnDeg);
+        }
         if (shapeEntry) {
-            if (auto tip = decodePngTip(shapeEntry->data.data(), shapeEntry->data.size())) {
+            if (auto tip = decodeProcreateShape(shapeEntry->data.data(), shapeEntry->data.size())) {
                 s.customTip = std::shared_ptr<const BrushTipBitmap>(tip);
             }
         }
@@ -1793,30 +1872,49 @@ inline std::vector<ImportedBrush> importProcreateBrush(const std::string& path,
             if (gray && gw > 0 && gh > 0) {
                 AbrPatternImage grain = downscaleGray(gray, gw, gh, 1024);
                 stbi_image_free(gray);
-                const double texScale = plistNum(settings, "textureScale", 1.0);
-                const double zoom = plistNum(settings, "textureZoom", 1.0);
-                const double scaleMul = texScale * std::max(zoom, 0.01);
-                const double origW = static_cast<double>(std::max(gw, 1));
+                const double texScale = std::max(plistNum(settings, "textureScale", 1.0), 1.0 / 32.0);
+                const double zoom = std::clamp(plistNum(settings, "textureZoom", 1.0), 0.0, 1.0);
+                // Moving-tile period (brushconv Grain::moving_tile): cropped (zoom=1)
+                // keeps a constant canvas period; following interpolates by stamp span.
+                const double follow = 0.70710678 / texScale;
+                const double cropped = s.size / std::max(362.038 * texScale, 362.038 / 32.0 / 128.0);
+                double period = s.size / std::max(follow * (1.0 - zoom) + cropped * zoom, 1e-3);
+                period = std::clamp(period, 8.0, 20000.0);
                 const double scalePct = grain.width > 0
-                    ? 100.0 * scaleMul * origW / static_cast<double>(grain.width)
+                    ? 100.0 * period / static_cast<double>(grain.width)
                     : 100.0;
                 if (auto tex = makeBrushTexture(grain, static_cast<float>(scalePct))) {
                     s.texture = tex;
-                    s.textureDepthPct = 100.0f;
+                    s.textureDepthPct = std::clamp(
+                        static_cast<float>(plistNum(settings, "grainDepth", 1.0) * 100.0), 0.0f, 100.0f);
                     s.textureInvert = plistBool(settings, "textureInverted", false);
-                    const int blend = static_cast<int>(plistNum(settings, "blendMode", 0.0));
-                    // Procreate grain blend enum (common prefix): 0 Normal, 1 Multiply,
-                    // 2 Screen, 3 Overlay, 4 HardLight, 5 SoftLight, 6 Darken, 7 Lighten.
+                    // Grain blend keys use the layer blend numbering (brushconv BLENDS):
+                    // 0 Normal, 1 Multiply, 2 Screen, 3 Add, 4 Lighten, 7 Subtract,
+                    // 8 LinearBurn, 9 ColorDodge, 10 ColorBurn, 11 Overlay, 12 HardLight,
+                    // 17 SoftLight, 19/34 Darken, 20 HardMix.
+                    const PlistValue* gbv = plistDictGet(settings, "grainBlendModeExtended");
+                    if (!gbv) gbv = plistDictGet(settings, "grainBlendMode");
                     int mapped = static_cast<int>(BrushTextureBlend::Normal);
-                    switch (blend) {
-                        case 1: mapped = static_cast<int>(BrushTextureBlend::Multiply); break;
-                        case 2: mapped = static_cast<int>(BrushTextureBlend::Screen); break;
-                        case 3: mapped = static_cast<int>(BrushTextureBlend::Overlay); break;
-                        case 4: mapped = static_cast<int>(BrushTextureBlend::HardLight); break;
-                        case 5: mapped = static_cast<int>(BrushTextureBlend::SoftLight); break;
-                        case 6: mapped = static_cast<int>(BrushTextureBlend::Darken); break;
-                        case 7: mapped = static_cast<int>(BrushTextureBlend::Lighten); break;
-                        default: break;
+                    if (gbv && (gbv->kind == PlistValue::Kind::Real || gbv->kind == PlistValue::Kind::Int)) {
+                        const double gv = gbv->kind == PlistValue::Kind::Real
+                            ? gbv->real : static_cast<double>(gbv->integer);
+                        switch (static_cast<int>(std::lround(gv))) {
+                            case 1: mapped = static_cast<int>(BrushTextureBlend::Multiply); break;
+                            case 2: mapped = static_cast<int>(BrushTextureBlend::Screen); break;
+                            case 3: mapped = static_cast<int>(BrushTextureBlend::LinearDodge); break;
+                            case 4: mapped = static_cast<int>(BrushTextureBlend::Lighten); break;
+                            case 7: mapped = static_cast<int>(BrushTextureBlend::Subtract); break;
+                            case 8: mapped = static_cast<int>(BrushTextureBlend::LinearBurn); break;
+                            case 9: mapped = static_cast<int>(BrushTextureBlend::ColorDodge); break;
+                            case 10: mapped = static_cast<int>(BrushTextureBlend::ColorBurn); break;
+                            case 11: mapped = static_cast<int>(BrushTextureBlend::Overlay); break;
+                            case 12: mapped = static_cast<int>(BrushTextureBlend::HardLight); break;
+                            case 17: mapped = static_cast<int>(BrushTextureBlend::SoftLight); break;
+                            case 19: mapped = static_cast<int>(BrushTextureBlend::Darken); break;
+                            case 20: mapped = static_cast<int>(BrushTextureBlend::HardMix); break;
+                            case 34: mapped = static_cast<int>(BrushTextureBlend::Darken); break;
+                            default: break;
+                        }
                     }
                     s.textureBlendMode = mapped;
                 }

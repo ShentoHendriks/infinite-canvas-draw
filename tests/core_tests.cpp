@@ -602,8 +602,10 @@ int main() {
                           "Procreate grain becomes brush texture");
                     CHECK(pro[0].settings.pressureOpacity && !pro[0].settings.pressureSize,
                           "Procreate pressure opacity/size strengths mapped");
-                    CHECK(pro[0].settings.size > 4.0f && pro[0].settings.size < 100.0f,
+                    CHECK(pro[0].settings.size > 2.0f && pro[0].settings.size < 100.0f,
                           "Procreate paintSize maps to a pen-like size");
+                    CHECK(pro[0].settings.blendByDarken,
+                          "Procreate grain accumulation uses darken compensation");
                 }
             }
         }
