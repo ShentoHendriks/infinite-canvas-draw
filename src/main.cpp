@@ -497,9 +497,12 @@ int main(int argc, char** argv) {
         state.syncColorFromSRGB();
         state.colorHistory = ts.colorHistory;
     };
+    uint64_t lastAutosaveRevision = ~0ull;
     auto saveDocTo = [&](const std::string& path) -> bool {
         canvas::ProjectToolState ts = exportToolState();
-        return canvas::atomicAutosaveICDraw(doc, state.camera, path, &ts);
+        const bool ok = canvas::atomicAutosaveICDraw(doc, state.camera, path, &ts);
+        if (ok) lastAutosaveRevision = doc.revision();
+        return ok;
     };
     auto loadDocFrom = [&](const std::string& path) -> bool {
         canvas::ProjectToolState ts;
@@ -507,6 +510,7 @@ int main(int argc, char** argv) {
         importToolState(ts);
         state.selectedImageLayerId = 0;
         state.lastLayerBeforeSelection = 0;
+        lastAutosaveRevision = doc.revision();
         return true;
     };
 
@@ -1917,15 +1921,17 @@ int main(int argc, char** argv) {
             restoreLayerBeforeSelection();
         }
 
-        // Crash-safe periodic autosave every 60s when running interactively
+        // Crash-safe periodic autosave every 60s when running interactively. Skip it when
+        // nothing changed or while a pointer gesture is active, so it never stalls a stroke.
         if (captureDir.empty()) {
             autosaveAccum += dt;
-            if (autosaveAccum >= 60.0) {
+            if (autosaveAccum >= 60.0 && !pointerBusy &&
+                doc.revision() != lastAutosaveRevision &&
+                !hasLiftedSelection && !isMovingSelection && !isScalingSelection &&
+                xformFrameId == 0) {
                 autosaveAccum = 0.0;
-                if (!hasLiftedSelection && !isMovingSelection && !isScalingSelection && xformFrameId == 0) {
-                    saveDocTo(autosavePath);
-                    persistSession();
-                }
+                saveDocTo(autosavePath);
+                persistSession();
             }
         }
 

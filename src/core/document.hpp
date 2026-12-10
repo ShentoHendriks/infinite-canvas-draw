@@ -640,6 +640,7 @@ public:
     size_t undoDepth() const noexcept { return undoStack_.size(); }
     size_t redoDepth() const noexcept { return redoStack_.size(); }
     bool isUnsaved() const noexcept { return revision_ != savedRevision_ || inTransaction_; }
+    uint64_t revision() const noexcept { return revision_; }
     void markSaved() noexcept { savedRevision_ = revision_; }
     void markUnsaved() noexcept { savedRevision_ = UINT64_MAX; }
     void markModified() noexcept { revision_++; }
