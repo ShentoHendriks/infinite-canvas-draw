@@ -125,14 +125,13 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     SDL_SubmitGPUCommandBuffer(uploadCmd);
     SDL_ReleaseGPUTransferBuffer(device_, vbTransfer);
 
-    // Staging buffer for one frame of tile uploads (one tile = 256*256*8 = 512 KB).
-    // Fixed capacity: uploads are capped per frame (see uploadDirtyTiles) so the
-    // buffer never has to grow to whole-project size on load.
+    // Staging buffer for one frame of tile uploads. Uploads are packed as
+    // dirty sub-rectangles within a fixed byte budget (see uploadDirtyTiles),
+    // so the buffer never has to grow to whole-project size on load.
     SDL_GPUTransferBufferCreateInfo tileTbInfo{};
     tileTbInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-    tileTbInfo.size = static_cast<Uint32>(kUploadBatchTiles * kTilePixelCount * sizeof(RGBA16F));
+    tileTbInfo.size = static_cast<Uint32>(kUploadBudgetBytes);
     tileUploadTransfer_ = SDL_CreateGPUTransferBuffer(device_, &tileTbInfo);
-    tileUploadCapacityTiles_ = kUploadBatchTiles;
 
     // Sampler for RGBA16F tiles (trilinear mipmapped filtering when supported for crisp downsampling at 35% zoom)
     supportsTileMipmaps_ = SDL_GPUTextureSupportsFormat(
@@ -375,74 +374,89 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
             if (!tilePtr) continue;
             GPUTileKey gk{lv.layerId, tk.tx, tk.ty};
             auto& entry = tileTextures_[gk];
-            if (!entry.texture) {
-                SDL_GPUTextureCreateInfo texInfo{};
-                texInfo.type = SDL_GPU_TEXTURETYPE_2D;
-                texInfo.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
-                texInfo.usage = supportsTileMipmaps_
-                    ? (SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
-                    : SDL_GPU_TEXTUREUSAGE_SAMPLER;
-                texInfo.width = static_cast<Uint32>(kTileSize);
-                texInfo.height = static_cast<Uint32>(kTileSize);
-                texInfo.layer_count_or_depth = 1;
-                texInfo.num_levels = supportsTileMipmaps_ ? 5u : 1u;
-                entry.texture = SDL_CreateGPUTexture(device_, &texInfo);
-                entry.uploadedVersion = 0;
-            }
-            if (entry.texture && (entry.uploadedVersion != tilePtr->version || tilePtr->dirtyGPU)) {
+            // Do NOT create the GPU texture here. A texture allocated now but
+            // left out of this frame's upload budget would be rendered with
+            // uninitialized VRAM -- the solid square patches seen inside huge
+            // strokes. Textures are created in the upload phase, immediately
+            // before the data that fills them.
+            if (!entry.texture ||
+                entry.uploadedVersion != tilePtr->version || tilePtr->dirtyGPU) {
                 dirty.push_back({&entry, tilePtr.get()});
             }
         }
     }
     if (dirty.empty()) return;
 
-    // Cap uploads per frame: a whole-project load can dirty thousands of tiles,
-    // and staging all of them in one giant map invites driver chunk-cycling
-    // corruption. The backlog drains over subsequent frames (versions stay
-    // dirty for deferred tiles). Over budget, upload the most recently painted
-    // tiles first: with a huge brush the backlog can outrun the cap, and
-    // prioritising by paint order keeps the stroke under the cursor current
-    // instead of dropping arbitrary squares (unordered_map order) that show
-    // stale content as blank patches.
-    if (dirty.size() > kUploadBatchTiles) {
-        std::partial_sort(dirty.begin(), dirty.begin() + kUploadBatchTiles, dirty.end(),
-                          [](const DirtyTile& a, const DirtyTile& b) {
-                              return a.tile->touchedSeq > b.tile->touchedSeq;
-                          });
-        dirty.resize(kUploadBatchTiles);
+    // Upload the most recently painted tiles first: if a load or a very fast
+    // huge stroke outruns the byte budget, the stroke under the cursor stays
+    // current and the backlog drains from the tail.
+    std::sort(dirty.begin(), dirty.end(), [](const DirtyTile& a, const DirtyTile& b) {
+        return a.tile->touchedSeq > b.tile->touchedSeq;
+    });
+
+    struct PackedRegion {
+        DirtyTile d;
+        size_t offset;
+    };
+    std::vector<PackedRegion> packed;
+    constexpr size_t kAlign = 256;
+    constexpr size_t kTileBytes = static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F);
+    size_t cursor = 0;
+    for (auto& d : dirty) {
+        const size_t offset = (cursor + kAlign - 1) / kAlign * kAlign;
+        if (offset + kTileBytes > kUploadBudgetBytes) break; // defer to next frame
+        packed.push_back({d, offset});
+        cursor = offset + kTileBytes;
     }
-    if (!tileUploadTransfer_ || dirty.size() > tileUploadCapacityTiles_) return; // retry next frame
+    if (packed.empty() || !tileUploadTransfer_) return; // retry next frame
 
-    const size_t tileBytes = static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F);
+    // Textures are created here, in lockstep with the upload, so every
+    // allocated tile texture is guaranteed to be filled in this same frame.
+    for (auto& p : packed) {
+        if (p.d.entry->texture) continue;
+        SDL_GPUTextureCreateInfo texInfo{};
+        texInfo.type = SDL_GPU_TEXTURETYPE_2D;
+        texInfo.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+        texInfo.usage = supportsTileMipmaps_
+            ? (SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)
+            : SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        texInfo.width = static_cast<Uint32>(kTileSize);
+        texInfo.height = static_cast<Uint32>(kTileSize);
+        texInfo.layer_count_or_depth = 1;
+        texInfo.num_levels = supportsTileMipmaps_ ? 5u : 1u;
+        p.d.entry->texture = SDL_CreateGPUTexture(device_, &texInfo);
+        p.d.entry->uploadedVersion = 0;
+    }
 
-    auto* mapped = static_cast<RGBA16F*>(SDL_MapGPUTransferBuffer(device_, tileUploadTransfer_, true));
-    if (!mapped) return; // staging unavailable this frame; retry next frame (versions stay dirty)
-    for (size_t t = 0; t < dirty.size(); ++t) {
-        RGBA16F* dstPx = mapped + t * static_cast<size_t>(kTilePixelCount);
-        const RGBA16F* srcPx = dirty[t].tile->pixels.data();
+    auto* mappedBytes = static_cast<uint8_t*>(
+        SDL_MapGPUTransferBuffer(device_, tileUploadTransfer_, true));
+    if (!mappedBytes) return; // staging unavailable this frame; retry next frame
+    for (auto& p : packed) {
+        RGBA16F* dstBase = reinterpret_cast<RGBA16F*>(mappedBytes + p.offset);
+        const RGBA16F* srcPx = p.d.tile->pixels.data();
         for (size_t i = 0; i < static_cast<size_t>(kTilePixelCount); ++i) {
-            const RGBA16F& p = srcPx[i];
-            if (p.a == 0) {
-                dstPx[i] = RGBA16F{};
+            const RGBA16F& px = srcPx[i];
+            if (px.a == 0) {
+                dstBase[i] = RGBA16F{};
             } else {
                 float r, g, b, a;
-                p.toLinear(r, g, b, a);
-                dstPx[i] = RGBA16F::fromLinear(r * a, g * a, b * a, a);
+                px.toLinear(r, g, b, a);
+                dstBase[i] = RGBA16F::fromLinear(r * a, g * a, b * a, a);
             }
         }
     }
     SDL_UnmapGPUTransferBuffer(device_, tileUploadTransfer_);
 
     SDL_GPUCopyPass* copyPass = SDL_BeginGPUCopyPass(cmdBuf);
-    for (size_t t = 0; t < dirty.size(); ++t) {
+    for (const auto& p : packed) {
         SDL_GPUTextureTransferInfo src{};
         src.transfer_buffer = tileUploadTransfer_;
-        src.offset = static_cast<Uint32>(t * tileBytes);
+        src.offset = static_cast<Uint32>(p.offset);
         src.pixels_per_row = static_cast<Uint32>(kTileSize);
         src.rows_per_layer = static_cast<Uint32>(kTileSize);
 
         SDL_GPUTextureRegion dst{};
-        dst.texture = dirty[t].entry->texture;
+        dst.texture = p.d.entry->texture;
         dst.w = static_cast<Uint32>(kTileSize);
         dst.h = static_cast<Uint32>(kTileSize);
         dst.d = 1;
@@ -453,17 +467,19 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
         // upload the next update. cycle=false overwrites the bound
         // texture underneath it -> intermittent stale/garbage tile
         // rectangles on screen. Cycling rotates to a fresh internal
-        // texture instance when the old one is still bound.
+        // texture instance when the old one is still bound. This also
+        // means uploads MUST cover the whole tile: cycling makes the rest
+        // of the texture's contents undefined.
         SDL_UploadToGPUTexture(copyPass, &src, &dst, true);
     }
     SDL_EndGPUCopyPass(copyPass);
 
-    for (auto& d : dirty) {
+    for (auto& p : packed) {
         if (supportsTileMipmaps_) {
-            SDL_GenerateMipmapsForGPUTexture(cmdBuf, d.entry->texture);
+            SDL_GenerateMipmapsForGPUTexture(cmdBuf, p.d.entry->texture);
         }
-        d.entry->uploadedVersion = d.tile->version;
-        d.tile->dirtyGPU = false;
+        p.d.entry->uploadedVersion = p.d.tile->version;
+        p.d.tile->dirtyGPU = false;
     }
 }
 

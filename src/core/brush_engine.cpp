@@ -629,35 +629,47 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                     // coverage sa (outA = sa). Skipping the half->float
                     // unpack and the per-channel division is exact and is the
                     // common case while a stroke covers fresh canvas.
+                    RGBA16F out = row[lx];
+                    bool wrote = false;
                     if (!b.eraser && !alphaLock && row[lx].a == 0) {
-                        row[lx] = RGBA16F::fromLinear(b.colorR, b.colorG, b.colorB, sa);
-                        modified = true;
-                        continue;
-                    }
-                    float dr, dg, db, da;
-                    row[lx].toLinear(dr, dg, db, da);
-
-                    if (b.eraser) {
-                        if (alphaLock) continue; // Alpha lock prevents erasing alpha
-                        float newA = da * (1.0f - sa);
-                        row[lx] = RGBA16F::fromLinear(dr, dg, db, newA);
-                    } else if (alphaLock) {
-                        if (da <= 0.0001f) continue;
-                        float outR = b.colorR * sa + dr * (1.0f - sa);
-                        float outG = b.colorG * sa + dg * (1.0f - sa);
-                        float outB = b.colorB * sa + db * (1.0f - sa);
-                        row[lx] = RGBA16F::fromLinear(outR, outG, outB, da);
+                        out = RGBA16F::fromLinear(b.colorR, b.colorG, b.colorB, sa);
+                        wrote = true;
                     } else {
-                        // Porter-Duff SrcOver in linear space
-                        float outA = sa + da * (1.0f - sa);
-                        if (outA > 0.0001f) {
-                            float outR = (b.colorR * sa + dr * da * (1.0f - sa)) / outA;
-                            float outG = (b.colorG * sa + dg * da * (1.0f - sa)) / outA;
-                            float outB = (b.colorB * sa + db * da * (1.0f - sa)) / outA;
-                            row[lx] = RGBA16F::fromLinear(outR, outG, outB, outA);
+                        float dr, dg, db, da;
+                        row[lx].toLinear(dr, dg, db, da);
+
+                        if (b.eraser) {
+                            if (alphaLock) continue; // Alpha lock prevents erasing alpha
+                            out = RGBA16F::fromLinear(dr, dg, db, da * (1.0f - sa));
+                            wrote = true;
+                        } else if (alphaLock) {
+                            if (da <= 0.0001f) continue;
+                            out = RGBA16F::fromLinear(b.colorR * sa + dr * (1.0f - sa),
+                                                      b.colorG * sa + dg * (1.0f - sa),
+                                                      b.colorB * sa + db * (1.0f - sa), da);
+                            wrote = true;
+                        } else {
+                            // Porter-Duff SrcOver in linear space
+                            float outA = sa + da * (1.0f - sa);
+                            if (outA > 0.0001f) {
+                                out = RGBA16F::fromLinear(
+                                    (b.colorR * sa + dr * da * (1.0f - sa)) / outA,
+                                    (b.colorG * sa + dg * da * (1.0f - sa)) / outA,
+                                    (b.colorB * sa + db * da * (1.0f - sa)) / outA, outA);
+                                wrote = true;
+                            }
                         }
                     }
-                    modified = true;
+                    // Only a real change dirties the tile. An opaque stroke
+                    // re-covers its whole disk on every dab, but the saturated
+                    // interior evaluates to the identical half-float bits, so
+                    // skipping the write keeps huge strokes from re-dirtying
+                    // ~120 tiles per dab (the upload backlog that showed up as
+                    // stale lighter rectangles on the canvas).
+                    if (wrote && !(out == row[lx])) {
+                        row[lx] = out;
+                        modified = true;
+                    }
                 }
             }
             if (modified) {

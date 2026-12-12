@@ -95,13 +95,10 @@ private:
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
     SDL_GPUSampler* tileSampler_ = nullptr;
     SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
-    size_t tileUploadCapacityTiles_ = 0; // tiles the staging buffer can hold
-    // Max tiles uploaded per frame. A 2000px graphite dab (the UI's largest
-    // brush) now dirties ~95 tiles per frame; the old 64 cap left the rest
-    // showing stale GPU content for several frames -- the blank square
-    // patches users saw inside huge strokes. 128 covers the worst case
-    // (64MB staging buffer, allocated once).
-    static constexpr size_t kUploadBatchTiles = 128;
+    // Per-frame upload budget in bytes. Dirty sub-rects are packed until this
+    // is reached; anything left stays dirty for the next frame. 32MB carries
+    // the changed rim + newly swept band of several maximum-size brush dabs.
+    static constexpr size_t kUploadBudgetBytes = 64u * 1024u * 1024u; // 128 whole tiles
     SDL_GPUTexture* previewTex_ = nullptr;
     int32_t previewTexW_ = 0;
     int32_t previewTexH_ = 0;
