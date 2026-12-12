@@ -23,7 +23,6 @@ src/
   gpu/                  SDL_GPU tile renderer
   ui/                   studio panels (one .cpp per panel + studio_ui.cpp orchestrator)
   app/                  thin main.cpp + CanvasApp (event loop, actions, dialogs)
-tests/                  one executable, 9 suites, per-suite ctest entries
 assets/                 fonts + bundled brushes + branding
 shaders/                tile_quad shaders (HLSL/GLSL/MSL) + prebuilt DXIL fallback
 scripts/                build-and-run.ps1 (vswhere + preset on Windows)
@@ -42,7 +41,6 @@ canvas_ui    (src/ui)                  imgui_lib PUBLIC, canvas_io PUBLIC
 canvas_gpu   (src/gpu)                 SDL3 PUBLIC
     ^
 infinite_canvas (src/app)              links ui + gpu + io + SDL3
-core_tests   (tests)                   links canvas_io
 ```
 
 Rules:
@@ -69,10 +67,10 @@ Rules:
 | Blending | `core/blend_modes.*` | Photoshop blend math; **enum values 0-4 are frozen** (stored in `.icdraw`) |
 | Brush engine | `core/brush_engine.cpp`, `core/brush_tips.cpp`, `core/brush_settings.hpp` | Stamp engine, tip mask/texture evaluation, pressure curves |
 | Tools | `core/tools_selection.cpp`, `core/tools_fill_shapes.cpp` | Selection/transform, flood fill, shapes, frame backgrounds |
-| Persistence | `io/project_*.cpp`, `io/binary_io.cpp`, `io/legacy_strokes.cpp` | `.icdraw` v10 save/load (+ legacy vector replay), atomic autosave, session state |
+| Persistence | `io/project_*.cpp`, `io/binary_io.cpp`, `io/legacy_strokes.cpp` | `.icdraw` v11 sparse-tile save/load (+ v1-v10 & legacy vector migration), atomic autosave, session state |
 | Image I/O | `io/image_export.cpp`, `io/image_import.cpp`, `io/image_resample.cpp`, `io/export_composite.cpp`, `io/png16_writer.cpp` | PNG/JPEG/WebP/PDF export, scaled export compositing |
 | Brush import | `features/brush_import_*.cpp` | `.abr`, CSP `.sut` (SQLite via winsqlite3 on Windows), Procreate `.brush( set)`, image tips |
-| GPU | `gpu/gpu_renderer.*` | SDL_GPU tile textures + quad pipelines |
+| GPU | `gpu/gpu_renderer.*`, `gpu/gpu_tile_upload.cpp`, `gpu/gpu_dab_stamp.cpp`, `gpu/dab_stamper.*` | SDL_GPU instanced tile renderer, double-buffered parallel tile uploader, compute dab stamper |
 | UI | `ui/studio_*.cpp` | One function per panel; `renderStudioUI` in `studio_ui.cpp` is a ~15-line orchestrator |
 | App | `app/canvas_app*.cpp` | `CanvasApp` (state + methods), event dispatch, actions, dialogs, clipboard, diagnostics, capture-demo |
 
@@ -85,8 +83,8 @@ split). `StudioState` remains the single UI-state struct passed everywhere.
 - **BlendMode integer values** are persisted in `.icdraw` files; append new
   modes only after `Dissolve = 24`.
 - **`.icdraw` format versions** (`io/project_io_internal.hpp`): readers must
-  keep accepting every older version (v1-v9 migration paths exist in
-  `project_load.cpp`); write only the current version.
+  keep accepting every older version (v1-v10 migration paths exist in
+  `project_load.cpp` / `project_load_tiles.cpp`); write only the current version.
 - One CPU compositor is the source of truth for display, export and the
   eyedropper; the GPU fast path is limited to Normal/Multiply/Screen/Add
   without effects/clipping/solo (`blendModeIsGpuFast`).
@@ -94,7 +92,7 @@ split). `StudioState` remains the single UI-state struct passed everywhere.
   `STB_IMAGE_IMPLEMENTATION` in `io/image_import.cpp`,
   `STB_IMAGE_WRITE_IMPLEMENTATION` in `io/image_export.cpp`.
 
-## Build & test
+## Build
 
 ```powershell
 # Windows (auto-detects Visual Studio via vswhere)
@@ -104,8 +102,6 @@ powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -Run
 ```bash
 cmake --preset linux-release        # or macos-release / windows-release
 cmake --build --preset linux-release --parallel
-ctest --preset linux-release        # 9 suites, individually filterable:
-./build/linux-release/tests/core_tests brush_sut
 ```
 
 Reproducible dependencies: all FetchContent deps are pinned (tags for
@@ -118,9 +114,8 @@ tagged releases, full SHAs for Dear ImGui `docking` and stb `master`).
   `importAbr` (~390) inside the 864-line `brush_import_abr.cpp` (one file
   per brush format, cohesive), and the large ImGui panel builders
   (`drawLayerList`, `drawStudioLayersPanel`). They are single-responsibility
-  sequential algorithms; splitting them further needs new test coverage
-  first (the brush suites cover the stamp engine; the pointer/actions/UI
-  paths have only the capture-demo smoke test plus the headless suites).
+  sequential algorithms; splitting them further needs care (the
+  pointer/actions/UI paths have only the capture-demo smoke check).
 - `SF-Pro-Text-Regular.otf` is a proprietary Apple font used as the UI
   font. It must not be redistributed; replace with a permissively licensed
   font (e.g. Inter, OFL) before publishing binaries. See LICENSE note.

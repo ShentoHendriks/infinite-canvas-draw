@@ -197,9 +197,12 @@ void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, Im
                     ThumbCell cells[kCols * kRows];
                     const float scaleX = static_cast<float>(kCols) / vpPhys.x;
                     const float scaleY = static_cast<float>(kRows) / vpPhys.y;
+                    // Scale sampling stride with zoom so a 34x28 thumbnail never scans millions
+                    // of pixels per frame when zoomed out over thousands of tiles.
+                    const float canvasPxPerCell = 1.0f / std::max(1e-5f, state.camera.physicalScale() * std::min(scaleX, scaleY));
+                    const int pxStep = std::clamp(static_cast<int>(canvasPxPerCell * 0.25f), 4, 64);
 
-                    for (const auto& [tk, tilePtr] : layer->grid.tiles()) {
-                        if (!tilePtr) continue;
+                    layer->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
                         const float x0 = static_cast<float>(tk.tx * kTileSize);
                         const float y0 = static_cast<float>(tk.ty * kTileSize);
                         const float x1 = x0 + static_cast<float>(kTileSize);
@@ -213,12 +216,12 @@ void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, Im
                         float minSy = std::min({c0.y, c1.y, c2.y, c3.y});
                         float maxSy = std::max({c0.y, c1.y, c2.y, c3.y});
                         if (maxSx < 0.0f || minSx >= vpPhys.x || maxSy < 0.0f || minSy >= vpPhys.y) {
-                            continue;
+                            return;
                         }
 
-                        for (int ly = 0; ly < kTileSize; ly += 4) {
-                            const RGBA16F* row = &tilePtr->pixels[static_cast<size_t>(ly) * kTileSize];
-                            for (int lx = 0; lx < kTileSize; lx += 4) {
+                        for (int ly = 0; ly < kTileSize; ly += pxStep) {
+                            const RGBA16F* row = &pixels[static_cast<size_t>(ly) * kTileSize];
+                            for (int lx = 0; lx < kTileSize; lx += pxStep) {
                                 const RGBA16F& px = row[lx];
                                 if (px.a == 0) continue;
                                 float lr, lg, lb, la;
@@ -239,7 +242,7 @@ void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, Im
                                 cell.count++;
                             }
                         }
-                    }
+                    });
 
                     for (int y = 0; y < kRows; ++y) {
                         for (int x = 0; x < kCols; ++x) {

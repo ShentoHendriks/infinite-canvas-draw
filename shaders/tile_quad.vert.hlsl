@@ -6,15 +6,16 @@ cbuffer TileUniforms : register(b0, space1) {
     float  uSinRot;
     float  uFlipX;
     float  uFlipY;
-    float  uOpacity;
-    float2 uTileOrigin;
-    float2 uTileSize;
-    float2 _pad;
+    float  _pad0;
+    float  _pad1;
+    float  _pad2;
 };
 
 struct VSInput {
-    float2 pos : TEXCOORD0;
-    float2 uv  : TEXCOORD1;
+    float2 pos        : TEXCOORD0;
+    float2 uv         : TEXCOORD1;
+    float2 tileOrigin : TEXCOORD2;
+    float2 tileSize   : TEXCOORD3;
 };
 
 struct VSOutput {
@@ -25,7 +26,7 @@ struct VSOutput {
 VSOutput main(VSInput input) {
     VSOutput output;
     // Canvas world position
-    float2 worldPos = uTileOrigin + input.pos * uTileSize;
+    float2 worldPos = input.tileOrigin + input.pos * input.tileSize;
     float2 rel = worldPos - uCamPos;
     // Apply flip
     rel.x *= uFlipX;

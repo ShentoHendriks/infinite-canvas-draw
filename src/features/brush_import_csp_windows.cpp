@@ -341,7 +341,7 @@ static std::vector<ImportedBrush> importSutWindows(const std::string& path)
             defaultSize *= 10.0f;
         }
         if (defaultSize > 0.0f) {
-            brush.settings.size = std::clamp(defaultSize, 4.0f, 2000.0f);
+            brush.settings.size = std::clamp(defaultSize, 4.0f, 3000.0f);
         }
         if (interval > 0.0) {
             float spacing = static_cast<float>(interval / 100.0);

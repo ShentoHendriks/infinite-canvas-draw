@@ -36,7 +36,8 @@ struct Layer {
     TextLayerData textData;
     ImageLayerData imageData;
 
-    explicit Layer(uint64_t layerId, std::string layerName, size_t maxTiles = 2048)
+    explicit Layer(uint64_t layerId, std::string layerName,
+                   size_t maxTiles = std::numeric_limits<size_t>::max())
         : id(layerId), name(std::move(layerName)), grid(maxTiles) {}
 };
 
@@ -137,7 +138,8 @@ struct UndoTransaction {
 
 class Document {
 public:
-    explicit Document(size_t maxResidentTilesPerLayer = 2048, size_t maxUndoDepth = 100);
+    explicit Document(size_t maxResidentTilesPerLayer = std::numeric_limits<size_t>::max(),
+                      size_t maxUndoDepth = 100);
 
     // --- Layers ---
     Layer& addLayer(const std::string& name);

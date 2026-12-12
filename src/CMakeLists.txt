@@ -35,6 +35,7 @@ add_library(canvas_io STATIC
     io/png16_writer.cpp
     io/project_save.cpp
     io/project_load.cpp
+    io/project_load_tiles.cpp
     io/session_state.cpp
     io/image_resample.cpp
     io/export_composite.cpp
@@ -60,6 +61,9 @@ target_link_libraries(canvas_io
 # --- GPU renderer (SDL_GPU wrapper; header exposes SDL types) ---
 add_library(canvas_gpu STATIC
     gpu/gpu_renderer.cpp
+    gpu/gpu_tile_upload.cpp
+    gpu/gpu_dab_stamp.cpp
+    gpu/dab_stamper.cpp
 )
 target_compile_features(canvas_gpu PUBLIC cxx_std_20)
 set_target_properties(canvas_gpu PROPERTIES CXX_EXTENSIONS OFF)

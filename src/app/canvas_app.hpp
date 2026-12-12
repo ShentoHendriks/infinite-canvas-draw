@@ -43,6 +43,9 @@ public:
     void importToolState(const canvas::ProjectToolState& ts);
     bool saveDocTo(const std::string& path);
     bool loadDocFrom(const std::string& path);
+    // Download GPU-stamped tiles on every layer back to CPU pixels (no-op
+    // when nothing is stamp-dirty). Called before CPU reads of tile pixels.
+    void syncAllGpuStaleTiles();
     bool isPenRecentlyActive(Uint64 nowNs);
     void stampWithSymmetry(const canvas::StrokeSample& s, bool isFirst);
     canvas::Layer* selectedImageLayer();
@@ -103,6 +106,7 @@ public:
     Uint64 updateBeforeFrame();
     void handleStudioActions(StudioActions& actions);
     void presentFrame();
+    void flushPendingGpuDabs();
 
 private:
     // Shared objects owned by runCanvasApp (references: bodies keep the
@@ -115,6 +119,8 @@ private:
     ImGuiIO& io;
     std::string& captureDir;
     const std::filesystem::path& exeDir;
+    std::vector<canvas::BrushEngine::ResolvedDab> pendingGpuDabs_;
+    uint64_t pendingGpuLayerId_ = 0;
     const std::string& brushLibraryDir;
     const std::string& sessionPath;
     const std::string& autosavePath;

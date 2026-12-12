@@ -140,8 +140,32 @@ void CanvasApp::importToolState(const canvas::ProjectToolState& ts)
     state.colorHistory = ts.colorHistory;
 }
 
+void CanvasApp::flushPendingGpuDabs()
+{
+    if (pendingGpuDabs_.empty()) return;
+    canvas::Layer* target = doc.findLayerById(pendingGpuLayerId_);
+    if (target) {
+        auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
+        if (!renderer.stampDabsGPU(target->id, target->grid, pendingGpuDabs_, onTouch)) {
+            for (const auto& rd : pendingGpuDabs_) {
+                brushEngine.stampResolvedDab(target->grid, rd, onTouch);
+            }
+        }
+    }
+    pendingGpuDabs_.clear();
+}
+
+void CanvasApp::syncAllGpuStaleTiles()
+{
+    flushPendingGpuDabs();
+    for (const auto& l : doc.layers()) {
+        if (l) renderer.syncLayerTiles(l->id, l->grid);
+    }
+}
+
 bool CanvasApp::saveDocTo(const std::string& path)
 {
+    syncAllGpuStaleTiles();
     canvas::ProjectToolState ts = exportToolState();
     const bool ok = canvas::atomicAutosaveICDraw(doc, state.camera, path, &ts);
     if (ok) lastAutosaveRevision = doc.revision();
@@ -150,6 +174,7 @@ bool CanvasApp::saveDocTo(const std::string& path)
 
 bool CanvasApp::loadDocFrom(const std::string& path)
 {
+    pendingGpuDabs_.clear();
     canvas::ProjectToolState ts;
     if (!canvas::loadProjectICDraw(doc, state.camera, path, &ts)) return false;
     importToolState(ts);
@@ -162,6 +187,8 @@ bool CanvasApp::loadDocFrom(const std::string& path)
 bool CanvasApp::performUndo()
 {
     cancelActiveSelectionEdit();
+    syncAllGpuStaleTiles();
+    renderer.invalidateStamps();
     const bool selectionOp = isSelectionTransformLabel(doc.peekUndoLabel());
     SelectionSnapshot snap;
     if (selectionOp && !selectionUndoSnapshots.empty()) snap = selectionUndoSnapshots.back();
@@ -177,6 +204,8 @@ bool CanvasApp::performUndo()
 bool CanvasApp::performRedo()
 {
     cancelActiveSelectionEdit();
+    syncAllGpuStaleTiles();
+    renderer.invalidateStamps();
     const bool selectionOp = isSelectionTransformLabel(doc.peekRedoLabel());
     SelectionSnapshot snap;
     if (selectionOp && !selectionRedoSnapshots.empty()) snap = selectionRedoSnapshots.back();
@@ -268,6 +297,9 @@ size_t CanvasApp::createFrameWithBackground(const std::string& name, int32_t x, 
 }
 
 void CanvasApp::handleStudioActions(StudioActions& actions) {
+    // Exports/saves/loads below read CPU pixels; make sure GPU-stamped
+    // tiles are downloaded first (no-op when nothing is stamp-dirty).
+    syncAllGpuStaleTiles();
     if (state.penCalibrationDirty) {
         persistSession();
         state.penCalibrationDirty = false;

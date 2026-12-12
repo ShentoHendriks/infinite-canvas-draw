@@ -76,7 +76,7 @@ void drawStudioToolProperty(StudioState& state) {
                                state.brush, strokePreviewCol, sLivePreviewCache);
             ImGui::Dummy(ImVec2(innerW, bH + 4.0f));
 
-            minimalFilledSlider("Size", &state.brush.size, 0.7f, 2000.0f, innerW, "%.1f", true);
+            minimalFilledSlider("Size", &state.brush.size, 0.7f, 3000.0f, innerW, "%.1f", true);
             float opPct = state.brush.opacity * 100.0f;
             if (minimalFilledSlider("Opacity", &opPct, 1.0f, 100.0f, innerW, "%.0f%%")) {
                 state.brush.opacity = opPct / 100.0f;

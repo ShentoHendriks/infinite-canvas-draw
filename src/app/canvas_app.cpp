@@ -267,6 +267,35 @@ int runCanvasApp(int argc, char** argv) {
     }
     state.gpuDriver = renderer.driverName();
 
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--bench-gpu-dab") {
+            const int benchExit = runGpuDabBench(renderer);
+            renderer.shutdown();
+            ImGui::DestroyContext();
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return benchExit;
+        }
+        if (std::string(argv[i]) == "--test-gpu-stroke" && i + 1 < argc) {
+            const int exitCode = runGpuStrokeSmoke(renderer, window, argv[++i]);
+            renderer.shutdown();
+            ImGui::DestroyContext();
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return exitCode;
+        }
+        if (std::string(argv[i]) == "--bench-project" && i + 2 < argc) {
+            const std::string projPath = argv[++i];
+            const std::string outDir = argv[++i];
+            const int exitCode = runProjectBench(renderer, window, projPath, outDir);
+            renderer.shutdown();
+            ImGui::DestroyContext();
+            SDL_DestroyWindow(window);
+            SDL_Quit();
+            return exitCode;
+        }
+    }
+
     // Global brush library: imported brushes live outside projects so every project sees them.
     const std::string brushLibraryDir = canvas::defaultBrushLibraryDir(exeDir.string());
     uint32_t nextBrushId = 1;
@@ -280,7 +309,7 @@ int runCanvasApp(int argc, char** argv) {
         }
     }
 
-    canvas::Document doc(2048, 100);
+    canvas::Document doc(std::numeric_limits<size_t>::max(), 100);
     canvas::BrushEngine brushEngine;
     const std::string sessionPath = (exeDir / ".atelier_state.json").string();
     const std::string autosavePath = (exeDir / ".autosave.icdraw").string();

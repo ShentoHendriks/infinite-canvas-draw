@@ -189,7 +189,31 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
         }
         if (isPainting) {
             isPainting = false;
+            // Stroke-end taper dabs flush inside endStroke; collect them for
+            // GPU dispatch like the rest of the stroke, then download the
+            // stamped tiles so commitTransaction clones the true after-state.
+            const bool gpuStamp = renderer.computeStampSupported();
+            std::vector<canvas::BrushEngine::ResolvedDab> tail;
+            if (gpuStamp) {
+                brushEngine.setDabSink([&](const canvas::BrushEngine::ResolvedDab& rd) { tail.push_back(rd); });
+            }
             brushEngine.endStroke();
+            if (gpuStamp) {
+                brushEngine.setDabSink(nullptr);
+                if (doc.hasActiveLayer()) {
+                    canvas::Layer& layer = doc.activeLayer();
+                    auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
+                    if (!tail.empty()) {
+                        if (!pendingGpuDabs_.empty() && pendingGpuLayerId_ != layer.id) {
+                            flushPendingGpuDabs();
+                        }
+                        pendingGpuLayerId_ = layer.id;
+                        pendingGpuDabs_.insert(pendingGpuDabs_.end(), tail.begin(), tail.end());
+                    }
+                    flushPendingGpuDabs();
+                    renderer.syncLayerTiles(layer.id, layer.grid);
+                }
+            }
             if (!state.brush.eraser && !penEraserTipActive) {
                 state.recordColorHistory(state.colorSRGB);
             }

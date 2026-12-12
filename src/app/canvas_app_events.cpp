@@ -226,7 +226,7 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
     else if (ev.key.key == SDLK_R) state.camera.rotation += 0.261799f;
     else if (ev.key.key == SDLK_SPACE) spaceHeld = true;
     else if (ev.key.key == SDLK_LEFTBRACKET) state.brush.size = std::max(1.0f, state.brush.size * 0.85f);
-    else if (ev.key.key == SDLK_RIGHTBRACKET) state.brush.size = std::min(240.0f, state.brush.size * 1.15f);
+    else if (ev.key.key == SDLK_RIGHTBRACKET) state.brush.size = std::min(3000.0f, state.brush.size * 1.15f);
 }
 
 void CanvasApp::onKeyUp(const SDL_Event& ev) {

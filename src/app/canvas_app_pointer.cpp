@@ -35,6 +35,14 @@ void CanvasApp::stampWithSymmetry(const canvas::StrokeSample& s, bool isFirst)
     canvas::BrushSettings effBrush = state.brush;
     if (penEraserTipActive) effBrush.eraser = true;
     auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
+    // GPU compute stamping: collect resolved dabs (resolution side effects
+    // identical to CPU stamping), then dispatch them into tile textures.
+    // CPU pixels stay stale until download at stroke end / sync points.
+    const bool gpuStamp = renderer.computeStampSupported();
+    std::vector<canvas::BrushEngine::ResolvedDab> dabs;
+    if (gpuStamp) {
+        brushEngine.setDabSink([&](const canvas::BrushEngine::ResolvedDab& rd) { dabs.push_back(rd); });
+    }
     if (state.symmetry.mode == canvas::SymmetryMode::None) {
         if (isFirst) {
             brushEngine.beginStroke(s);
@@ -66,6 +74,19 @@ void CanvasApp::stampWithSymmetry(const canvas::StrokeSample& s, bool isFirst)
                 }
             }
             lastSymSample = {s.x, s.y};
+        }
+    }
+    if (gpuStamp) {
+        brushEngine.setDabSink(nullptr);
+        if (!dabs.empty()) {
+            if (!pendingGpuDabs_.empty() && pendingGpuLayerId_ != layer.id) {
+                flushPendingGpuDabs();
+            }
+            pendingGpuLayerId_ = layer.id;
+            pendingGpuDabs_.insert(pendingGpuDabs_.end(), dabs.begin(), dabs.end());
+            if (pendingGpuDabs_.size() >= 64) {
+                flushPendingGpuDabs();
+            }
         }
     }
 }
@@ -135,6 +156,7 @@ void CanvasApp::beginBrushStroke(const canvas::Vec2& cp)
 
 void CanvasApp::beginEyedropper(const canvas::Vec2& cp)
 {
+    syncAllGpuStaleTiles();
     float r, g, b, a;
     doc.sampleCompositedLinear(static_cast<int32_t>(std::floor(cp.x)),
                                static_cast<int32_t>(std::floor(cp.y)), r, g, b, a);

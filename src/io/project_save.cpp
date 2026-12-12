@@ -1,20 +1,47 @@
 #include "io/project_io.hpp"
 #include "io/project_io_internal.hpp"
 #include <nlohmann/json.hpp>
-#include <webp/encode.h>
-#include <webp/decode.h>
+#include <zstd.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <vector>
 
 namespace canvas {
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
+
+namespace {
+
+struct SaveHalfLut {
+    std::array<uint8_t, 65536> srgb;
+    std::array<uint8_t, 65536> alpha;
+};
+
+const SaveHalfLut& saveHalfLut() noexcept {
+    static const SaveHalfLut kLut = []() {
+        SaveHalfLut lut{};
+        for (uint32_t h = 0; h < 65536u; ++h) {
+            const float f = halfToFloat(static_cast<uint16_t>(h));
+            const float lin = std::isfinite(f) ? f : 0.0f;
+            const float s = linearToSrgb(lin);
+            const float a = std::clamp(lin, 0.0f, 1.0f);
+            lut.srgb[h] = static_cast<uint8_t>(std::round(std::clamp(s, 0.0f, 1.0f) * 255.0f));
+            lut.alpha[h] = static_cast<uint8_t>(std::round(a * 255.0f));
+        }
+        return lut;
+    }();
+    return kLut;
+}
+
+} // namespace
 
 bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string& path,
                        const ProjectToolState* toolState)
@@ -31,7 +58,6 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     manifest["activeArtboardIndex"] = doc.activeArtboardIndex();
 
     json layersJson = json::array();
-    uint32_t totalTiles = 0;
     for (const auto& l : doc.layers()) {
         json lj;
         lj["id"] = l->id;
@@ -106,7 +132,6 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
             lj["imageSrcH"] = l->imageData.srcH;
         }
         layersJson.push_back(lj);
-        totalTiles += static_cast<uint32_t>(l->grid.tileCount());
     }
     manifest["layers"] = layersJson;
 
@@ -172,80 +197,113 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     }
 
     std::string manifestStr = manifest.dump();
-    auto compressedManifest = zstdCompress(manifestStr.data(), manifestStr.size(), 19);
+    auto compressedManifest = zstdCompress(manifestStr.data(), manifestStr.size(), 3);
     if (compressedManifest.empty()) return false;
 
-    struct LayerRasterBlob {
+    // v11: collect only non-empty sparse tiles across raster layers, convert via a
+    // 65536-entry half->sRGB8 LUT, and compress in parallel 16-tile zstd chunks.
+    // Avoids dense bounding-box blowup (GBs of empty padding on infinite canvases)
+    // and eliminates hundreds of millions of std::pow calls during save.
+    struct PendingTile {
         uint64_t layerId = 0;
-        int32_t minX = 0;
-        int32_t minY = 0;
-        uint32_t w = 0;
-        uint32_t h = 0;
-        std::vector<uint8_t> data;
+        int32_t tx = 0;
+        int32_t ty = 0;
+        const std::vector<RGBA16F>* pixels = nullptr;
     };
-    std::vector<LayerRasterBlob> layerImages;
+    std::vector<PendingTile> tilesToSave;
     for (const auto& l : doc.layers()) {
-        // Image layers are stored once as their original source below; the raster tiles are
-        // just a resampled cache and are rebuilt on load (keeps saving instant).
         const auto& img = l->imageData;
         if (img.isImageLayer && img.srcW > 0 && img.srcH > 0 &&
             img.srcRGBA.size() == static_cast<size_t>(img.srcW) * static_cast<size_t>(img.srcH) * 4u) {
             continue;
         }
-        int32_t minX = INT32_MAX, minY = INT32_MAX;
-        int32_t maxX = INT32_MIN, maxY = INT32_MIN;
         l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
-            for (int32_t ly = 0; ly < kTileSize; ++ly) {
-                for (int32_t lx = 0; lx < kTileSize; ++lx) {
-                    if (pixels[static_cast<size_t>(ly) * kTileSize + lx].a != 0) {
-                        int32_t gx = tk.tx * kTileSize + lx;
-                        int32_t gy = tk.ty * kTileSize + ly;
-                        minX = std::min(minX, gx);
-                        minY = std::min(minY, gy);
-                        maxX = std::max(maxX, gx);
-                        maxY = std::max(maxY, gy);
+            if (isTileAllZero(pixels)) return;
+            bool anyAlpha = false;
+            for (const auto& p : pixels) {
+                if (p.a != 0) { anyAlpha = true; break; }
+            }
+            if (!anyAlpha) return;
+            tilesToSave.push_back({l->id, tk.tx, tk.ty, &pixels});
+        });
+    }
+
+    std::sort(tilesToSave.begin(), tilesToSave.end(), [](const PendingTile& a, const PendingTile& b) {
+        if (a.layerId != b.layerId) return a.layerId < b.layerId;
+        if (a.ty != b.ty) return a.ty < b.ty;
+        return a.tx < b.tx;
+    });
+
+    constexpr size_t kTilesPerChunk = 16;
+    const size_t chunkCount = (tilesToSave.size() + kTilesPerChunk - 1) / kTilesPerChunk;
+    struct CompressedChunk {
+        size_t startTile = 0;
+        size_t tileCount = 0;
+        std::vector<uint8_t> comp;
+    };
+    std::vector<CompressedChunk> chunks(chunkCount);
+    for (size_t c = 0; c < chunkCount; ++c) {
+        chunks[c].startTile = c * kTilesPerChunk;
+        chunks[c].tileCount = std::min(kTilesPerChunk, tilesToSave.size() - chunks[c].startTile);
+    }
+
+    if (chunkCount > 0) {
+        const SaveHalfLut& lut = saveHalfLut();
+        std::atomic<size_t> nextChunk{0};
+        std::atomic<bool> failed{false};
+        const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+        const size_t numThreads = std::min<size_t>(hw, chunkCount);
+
+        auto worker = [&]() {
+            ZSTD_CCtx* cctx = ZSTD_createCCtx();
+            if (!cctx) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+            const size_t tileRawBytes = static_cast<size_t>(kTilePixelCount) * 4u;
+            std::vector<uint8_t> rawBuf(kTilesPerChunk * tileRawBytes);
+            for (;;) {
+                if (failed.load(std::memory_order_relaxed)) break;
+                const size_t ci = nextChunk.fetch_add(1, std::memory_order_relaxed);
+                if (ci >= chunkCount) break;
+
+                auto& ch = chunks[ci];
+                const size_t rawSize = ch.tileCount * tileRawBytes;
+                for (size_t ti = 0; ti < ch.tileCount; ++ti) {
+                    const RGBA16F* src = tilesToSave[ch.startTile + ti].pixels->data();
+                    uint8_t* dst = rawBuf.data() + ti * tileRawBytes;
+                    for (size_t i = 0; i < static_cast<size_t>(kTilePixelCount); ++i, ++src, dst += 4) {
+                        if (src->a == 0) {
+                            dst[0] = 0; dst[1] = 0; dst[2] = 0; dst[3] = 0;
+                        } else {
+                            dst[0] = lut.srgb[src->r];
+                            dst[1] = lut.srgb[src->g];
+                            dst[2] = lut.srgb[src->b];
+                            dst[3] = lut.alpha[src->a];
+                        }
                     }
                 }
-            }
-        });
-        if (maxX < minX || maxY < minY) continue;
-
-        const uint32_t w = static_cast<uint32_t>(maxX - minX + 1);
-        const uint32_t h = static_cast<uint32_t>(maxY - minY + 1);
-        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4, 0);
-        l->grid.forEachAllTiles([&](const TileKey& tk, const std::vector<RGBA16F>& pixels) {
-            for (int32_t ly = 0; ly < kTileSize; ++ly) {
-                for (int32_t lx = 0; lx < kTileSize; ++lx) {
-                    const RGBA16F& p = pixels[static_cast<size_t>(ly) * kTileSize + lx];
-                    if (p.a == 0) continue;
-                    const int32_t gx = tk.tx * kTileSize + lx - minX;
-                    const int32_t gy = tk.ty * kTileSize + ly - minY;
-                    const size_t idx = (static_cast<size_t>(gy) * w + static_cast<size_t>(gx)) * 4;
-                    float a = std::clamp(halfToFloat(p.a), 0.0f, 1.0f);
-                    // Tiles store straight (non-premultiplied) linear RGB. Keep it straight in the
-                    // WebP source too, otherwise bright channels clamp and blue edges turn teal.
-                    float r = linearToSrgb(halfToFloat(p.r));
-                    float g = linearToSrgb(halfToFloat(p.g));
-                    float b = linearToSrgb(halfToFloat(p.b));
-                    rgba[idx + 0] = static_cast<uint8_t>(std::round(std::clamp(r, 0.0f, 1.0f) * 255.0f));
-                    rgba[idx + 1] = static_cast<uint8_t>(std::round(std::clamp(g, 0.0f, 1.0f) * 255.0f));
-                    rgba[idx + 2] = static_cast<uint8_t>(std::round(std::clamp(b, 0.0f, 1.0f) * 255.0f));
-                    rgba[idx + 3] = static_cast<uint8_t>(std::round(a * 255.0f));
+                const size_t bound = ZSTD_compressBound(rawSize);
+                ch.comp.resize(bound);
+                const size_t written = ZSTD_compressCCtx(
+                    cctx, ch.comp.data(), bound, rawBuf.data(), rawSize, 1);
+                if (ZSTD_isError(written)) {
+                    failed.store(true, std::memory_order_relaxed);
+                    break;
                 }
+                ch.comp.resize(written);
             }
-        });
+            ZSTD_freeCCtx(cctx);
+        };
 
-        // zstd is dramatically faster than lossless WebP for raster layers and stays lossless.
-        auto compressed = zstdCompress(rgba.data(), rgba.size(), 3);
-        if (compressed.empty()) return false;
-        LayerRasterBlob lw;
-        lw.layerId = l->id;
-        lw.minX = minX;
-        lw.minY = minY;
-        lw.w = w;
-        lw.h = h;
-        lw.data = std::move(compressed);
-        layerImages.push_back(std::move(lw));
+        std::vector<std::thread> threads;
+        if (numThreads > 1) {
+            threads.reserve(numThreads - 1);
+            for (size_t i = 1; i < numThreads; ++i) threads.emplace_back(worker);
+        }
+        worker();
+        for (auto& th : threads) th.join();
+        if (failed.load(std::memory_order_relaxed)) return false;
     }
 
     // v7: keep the original RGBA source of image layers with fast zstd compression so
@@ -283,16 +341,18 @@ bool saveProjectICDraw(const Document& doc, const Camera& cam, const std::string
     out.write(reinterpret_cast<const char*>(compressedManifest.data()),
               static_cast<std::streamsize>(compressedManifest.size()));
 
-    writeU32(out, static_cast<uint32_t>(layerImages.size()));
-    for (const auto& lw : layerImages) {
-        writeU64(out, lw.layerId);
-        writeI32(out, lw.minX);
-        writeI32(out, lw.minY);
-        writeU32(out, lw.w);
-        writeU32(out, lw.h);
-        writeU32(out, static_cast<uint32_t>(lw.data.size()));
-        out.write(reinterpret_cast<const char*>(lw.data.data()),
-                  static_cast<std::streamsize>(lw.data.size()));
+    writeU32(out, static_cast<uint32_t>(chunks.size()));
+    for (const auto& ch : chunks) {
+        writeU32(out, static_cast<uint32_t>(ch.tileCount));
+        writeU32(out, static_cast<uint32_t>(ch.comp.size()));
+        for (size_t ti = 0; ti < ch.tileCount; ++ti) {
+            const PendingTile& pt = tilesToSave[ch.startTile + ti];
+            writeU64(out, pt.layerId);
+            writeI32(out, pt.tx);
+            writeI32(out, pt.ty);
+        }
+        out.write(reinterpret_cast<const char*>(ch.comp.data()),
+                  static_cast<std::streamsize>(ch.comp.size()));
     }
 
     writeU32(out, static_cast<uint32_t>(imageSources.size()));

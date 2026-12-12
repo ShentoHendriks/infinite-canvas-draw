@@ -1,12 +1,18 @@
 #pragma once
+#include "core/brush_engine.hpp"
 #include "core/camera.hpp"
 #include "core/sparse_tile_grid.hpp"
 #include <SDL3/SDL.h>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace canvas {
+
+class DabStamper;
 
 struct GPULayerView {
     uint64_t layerId = 0;
@@ -43,7 +49,7 @@ struct GPUTileKeyHash {
 
 class GPURenderer {
 public:
-    GPURenderer() = default;
+    GPURenderer();
     ~GPURenderer();
 
     bool init(SDL_Window* window, const std::string& shaderDir);
@@ -66,6 +72,21 @@ public:
     void releaseLayerTiles(uint64_t layerId);
     void clearAllTileTextures();
 
+    // GPU dab stamping (compute shader direct into tile textures). Stamps
+    // resolved dabs accumulated by the caller; onFirstTouch fires once per
+    // newly touched tile before any dispatch writes it (undo snapshot).
+    // Returns false only when nothing was dispatched (unsupported backend or
+    // allocation failure), in which case the caller replays on the CPU.
+    bool stampDabsGPU(uint64_t layerId, SparseTileGrid& grid,
+                      const std::vector<BrushEngine::ResolvedDab>& dabs,
+                      const std::function<void(const TileKey&)>& onFirstTouch);
+    bool computeStampSupported() const;
+    // Download GPU-stamped tiles back to CPU pixels (unpremultiplied).
+    // No-op for tiles that are not stamp-dirty.
+    void syncLayerTiles(uint64_t layerId, SparseTileGrid& grid);
+    // Drop stamp bookkeeping (after undo/redo/load rewrote CPU tiles).
+    void invalidateStamps();
+
     SDL_GPUTexture* uploadPreviewRGBA8(const uint8_t* rgba, int32_t w, int32_t h);
     void releasePreviewTexture();
 
@@ -73,6 +94,11 @@ private:
     struct GPUTileEntry {
         SDL_GPUTexture* texture = nullptr;
         uint64_t uploadedVersion = 0;
+        bool hasMips = false;
+        // GPU-stamp sync state: texture holds CPU@stampBaseVersion plus
+        // compute stamps while validStamp and tile.version == stampBaseVersion.
+        bool validStamp = false;
+        uint64_t stampBaseVersion = 0;
     };
 
     SDL_GPUShader* loadShader(const std::string& baseName,
@@ -81,7 +107,13 @@ private:
                               uint32_t numUniformBuffers);
 
     void uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vector<GPULayerView>& layers);
+    bool ensureTileTexture(GPUTileEntry& entry);
+    static void premultiplyTilePixels(RGBA16F* dstPx, const RGBA16F* srcPx) noexcept;
+    static void premultiplyTileBatch(RGBA16F* mappedBase, const std::vector<const RGBA16F*>& srcTiles);
     bool saveTextureToBMP(SDL_GPUTexture* tex, uint32_t w, uint32_t h, const std::string& path);
+    bool ensureStampTileTexture(const GPUTileKey& key, GPUTileEntry& entry);
+    bool uploadStampBatch(const std::vector<std::pair<GPUTileEntry*, Tile*>>& tiles);
+    void downloadStampBatch(const std::vector<std::pair<GPUTileEntry*, Tile*>>& tiles);
 
     SDL_Window* window_ = nullptr;
     SDL_GPUDevice* device_ = nullptr;
@@ -93,13 +125,26 @@ private:
 
     SDL_GPUGraphicsPipeline* tilePipelines_[5] = {};
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
+    SDL_GPUBuffer* tileInstanceBuffer_ = nullptr;
+    SDL_GPUTransferBuffer* tileInstanceTransfer_ = nullptr;
+    size_t tileInstanceCapacity_ = 0; // bytes
     SDL_GPUSampler* tileSampler_ = nullptr;
-    SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
-    size_t tileUploadCapacityTiles_ = 0; // tiles the staging buffer can hold
-    static constexpr size_t kUploadBatchTiles = 64; // max tiles uploaded per frame
+    static constexpr size_t kUploadSlots = 2;
+    static constexpr size_t kUploadBatchTiles = 32; // 16 MB per slot (32 MB total fixed cap)
+    SDL_GPUTransferBuffer* tileUploadTransfer_[kUploadSlots] = {};
+    size_t tileUploadCapacityTiles_ = 0; // tiles each staging slot can hold
     SDL_GPUTexture* previewTex_ = nullptr;
     int32_t previewTexW_ = 0;
     int32_t previewTexH_ = 0;
+
+    // GPU dab stamping state (see gpu_dab_stamp.cpp / dab_stamper.hpp).
+    std::unique_ptr<DabStamper> dabStamper_;
+    bool tileStorageSupported_ = false; // tile textures accept compute storage writes
+    bool tileStorageMips_ = false;      // ... including with a mip chain
+    SDL_GPUTransferBuffer* stampUploadTransfer_ = nullptr;
+    size_t stampUploadCapacity_ = 0;
+    SDL_GPUTransferBuffer* stampDownloadTransfer_ = nullptr;
+    size_t stampDownloadCapacity_ = 0;
 
     std::unordered_map<GPUTileKey, GPUTileEntry, GPUTileKeyHash> tileTextures_;
 };

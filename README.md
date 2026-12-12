@@ -16,7 +16,7 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 ## Build & Run
 Requires CMake 3.24+ and Ninja, plus a C++20 compiler (Visual Studio 2022/2026 BuildTools on Windows). All C++ dependencies (`SDL3`, `Dear ImGui`, `nlohmann/json`, `zstd`, `FreeType`, `stb`, `libwebp`, `zlib`) are fetched automatically via CMake `FetchContent`, pinned to exact tags/commits.
 
-Windows (auto-detects Visual Studio via `vswhere`, builds, tests, runs):
+Windows (auto-detects Visual Studio via `vswhere`, builds, runs):
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -Run
 ```
@@ -36,7 +36,6 @@ macOS / Linux (or any platform, via presets):
 ```bash
 cmake --preset linux-release        # macos-release / windows-release also exist
 cmake --build --preset linux-release --parallel
-ctest --preset linux-release        # 9 headless suites; filter: core_tests <suite>
 ./build/linux-release/infinite_canvas
 ```
 

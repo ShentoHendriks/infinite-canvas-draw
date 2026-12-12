@@ -7,16 +7,17 @@ layout(set = 1, binding = 0) uniform TileUniforms {
     float uSinRot;
     float uFlipX;
     float uFlipY;
-    float uOpacity;
-    vec2 uTileOrigin;
-    vec2 uTileSize;
-    vec2 _pad;
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 layout(location = 0) in vec2 inPos;
 layout(location = 1) in vec2 inUV;
+layout(location = 2) in vec2 inTileOrigin;
+layout(location = 3) in vec2 inTileSize;
 layout(location = 0) out vec2 outUV;
 void main() {
-    vec2 worldPos = uTileOrigin + inPos * uTileSize;
+    vec2 worldPos = inTileOrigin + inPos * inTileSize;
     vec2 rel = worldPos - uCamPos;
     rel.x *= uFlipX;
     rel.y *= uFlipY;

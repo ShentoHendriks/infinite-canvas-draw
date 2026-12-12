@@ -30,7 +30,8 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
          version != kFormatVersionV3 && version != kFormatVersionV4 &&
          version != kFormatVersionV5 && version != kFormatVersionV6 &&
          version != kFormatVersionV7 && version != kFormatVersionV8 &&
-         version != kFormatVersionV9 && version != kFormatVersion)) {
+         version != kFormatVersionV9 && version != kFormatVersionV10 &&
+         version != kFormatVersion)) {
         return false;
     }
     if (!readU32(in, rawManifestSz) || !readU32(in, compManifestSz)) return false;
@@ -69,7 +70,7 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
             // Pre-v10 files encoded zoom against the legacy 0.55 base scale
             // (100% showed 0.55 screen px per canvas px). Rescale so the
             // restored view is pixel-identical under the true 1:1 scale.
-            if (version < kFormatVersion) stagedCam.zoom *= 0.55f;
+            if (version < kFormatVersionV10) stagedCam.zoom *= 0.55f;
             stagedCam.rotation = c.value("rotation", 0.0f);
             stagedCam.flipX = c.value("flipX", false);
             stagedCam.flipY = c.value("flipY", false);
@@ -389,75 +390,41 @@ bool loadProjectICDraw(Document& doc, Camera& cam, const std::string& path,
                 WebPFree(decoded);
             }
         }
-    } else if (version == kFormatVersion || version == kFormatVersionV9 ||
-               version == kFormatVersionV8 ||
+    } else if (version == kFormatVersion || version == kFormatVersionV10 ||
+               version == kFormatVersionV9 || version == kFormatVersionV8 ||
                version == kFormatVersionV7 || version == kFormatVersionV6 ||
                version == kFormatVersionV3) {
-        uint32_t layerImgCount = 0;
-        if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
-        for (uint32_t i = 0; i < layerImgCount; ++i) {
-            uint64_t layerId = 0;
-            int32_t minX = 0, minY = 0;
-            uint32_t w = 0, h = 0, compSz = 0;
-            if (!readU64(in, layerId) || !readI32(in, minX) || !readI32(in, minY) ||
-                !readU32(in, w) || !readU32(in, h) || !readU32(in, compSz)) {
-                return false;
-            }
-            if (w == 0 || h == 0 || w > 32768u || h > 32768u || compSz == 0 || compSz > 64u * 1024u * 1024u) {
-                return false;
-            }
-            std::vector<uint8_t> payload(compSz);
-            if (!in.read(reinterpret_cast<char*>(payload.data()), compSz)) return false;
-            std::vector<uint8_t> decoded;
-            if (version == kFormatVersion || version == kFormatVersionV9) {
-                decoded = zstdDecompress(payload.data(), payload.size(),
-                                         static_cast<size_t>(w) * h * 4u);
-                if (decoded.size() != static_cast<size_t>(w) * h * 4u) return false;
-            } else {
-                int decW = 0, decH = 0;
-                uint8_t* webp = WebPDecodeRGBA(payload.data(), compSz, &decW, &decH);
-                if (!webp || decW != static_cast<int>(w) || decH != static_cast<int>(h)) {
-                    if (webp) WebPFree(webp);
+        if (version == kFormatVersion) {
+            if (!loadV11SparseTiles(in, idMap)) return false;
+        } else {
+            uint32_t layerImgCount = 0;
+            if (!readU32(in, layerImgCount) || layerImgCount > 4096u) return false;
+            const bool zstdDense = (version == kFormatVersionV10 || version == kFormatVersionV9);
+            const bool straightSource = (zstdDense || version == kFormatVersionV8);
+            for (uint32_t i = 0; i < layerImgCount; ++i) {
+                uint64_t layerId = 0;
+                int32_t minX = 0, minY = 0;
+                uint32_t w = 0, h = 0, compSz = 0;
+                if (!readU64(in, layerId) || !readI32(in, minX) || !readI32(in, minY) ||
+                    !readU32(in, w) || !readU32(in, h) || !readU32(in, compSz)) {
                     return false;
                 }
-                decoded.assign(webp, webp + static_cast<size_t>(w) * h * 4u);
-                WebPFree(webp);
-            }
-            const bool straightSource =
-                (version == kFormatVersion || version == kFormatVersionV9 ||
-                 version == kFormatVersionV8);
-            auto it = idMap.find(layerId);
-            if (it != idMap.end()) {
-                for (uint32_t y = 0; y < h; ++y) {
-                    for (uint32_t x = 0; x < w; ++x) {
-                        const uint8_t* sp = decoded.data() + (static_cast<size_t>(y) * w + x) * 4;
-                        if (sp[3] == 0) continue;
-                        const float a = static_cast<float>(sp[3]) / 255.0f;
-                        float r = srgbToLinear(static_cast<float>(sp[0]) / 255.0f);
-                        float g = srgbToLinear(static_cast<float>(sp[1]) / 255.0f);
-                        float b = srgbToLinear(static_cast<float>(sp[2]) / 255.0f);
-                        if (!straightSource) {
-                            // v7 and older divided color by alpha before storing. Undo that and
-                            // repair bright channels that were clamped back to exactly alpha.
-                            r *= a; g *= a; b *= a;
-                            if (a > 0.02f && a < 0.995f) {
-                                constexpr float kClampEps = 0.004f;
-                                if (std::abs(r - a) < kClampEps) r = 1.0f;
-                                if (std::abs(g - a) < kClampEps) g = 1.0f;
-                                if (std::abs(b - a) < kClampEps) b = 1.0f;
-                            }
-                        }
-                        RGBA16F px{floatToHalf(r), floatToHalf(g), floatToHalf(b), floatToHalf(a)};
-                        it->second->grid.setPixel(minX + static_cast<int32_t>(x),
-                                                  minY + static_cast<int32_t>(y), px);
-                    }
+                if (w == 0 || h == 0 || w > 32768u || h > 32768u || compSz == 0 || compSz > 64u * 1024u * 1024u) {
+                    return false;
                 }
+                auto it = idMap.find(layerId);
+                Layer* targetLayer = (it != idMap.end()) ? it->second : nullptr;
+                const bool ok = zstdDense
+                    ? loadDenseRasterBlobV9V10(in, compSz, minX, minY, w, h, targetLayer)
+                    : loadDenseRasterBlobLegacyWebP(in, compSz, minX, minY, w, h, straightSource, targetLayer);
+                if (!ok) return false;
             }
         }
 
-        // v7/v8/v9/v10: fast zstd image sources; raster tiles are rebuilt from them on open.
-        if (version == kFormatVersion || version == kFormatVersionV9 ||
-            version == kFormatVersionV8 || version == kFormatVersionV7) {
+        // v7..v11: fast zstd image sources; raster tiles are rebuilt from them on open.
+        if (version == kFormatVersion || version == kFormatVersionV10 ||
+            version == kFormatVersionV9 || version == kFormatVersionV8 ||
+            version == kFormatVersionV7) {
             uint32_t imageSourceCount = 0;
             if (!readU32(in, imageSourceCount) || imageSourceCount > 4096u) return false;
             for (uint32_t i = 0; i < imageSourceCount; ++i) {

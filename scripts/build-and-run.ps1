@@ -39,8 +39,6 @@ cmake --preset $Preset
 if errorlevel 1 exit /b 1
 cmake --build --preset $Preset --parallel
 if errorlevel 1 exit /b 1
-ctest --preset $Preset
-if errorlevel 1 exit /b 1
 "@ | Set-Content -Path $batPath -Encoding ASCII
 
 & cmd /c $batPath

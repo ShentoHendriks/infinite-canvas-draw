@@ -59,6 +59,7 @@ Uint64 CanvasApp::updateBeforeFrame() {
 }
 
 void CanvasApp::presentFrame() {
+    flushPendingGpuDabs();
     std::string capturePath;
     if (!captureDir.empty()) {
         if (captureFrame == 2) {
@@ -174,6 +175,8 @@ void CanvasApp::presentFrame() {
         }
     }
     if (!useGpuLayers) {
+        // CPU composite reads CPU pixels: download GPU-stamped tiles first.
+        syncAllGpuStaleTiles();
         composited = &doc.compositeGrid();
         layers.push_back({999999ULL, composited, 1.0f, true});
     }

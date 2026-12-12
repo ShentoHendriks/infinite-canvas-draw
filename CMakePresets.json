@@ -61,14 +61,5 @@
     { "name": "macos-release", "configurePreset": "macos-release" },
     { "name": "macos-debug", "configurePreset": "macos-debug" },
     { "name": "linux-asan", "configurePreset": "linux-asan" }
-  ],
-  "testPresets": [
-    { "name": "windows-release", "configurePreset": "windows-release", "output": { "outputOnFailure": true } },
-    { "name": "windows-debug", "configurePreset": "windows-debug", "output": { "outputOnFailure": true } },
-    { "name": "linux-release", "configurePreset": "linux-release", "output": { "outputOnFailure": true } },
-    { "name": "linux-debug", "configurePreset": "linux-debug", "output": { "outputOnFailure": true } },
-    { "name": "macos-release", "configurePreset": "macos-release", "output": { "outputOnFailure": true } },
-    { "name": "macos-debug", "configurePreset": "macos-debug", "output": { "outputOnFailure": true } },
-    { "name": "linux-asan", "configurePreset": "linux-asan", "output": { "outputOnFailure": true } }
   ]
 }

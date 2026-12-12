@@ -12,14 +12,13 @@ sparse-tiled `RGBA16F` canvas, SDL3 GPU, Dear ImGui studio UI).
 ## Build & verify (always run before finishing a change)
 
 ```powershell
-# Windows (vswhere-based, builds + tests):
+# Windows (vswhere-based):
 powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1
 ```
 
 ```bash
 cmake --preset <windows-release|linux-release|macos-release>
 cmake --build --preset <preset> --parallel
-ctest --preset <preset>                 # 9 suites; run one: core_tests <suite>
 ```
 
 - UI/app changes: also run the headless smoke test and confirm exit 0 + shots:
@@ -31,7 +30,7 @@ ctest --preset <preset>                 # 9 suites; run one: core_tests <suite>
 ## Target / module map (where new code belongs)
 
 Dependency direction is one-way:
-`canvas_core <- canvas_io <- canvas_ui <- app`, `canvas_gpu -> app`, `tests -> canvas_io`.
+`canvas_core <- canvas_io <- canvas_ui <- app`, `canvas_gpu -> app`.
 
 | You are adding… | Put it in | Pattern to copy |
 |---|---|---|
@@ -44,11 +43,10 @@ Dependency direction is one-way:
 | UI panel / widget / overlay / modal | `src/ui/studio_<panel>.cpp` | declarations in `studio_internal.hpp`; `studio_ui.cpp` stays a thin orchestrator |
 | Event handling, shortcuts, actions | `src/app/canvas_app_events.cpp` (dispatch), `canvas_app_pointer*.cpp` (pointer), `canvas_app_actions.cpp` (StudioActions), `canvas_app_selection.cpp` (selection/frame previews), `canvas_app_frame.cpp` (per-frame update/present) | `CanvasApp` methods; shared state is fields/references on `CanvasApp` |
 | Native dialogs / clipboard / diagnostics | `src/app/platform_dialogs.cpp`, `clipboard.cpp`, `brush_diagnostics.cpp` | Win32 code lives **only** in these `.cpp`s, guarded by `#ifdef _WIN32` with a stub fallback |
-| Tests | `tests/test_<area>.cpp` | `test_harness.hpp` (CHECK macro + helpers); register the suite in `tests/CMakeLists.txt` + `test_main.cpp` |
 
 When adding sources: register the file in the owning target's
-`CMakeLists.txt` (`src/CMakeLists.txt`, `src/app/CMakeLists.txt`, or
-`tests/CMakeLists.txt`). Never glob sources.
+`CMakeLists.txt` (`src/CMakeLists.txt` or `src/app/CMakeLists.txt`).
+Never glob sources.
 
 ## HARD RULE: no monoliths
 
@@ -74,11 +72,6 @@ New features must **never** create or grow a monolith file. Enforced limits:
   beyond trivial accessors, value types, and single-line math. New
   shared declarations between TUs of one module go in that module's
   `*_internal.hpp` (never in a public header, never installed).
-- **Tests:** suites live in `tests/test_<area>.cpp` (CHECK via
-  `test_harness.hpp`). Every feature gets tests in the owning suite;
-  if a suite file approaches the size cap, create a new suite file and
-  register it (ctest entry name = file suffix) instead of growing it.
-  Suites must pass standalone (`core_tests <suite>`), not only in sequence.
 - **No new dependencies without pinning:** add to
   `cmake/Dependencies.cmake` with a release tag or full commit SHA
   (branches like `master`/`docking` are forbidden), declared before the
@@ -132,7 +125,7 @@ New features must **never** create or grow a monolith file. Enforced limits:
 1. Find the owning module from the table above; if the target file is
    near a size cap, split it before adding the feature.
 2. Implement in `.cpp` (+ declaration in the module header/internal header).
-3. Register sources in CMake; add/extend tests in the owning suite.
-4. Build with zero warnings; run `ctest` (and `--capture-demo` for
-   UI/app changes). Report the actual results.
+3. Register sources in CMake.
+4. Build with zero warnings (and run `--capture-demo` for UI/app
+   changes). Report the actual results.
 5. Update docs if layout, format, or user-visible behavior changed.

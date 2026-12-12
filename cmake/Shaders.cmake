@@ -57,9 +57,11 @@ endfunction()
 
 compile_hlsl_shader("tile_quad.vert.hlsl" "vs_6_0" "tile_quad.vert")
 compile_hlsl_shader("tile_quad.frag.hlsl" "ps_6_0" "tile_quad.frag")
+compile_hlsl_shader("dab_stamp.comp.hlsl" "cs_6_0" "dab_stamp.comp")
 
 # Always stage native Metal (.msl) shaders for macOS SDL_GPU
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_quad.vert.msl" "${SHADER_OUT_DIR}/tile_quad.vert.msl" COPYONLY)
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/shaders/tile_quad.frag.msl" "${SHADER_OUT_DIR}/tile_quad.frag.msl" COPYONLY)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/shaders/dab_stamp.comp.msl" "${SHADER_OUT_DIR}/dab_stamp.comp.msl" COPYONLY)
 
 add_custom_target(compile_shaders ALL DEPENDS ${COMPILED_SHADERS})

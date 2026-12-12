@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <list>
 #include <memory>
 #include <unordered_map>
@@ -37,7 +38,10 @@ struct Tile {
 // Sparse infinite 256x256 RGBA16F tile grid with LRU residency cap + lossless cold backing store
 class SparseTileGrid {
 public:
-    explicit SparseTileGrid(size_t maxResidentTiles = 2048)
+    // Default unbounded residency: coldBacking_ holds the same uncompressed RGBA16F
+    // tile vector in RAM, so evicting at 2048 saved zero memory while hiding tiles
+    // beyond 2048 from GPU rendering and corrupting GPU-stamped strokes.
+    explicit SparseTileGrid(size_t maxResidentTiles = std::numeric_limits<size_t>::max())
         : maxResident_(std::max<size_t>(1, maxResidentTiles)) {}
 
     size_t maxResidentTiles() const noexcept { return maxResident_; }

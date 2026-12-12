@@ -9,15 +9,16 @@ struct TileUniforms {
     float  uSinRot;
     float  uFlipX;
     float  uFlipY;
-    float  uOpacity;
-    float2 uTileOrigin;
-    float2 uTileSize;
-    float2 _pad;
+    float  _pad0;
+    float  _pad1;
+    float  _pad2;
 };
 
 struct VSInput {
-    float2 pos [[attribute(0)]];
-    float2 uv  [[attribute(1)]];
+    float2 pos        [[attribute(0)]];
+    float2 uv         [[attribute(1)]];
+    float2 tileOrigin [[attribute(2)]];
+    float2 tileSize   [[attribute(3)]];
 };
 
 struct VSOutput {
@@ -27,7 +28,7 @@ struct VSOutput {
 
 vertex VSOutput main0(VSInput in [[stage_in]], constant TileUniforms& u [[buffer(0)]]) {
     VSOutput out;
-    float2 worldPos = u.uTileOrigin + in.pos * u.uTileSize;
+    float2 worldPos = in.tileOrigin + in.pos * in.tileSize;
     float2 rel = worldPos - u.uCamPos;
     rel.x *= u.uFlipX;
     rel.y *= u.uFlipY;
