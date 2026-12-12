@@ -82,6 +82,47 @@ void runBrushLargeTests() {
               "Repainting over opaque colour stays stable");
     }
 
+    // The HB Sketch shape: an ABR custom tip (SoftRound + customTip, as
+    // installed at startup) at the 2000px slider max. This path stamps the
+    // tip's full rectangle with bilinear samples; it used to take 2x2
+    // supersamples per pixel (32M samples, seconds per dab in a flick).
+    // Supersampling is now small-size only, so the largest custom dab must
+    // land in the same loose budget league as the graphite one above.
+    {
+        Document doc;
+        BrushEngine e;
+        auto tip = std::make_shared<BrushTipBitmap>();
+        tip->width = 512;
+        tip->height = 512;
+        tip->alpha.resize(512u * 512u);
+        for (int32_t y = 0; y < 512; ++y) {
+            for (int32_t x = 0; x < 512; ++x) {
+                tip->alpha[static_cast<size_t>(y * 512 + x)] =
+                    static_cast<uint8_t>(200u + ((x * 31 + y * 17) % 56));
+            }
+        }
+        BrushSettings bs;
+        bs.tip = BrushTipKind::SoftRound; // custom-tip engine path (installPresetTip)
+        bs.customTip = tip;
+        bs.size = 2000.0f;
+        bs.spacing = 0.25f;
+        bs.opacity = 1.0f;
+        bs.flow = 1.0f;
+        e.beginStroke({0.0f, 0.0f, 1.0f, 0.0f, 0.0f});
+        auto t0 = std::chrono::steady_clock::now();
+        e.stampDab(doc.activeLayer().grid, bs, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, false, ClipRect{});
+        auto t1 = std::chrono::steady_clock::now();
+        const long long ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        const size_t tiles = doc.activeLayer().grid.tileCount();
+        std::printf("PERF 2000px custom-tip dab: %zu tiles, %lldms\n", tiles, ms);
+        CHECK(tiles > 0 && tiles <= 128, "Huge custom dab stays within the upload budget");
+        CHECK(ms < 500, "Huge custom dab stays under 500ms (was seconds frozen)");
+        float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+        doc.activeLayer().grid.getPixel(0, 0).toLinear(r, g, b, a);
+        CHECK(a > 0.5f, "Huge custom dab paints its centre");
+    }
+
     // Deferred (preview) strokes must commit to exactly the same pixels as
     // immediate stamping, so the preview can never change the document.
     {

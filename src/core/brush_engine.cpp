@@ -517,10 +517,13 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     // scale) rather than staircase aliasing. Small dabs need it most
     // (edge is a large fraction of the dab); huge smooth dabs gain
     // nothing. Custom tips already area-average on MINIFICATION via the
-    // summed-area table; on magnification they get S=2 coverage too.
+    // summed-area table; on magnification they get S=2 coverage at small
+    // sizes only -- at 2000px the bilinear tip sample is already smooth
+    // across many canvas pixels, and 2x2 supersampling quadruples the
+    // cost of the largest dabs (32M tip samples for one HB Sketch dab).
     int32_t ss = 1;
     if (hasCustomTip) {
-        ss = tipIntegral ? 1 : 2;
+        ss = (tipIntegral || effSize > 64.0f) ? 1 : 2;
     } else if (effSize <= 20.0f) {
         ss = 4;
     } else if (effSize <= 64.0f) {
@@ -597,7 +600,6 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                             const float dx = (static_cast<float>(px) + 0.5f + ssOff[si]) - cx;
                             const float rx = (dx * cosA - dy * sinA) * invR;
                             const float ry = ((dx * sinA + dy * cosA) / roundness) * invR;
-                            const float dist = std::sqrt(rx * rx + ry * ry);
                             float mask;
                             if (hasCustomTip) {
                                 // Aspect-preserved tip mapping: valid only inside the
@@ -616,6 +618,10 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                                     mask = sampleCustomTipAlpha(tip, rx * tipAspectX, ry * tipAspectY);
                                 }
                             } else {
+                                // Only analytic tips need the radial distance;
+                                // computing sqrt per sample on the custom-tip
+                                // path was pure waste at large sizes.
+                                const float dist = std::sqrt(rx * rx + ry * ry);
                                 if (dist >= maxDist) continue;
                                 mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py,
                                                    ssOff[si], ssOff[sj]);
