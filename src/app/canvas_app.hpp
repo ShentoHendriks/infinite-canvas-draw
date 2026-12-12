@@ -72,7 +72,6 @@ public:
     void usableViewportInset(float& leftInset, float& rightInset, float& topInset);
     void fitRectToViewport(float cx, float cy, float w, float h);
     void fitFrameToViewport(const canvas::Artboard& ab);
-    void clampCameraToActiveFrame();
     size_t createFrameWithBackground(const std::string& name, int32_t x, int32_t y,
                                          int32_t w, int32_t h);
     void beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/);

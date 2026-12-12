@@ -24,6 +24,15 @@ add_executable(infinite_canvas WIN32
 )
 target_compile_features(infinite_canvas PRIVATE cxx_std_20)
 set_target_properties(infinite_canvas PROPERTIES CXX_EXTENSIONS OFF)
+# Place the exe at the preset root (build/<preset>/infinite_canvas.exe)
+# instead of mirroring src/app/ under the binary dir. Per-config variants
+# keep multi-config generators from appending a config subdirectory.
+set_target_properties(infinite_canvas PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_MINSIZEREL "${CMAKE_BINARY_DIR}")
 target_link_libraries(infinite_canvas PRIVATE
     canvas_ui canvas_gpu canvas_io imgui_lib SDL3::SDL3-static canvas_project_warnings)
 add_dependencies(infinite_canvas compile_shaders)

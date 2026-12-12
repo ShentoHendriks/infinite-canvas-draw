@@ -55,9 +55,6 @@ Uint64 CanvasApp::updateBeforeFrame() {
         }
     }
 
-    if (selectDragMode == SelectDragMode::None && !state.isDraggingPreview) {
-        clampCameraToActiveFrame();
-    }
     return now;
 }
 

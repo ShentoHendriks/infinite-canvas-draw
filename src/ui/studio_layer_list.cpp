@@ -14,7 +14,7 @@
 
 namespace canvas {
 
-void drawLayerList(StudioState& state, Document& doc, ImDrawList* pdl, bool frameToolActive, bool hasActiveFrame, uint64_t activeFrameId) {
+void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, ImDrawList* pdl, bool frameToolActive, bool hasActiveFrame, uint64_t activeFrameId) {
     ImGuiIO& io = ImGui::GetIO();
 
         const float framePanelReserve = (hasActiveFrame ? 64.0f : 0.0f) + 36.0f;
@@ -52,6 +52,10 @@ void drawLayerList(StudioState& state, Document& doc, ImDrawList* pdl, bool fram
                         }
                     }
                     doc.setActiveArtboardIndex(static_cast<int>(fi));
+                    // Entering a frame from the panel fits it like Ctrl+0
+                    // (the app handles the fit; UI cannot reach the camera fit).
+                    actions.wantFitFrame = true;
+                    actions.fitFrameIdx = static_cast<int>(fi);
                     state.canvasBgSelected = false;
                     state.selectedImageLayerId = 0;
                     state.selection.clear();

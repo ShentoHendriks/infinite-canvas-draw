@@ -372,11 +372,6 @@ int runCanvasApp(int argc, char** argv) {
     // sub-sidebar, right dock, and top chrome), centered in what remains,
     // upright (rotation/flips cleared so the rect aligns with the screen).
 
-
-    // While a frame is selected the camera may not pan/zoom it off-screen:
-    // the frame's center is clamped inside the usable viewport, so the frame
-    // always stays at least partly on screen, resting against the edge.
-
     // Create a frame with its own background (paper) layer under any adopted
     // overlapping content, as one undoable step. Returns the frame index.
 

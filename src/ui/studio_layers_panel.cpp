@@ -358,7 +358,7 @@ if (!state.showRightDock) {
 
         // Minimalistic layer list (top-most layer at top). Hidden while
         // the Frame picker is showing above.
-        drawLayerList(state, doc, pdl, frameToolActive, hasActiveFrame, activeFrameId);
+        drawLayerList(state, doc, actions, pdl, frameToolActive, hasActiveFrame, activeFrameId);
 
 
         // Photoshop-style bottom action bar for the active layer.
@@ -432,7 +432,7 @@ if (!state.showRightDock) {
         }
 
         // Frame section at the bottom when a Frame is selected
-        // (background color + delete; exporting lives in File > Export)
+        // (background color; deleting lives in the red titlebar button)
         if (hasActiveFrame && !frameToolActive) {
             const auto& ab = doc.artboards()[static_cast<size_t>(activeAbIdx)];
             ImGui::Separator();
@@ -524,13 +524,6 @@ if (!state.showRightDock) {
                 }
             }
 
-            if (ImGui::Button("Delete Frame", ImVec2(-1.0f, 22.0f))) {
-                doc.deleteFrameRecorded(static_cast<size_t>(activeAbIdx));
-                doc.markModified();
-                state.selectedImageLayerId = 0;
-                state.lastLayerBeforeSelection = 0;
-                state.renamingFrameIdx = -1;
-            }
             ImGui::PopStyleVar();
         }
     }

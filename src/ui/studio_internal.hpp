@@ -85,7 +85,7 @@ void drawStudioSubSidebar(StudioState& state);
 void drawStudioToolProperty(StudioState& state);
 void drawStudioLayersPanel(StudioState& state, Document& doc, StudioActions& actions);
 void drawFramePicker(StudioState& state, StudioActions& actions, ImDrawList* pdl, bool frameToolActive);
-void drawLayerList(StudioState& state, Document& doc, ImDrawList* pdl,
+void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, ImDrawList* pdl,
                    bool frameToolActive, bool hasActiveFrame, uint64_t activeFrameId);
 void drawLayerStyleModal(StudioState& state, Document& doc);
 void drawExportModal(StudioState& state, Document& doc, StudioActions& actions);

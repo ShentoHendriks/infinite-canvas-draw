@@ -7,7 +7,7 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 - **Drawing Paradigm:** Raster (sparse `256×256` GPU/RAM tile engine with LRU eviction)
 - **Color Pipeline:** `16-bit` half-float linear (`RGBA16F`) across tiles and GPU compositing (eliminates banding on soft gradients/brushes, HDR-ready)
 - **Canvas & Artboards:**
-  - Infinite workspace with optional named Artboards (`W×H` px frames placed anywhere on the canvas), each created with its own settable background layer; creating a frame fits it to the viewport, and a selected frame hides its surroundings behind an opaque backdrop with no canvas chrome drawn (focus mode; exit via the titlebar Exit Frame button or `Esc`; `Ctrl+0` fits the frame; camera movement is bounded so the frame stays on screen; resize handles show only under the Transform tool)
+  - Infinite workspace with optional named Artboards (`W×H` px frames placed anywhere on the canvas), each created with its own settable background layer; creating a frame, entering one from the Layers panel, or clicking one with the Select tool fits it to the viewport, and a selected frame hides its surroundings behind an opaque backdrop with no canvas chrome drawn (focus mode; exit via the titlebar Exit Frame button or `Esc`; `Ctrl+0` refits the frame; camera pan/zoom is unbounded while a frame is active; resize handles show only under the Transform tool)
   - Global layer stack; paint freely anywhere on the infinite canvas by default, with an optional per-artboard **"Clip to Artboard"** toggle
   - Export a single Artboard (exact `W×H` px), all Artboards, or the full bounding box of the infinite canvas
 - **Platforms:** Cross-platform from day one (Windows, macOS, Linux + CI builds)

@@ -99,30 +99,30 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
 
     // 1b. Focus backdrop: while a frame is selected/active, everything
     // outside it is fully hidden behind an opaque backdrop so only the page
-    // is visible (focus mode). The backdrop is a 3x3 grid of quads around
-    // the frame sharing exact vertices, so coverage is watertight: no
-    // hairline seams, no double-covered bands.
+    // is visible (focus mode). Four overlapping strips (top/bottom
+    // full-width, left/right extended into them): adjacent same-color
+    // quads sharing an edge still seam — each quad's antialiased fringe
+    // blends with the canvas behind it, drawing hairlines along the
+    // frame's x/y edges extended across the screen. Overlap puts those
+    // interior fringes under opaque fill; the only AA edge left is the
+    // frame boundary itself.
     if (frameActive) {
         const auto& ab = doc.artboards()[static_cast<size_t>(doc.activeArtboardIndex())];
         const float fx0 = static_cast<float>(ab.x);
         const float fy0 = static_cast<float>(ab.y);
         const float fx1 = fx0 + static_cast<float>(ab.width);
         const float fy1 = fy0 + static_cast<float>(ab.height);
-        const float m = 4.0f * (std::max(vpSize.x, vpSize.y) * fbScale) /
-                            std::max(cam.physicalScale(), 1e-4f) + 1000.0f;
-        const float xs[4] = {fx0 - m, fx0, fx1, fx1 + m};
-        const float ys[4] = {fy0 - m, fy0, fy1, fy1 + m};
-        ImVec2 gp[4][4];
-        for (int j = 0; j < 4; ++j) {
-            for (int i = 0; i < 4; ++i) gp[j][i] = c2s({xs[i], ys[j]});
-        }
+        const float scale = std::max(cam.physicalScale(), 1e-4f);
+        const float m = 4.0f * (std::max(vpSize.x, vpSize.y) * fbScale) / scale + 1000.0f;
+        const float ov = 2.0f * fbScale / scale; // ~2 screen px of overlap
         const ImU32 dimCol = IM_COL32(18, 19, 23, 255); // opaque graphite backdrop
-        for (int j = 0; j < 3; ++j) {
-            for (int i = 0; i < 3; ++i) {
-                if (i == 1 && j == 1) continue; // the frame itself stays clear
-                bg->AddQuadFilled(gp[j][i], gp[j][i + 1], gp[j + 1][i + 1], gp[j + 1][i], dimCol);
-            }
-        }
+        auto quad = [&](Vec2 a, Vec2 b, Vec2 c, Vec2 d) {
+            bg->AddQuadFilled(c2s(a), c2s(b), c2s(c), c2s(d), dimCol);
+        };
+        quad({fx0 - m, fy0 - m}, {fx1 + m, fy0 - m}, {fx1 + m, fy0}, {fx0 - m, fy0}); // top strip
+        quad({fx0 - m, fy1}, {fx1 + m, fy1}, {fx1 + m, fy1 + m}, {fx0 - m, fy1 + m}); // bottom strip
+        quad({fx0 - m, fy0 - ov}, {fx0, fy0 - ov}, {fx0, fy1 + ov}, {fx0 - m, fy1 + ov}); // left, into strips
+        quad({fx1, fy0 - ov}, {fx1 + m, fy0 - ov}, {fx1 + m, fy1 + ov}, {fx1, fy1 + ov}); // right, into strips
     }
 
     // 2. Named Artboard Frames (outlines + name labels hidden while a frame

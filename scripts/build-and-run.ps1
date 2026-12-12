@@ -46,7 +46,7 @@ if errorlevel 1 exit /b 1
 & cmd /c $batPath
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$exe = Join-Path $repoRoot "build\$Preset\src\app\infinite_canvas.exe"
+$exe = Join-Path $repoRoot "build\$Preset\infinite_canvas.exe"
 if ($CaptureDemo -ne "") {
     $p = Start-Process -FilePath $exe -ArgumentList "--capture-demo", $CaptureDemo -WorkingDirectory (Split-Path $exe) -Wait -PassThru
     exit $p.ExitCode

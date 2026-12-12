@@ -61,6 +61,8 @@ struct StudioActions {
     int exportScale = 1;
     bool wantCreateFrame = false;
     bool wantExitFrame = false;
+    bool wantFitFrame = false;
+    int fitFrameIdx = -1;
     int newFrameW = 1440;
     int newFrameH = 1024;
     std::string newFrameName = "Frame";

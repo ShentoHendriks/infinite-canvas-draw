@@ -8,7 +8,7 @@ A blazing-fast, cross-platform desktop raster drawing application written in **C
 - **Layers, Blend Modes & Layer Styles (Photoshop-style):** Unlimited layer stack (add, duplicate, delete, drag-reorder, rename, visibility, **Alt-click eye to Solo**) with the full blend-mode set — Normal, Dissolve, Darken, Multiply, Color Burn, Linear Burn, Darker Color, Lighten, Screen, Color Dodge, Linear Dodge (Add), Lighter Color, Overlay, Soft Light, Hard Light, Vivid Light, Linear Light, Pin Light, Hard Mix, Difference, Exclusion, Hue, Saturation, Color, Luminosity — in exact linear space, plus separate **Opacity** and **Fill Opacity**, **clipping masks** (clip a layer to the one below), Lock Transparent Pixels, and a Layer Style (`fx`) stack: **Drop Shadow, Inner Shadow, Outer Glow, Inner Glow, Stroke (outside/center/inside), Color Overlay, Gradient Overlay, Bevel & Emboss**. Clipped layers indent with an arrow badge; `fx` marks styled layers. Simple documents (Normal/Multiply/Screen/Add only) stay on the GPU path; anything else composites on CPU tile-by-tile, identically for display, export, and the eyedropper.
 - **Color & History:** HSV Color Wheel and perceptual OKLCH sliders + 12 curated studio palette swatches; Copy-on-Write tile-delta Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`).
 - **Brush Import:** Photoshop `.abr` sampled tips (v1/v2/v6+), Clip Studio Paint `.sut` brush tips, and PNG/JPG/WebP image tips, with custom alpha-mask stamping. Bundled defaults include the HB Sketch pencil and the **Ballpoint Pen** ink brush (Pen tool group).
-- **Artboards:** Named `W×H` px frames anywhere on the infinite canvas with optional per-artboard **Clip to Artboard** toggle and one-click Focus/Export. The Frame tool (`F`) swaps the Layers panel for a drawing size picker — Paper (A-series/Letter/Legal/Tabloid) and Photo print sizes at 150 or 300 DPI, common canvas ratios, and your own custom sizes, which are saved across sessions. Creating a frame closes the picker, fits it to the screen, and gives it its own background (paper) layer whose color is set from the frame section of the Layers panel; while a frame is selected everything outside it is fully hidden behind an opaque backdrop (focus mode: no frame outlines, labels, guides, or transform handles drawn — handles appear only under the Transform tool), the camera can't pan/zoom the frame off-screen, and the frame stays selected until you press Exit Frame in the titlebar or `Esc`. `Ctrl+0` fits the frame to the viewport. Dragging inside a frame moves it, dragging its edge resizes it.
+- **Artboards:** Named `W×H` px frames anywhere on the infinite canvas with optional per-artboard **Clip to Artboard** toggle and one-click Focus/Export. The Frame tool (`F`) swaps the Layers panel for a drawing size picker — Paper (A-series/Letter/Legal/Tabloid) and Photo print sizes at 150 or 300 DPI, common canvas ratios, and your own custom sizes, which are saved across sessions. Creating a frame closes the picker, fits it to the screen, and gives it its own background (paper) layer whose color is set from the frame section of the Layers panel; while a frame is selected everything outside it is fully hidden behind an opaque backdrop (focus mode: no frame outlines, labels, guides, or transform handles drawn — handles appear only under the Transform tool), and the frame stays selected until you press Exit Frame in the titlebar or `Esc`. Entering a frame from the Layers panel, clicking it with the Select tool, or creating one centers and fits it to the screen; camera pan/zoom is unbounded while a frame is active, so you can move/view as far as you like. `Ctrl+0` refits the frame to the viewport at any time. Dragging inside a frame moves it, dragging its edge resizes it.
 - **Selection, Transform, Shapes, Guides & Text:** Rectangular and Lasso selection, Move/Scale/Rotate transform, bounded Flood Fill, Line/Rect/Ellipse shapes, Vertical/Horizontal/Quad/Radial Symmetry rulers, 1-Point & 2-Point Perspective + Dot/Square grids, and editable FreeType text layers.
 - **Persistence & I/O:** Fast custom binary project format (`.icdraw` — zstd-compressed JSON manifest + zstd-compressed sparse `RGBA16F` tiles), crash-safe atomic autosave, and PNG (8-bit & 16-bit), JPEG, and WebP export/import.
 - **Zen Mode:** Press `Tab` for an instant distraction-free canvas.
@@ -26,12 +26,18 @@ To run automated GPU screenshot capture without leaving a window open:
 powershell -ExecutionPolicy Bypass -File scripts/build-and-run.ps1 -CaptureDemo shots
 ```
 
+Desktop shortcut (Windows): create it once with
+`powershell -ExecutionPolicy Bypass -File scripts/launch-desktop.ps1 -InstallShortcut`.
+The shortcut launches via that script — which finds the newest built exe under
+`build/<preset>/` (building `windows-release` if none exists) and takes its
+icon from `assets/branding/atelier.ico` — so it survives rebuilds and wiped build trees.
+
 macOS / Linux (or any platform, via presets):
 ```bash
 cmake --preset linux-release        # macos-release / windows-release also exist
 cmake --build --preset linux-release --parallel
 ctest --preset linux-release        # 9 headless suites; filter: core_tests <suite>
-./build/linux-release/src/app/infinite_canvas
+./build/linux-release/infinite_canvas
 ```
 
 See `docs/ARCHITECTURE.md` for the target/module layout and invariants.

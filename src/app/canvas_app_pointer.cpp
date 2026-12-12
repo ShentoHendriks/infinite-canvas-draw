@@ -287,6 +287,7 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
             const auto& ab = doc.artboards()[i - 1];
             if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
                 cp.y >= ab.y && cp.y <= ab.y + ab.height) {
+                const int prevAbIdx = doc.activeArtboardIndex();
                 rememberLayerBeforeSelection();
                 deselectImageAndRestoreLayer();
                 state.selection.clear();
@@ -302,6 +303,15 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
                 xformFrameId = ab.id;
                 state.selectedImageLayerId = 0;
                 state.showRightDock = true;
+                if (static_cast<int>(i - 1) != prevAbIdx) {
+                    // Entering a different frame with Select centers/fits it
+                    // like Ctrl+0. Recompute the drag origin under the new
+                    // camera so a move-drag starting with this click does
+                    // not jump by the fit delta on the first mouse move.
+                    fitFrameToViewport(ab);
+                    selectDragOriginCanvas = state.camera.screenToCanvas({sx * fb, sy * fb}, vpPhys());
+                    state.cursorCanvasPos = selectDragOriginCanvas;
+                }
                 hit = true;
                 break;
             }

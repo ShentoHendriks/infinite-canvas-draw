@@ -236,28 +236,6 @@ void CanvasApp::fitFrameToViewport(const canvas::Artboard& ab)
                       static_cast<float>(ab.width), static_cast<float>(ab.height));
 }
 
-void CanvasApp::clampCameraToActiveFrame()
-{
-    const int abIdx = doc.activeArtboardIndex();
-    if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) return;
-    const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
-    const float fb = getFbScale();
-    float leftInset = 0.0f, rightInset = 0.0f, topInset = 0.0f;
-    usableViewportInset(leftInset, rightInset, topInset);
-    const float minX = leftInset * fb;
-    const float maxX = std::max(minX, (io.DisplaySize.x - rightInset) * fb);
-    const float minY = topInset * fb;
-    const float maxY = std::max(minY, io.DisplaySize.y * fb);
-    const canvas::Vec2 center{static_cast<float>(ab.x) + static_cast<float>(ab.width) * 0.5f,
-                              static_cast<float>(ab.y) + static_cast<float>(ab.height) * 0.5f};
-    const canvas::Vec2 cs = state.camera.canvasToScreen(center, vpPhys());
-    const float clampedX = std::clamp(cs.x, minX, maxX);
-    const float clampedY = std::clamp(cs.y, minY, maxY);
-    if (clampedX != cs.x || clampedY != cs.y) {
-        state.camera.panByScreenDelta({clampedX - cs.x, clampedY - cs.y});
-    }
-}
-
 size_t CanvasApp::createFrameWithBackground(const std::string& name, int32_t x, int32_t y,
                                          int32_t w, int32_t h)
 {
@@ -390,6 +368,10 @@ void CanvasApp::handleStudioActions(StudioActions& actions) {
         state.selectedImageLayerId = 0;
         state.showRightDock = true;
         state.showToast("Exited frame");
+    }
+    if (actions.wantFitFrame && actions.fitFrameIdx >= 0 &&
+        actions.fitFrameIdx < static_cast<int>(doc.artboards().size())) {
+        fitFrameToViewport(doc.artboards()[static_cast<size_t>(actions.fitFrameIdx)]);
     }
     if (actions.wantCreateFrame) {
         const canvas::Vec2 center = state.camera.screenToCanvas({vpPhys().x * 0.5f, vpPhys().y * 0.5f}, vpPhys());
