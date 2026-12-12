@@ -11,6 +11,7 @@ add_library(canvas_core STATIC
     core/text_renderer.cpp
     core/brush_library.cpp
     core/brush_engine.cpp
+    core/brush_stamp.cpp
     core/brush_tips.cpp
     core/blend_modes.cpp
     core/document.cpp

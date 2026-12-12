@@ -196,9 +196,9 @@ float BrushEngine::textureCombine(int blendMode, float v, float t, float d, bool
     return std::isfinite(r) ? std::clamp(r, 0.0f, 1.0f) : 0.0f;
 }
 
-float BrushEngine::textureValue(const BrushSettings& b, float sampleX, float sampleY)
+float BrushEngine::textureValue(const BrushTextureBitmap& tex, float brightness, float contrast,
+                                bool invert, float sampleX, float sampleY)
 {
-    const BrushTextureBitmap& tex = *b.texture;
     auto wrapCoord = [](float v, float period) {
         float u = std::fmod(v, period);
         return u < 0.0f ? u + period : u;
@@ -225,14 +225,14 @@ float BrushEngine::textureValue(const BrushSettings& b, float sampleX, float sam
                           (v01 * (1.0f - tx) + v11 * tx) * ty) / 255.0f;
         lum += kWeights[c] * ch;
     }
-    const float br = std::clamp(b.textureBrightness, -150.0f, 150.0f) / 255.0f;
-    const float ct = b.textureContrast >= 0.0f
-        ? std::clamp(b.textureContrast / 100.0f, -1.0f, 1.0f)
-        : std::clamp(b.textureContrast / 50.0f, -1.0f, 1.0f);
+    const float br = std::clamp(brightness, -150.0f, 150.0f) / 255.0f;
+    const float ct = contrast >= 0.0f
+        ? std::clamp(contrast / 100.0f, -1.0f, 1.0f)
+        : std::clamp(contrast / 50.0f, -1.0f, 1.0f);
     float x = ct >= 0.0f ? (lum + br - 0.5f) / std::max(1.0f - ct, 1e-4f) + 0.5f
                          : (lum - 0.5f) * (1.0f + ct * 0.5f) + 0.5f + br;
     x = std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : 0.5f;
-    return b.textureInvert ? 1.0f - x : x;
+    return invert ? 1.0f - x : x;
 }
 
 float BrushEngine::sampleTipBox(const TipIntegralEntry& e, float fx, float fy,

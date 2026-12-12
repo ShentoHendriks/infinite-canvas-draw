@@ -71,6 +71,51 @@ public:
         float roundness = 1.0f;
     };
 
+    // Fully resolved parameters of one dab: everything stampDab decides
+    // (pressure curve, size/angle jitter, scatter, taper, tip pick, texture
+    // depth) before any pixel work. stampResolvedDab rasterises it on the
+    // CPU; a DabSink can intercept it instead (GPU compute stamping) and
+    // rasterise the identical parameters elsewhere.
+    struct ResolvedDab {
+        float cx = 0.0f, cy = 0.0f; // centre after scatter, canvas px
+        float radius = 1.0f, effSize = 10.0f;
+        float cosA = 1.0f, sinA = 0.0f; // cos/sin(-angle)
+        float roundness = 1.0f, maxDist = 1.0f, boundR = 1.0f;
+        float hardness = 0.0f; // clamped 0..0.99, as the pixel loop expects
+        float effAlpha = 1.0f, pressureCurved = 1.0f;
+        float colorR = 0.0f, colorG = 0.0f, colorB = 0.0f;
+        bool eraser = false, alphaLock = false;
+        BrushTipKind tip = BrushTipKind::SoftRound;
+        bool hasCustomTip = false;
+        std::shared_ptr<const BrushTipBitmap> tipHolder;
+        float tipAspectX = 1.0f, tipAspectY = 1.0f;
+        float footX = 0.0f, footY = 0.0f; // tip texels per canvas px (>1: minification)
+        bool hasTexture = false;
+        std::shared_ptr<const BrushTextureBitmap> texture;
+        float texDepth01 = 0.0f;
+        int texBlendMode = 0;
+        bool texLegacyTip = false;
+        float texBrightness = 0.0f, texContrast = 0.0f;
+        bool texInvert = false;
+        ClipRect clip;
+        int32_t minX = 0, maxX = 0, minY = 0, maxY = 0; // stamped bounds, clip-clamped
+        int32_t minTx = 0, maxTx = 0, minTy = 0, maxTy = 0;
+    };
+
+    using DabSink = std::function<void(const ResolvedDab&)>;
+
+    // When set, stampDab emits resolved dabs to the sink instead of
+    // rasterising them (dual-tip dabs included, in stamp order). All
+    // resolution side effects (counters, RNG, texture fade) still happen
+    // exactly as on the CPU path, so sink-collected dabs replay through
+    // stampResolvedDab bit-identically.
+    void setDabSink(DabSink sink) { dabSink_ = std::move(sink); }
+
+    // Rasterise one resolved dab on the CPU (the pixel loop stampDab runs
+    // when no sink is set). Used by stampDab and by tests/replay.
+    void stampResolvedDab(SparseTileGrid& grid, const ResolvedDab& rd,
+                          const TileTouchCallback& onTileTouch = nullptr);
+
     // Silhouette of one dab as canvas-space points relative to the dab center, so
     // the on-canvas cursor shows what the next stamp will paint: pressure-sized
     // diameter, tilt-driven angle/squash/widening, per-tip roundness clamps, the
@@ -154,7 +199,8 @@ private:
     // adjusted luminance in 0..1. The level curve follows Photoshop's texture panel
     // (PhotoCraft Texture::level): brightness slider -150..150 (offset /255), contrast
     // -50..100 mapped to -1..1 with a reciprocal curve above neutral.
-    static float textureValue(const BrushSettings& b, float sampleX, float sampleY);
+    static float textureValue(const BrushTextureBitmap& tex, float brightness, float contrast,
+                              bool invert, float sampleX, float sampleY);
 
     static float sampleTipBox(const TipIntegralEntry& e, float fx, float fy,
     float halfW, float halfH);
@@ -183,6 +229,14 @@ private:
                       float pressure, float tiltX, float tiltY, bool alphaLock,
                       const ClipRect& clip, const TileTouchCallback& onTileTouch);
 
+    // Resolve one dab's parameters (see ResolvedDab). False when the dab
+    // paints nothing (zero alpha or fully clipped), matching stampDab's
+    // early-outs exactly, including RNG/counter side-effect order.
+    bool resolveDab(const BrushSettings& b, float cx, float cy, float pressure,
+                    float tiltX, float tiltY, bool alphaLock, const ClipRect& clip,
+                    float barrelRad, bool hasBarrel, float wheel, bool hasWheel,
+                    float sizeScale, ResolvedDab& out);
+
     float nextRand01() noexcept;
 
     bool active_ = false;
@@ -200,6 +254,7 @@ private:
     float strokeDist_ = 0.0f;  // smoothed travel distance so far (taper envelope)
     float curDist_ = 0.0f;     // travel distance of the dab being stamped
     uint32_t rngState_ = 123456789u;
+    DabSink dabSink_;          // when set, stampDab emits instead of rasterising
 };
 
 } // namespace canvas

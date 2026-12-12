@@ -9,6 +9,7 @@ void runBrushAbrTests();
 void runBrushSutTests();
 void runBrushProcreateCspTests();
 void runBrushCalibrationTests();
+void runBrushSinkTests();
 void runPersistenceTests();
 void runExportTests();
 
@@ -22,6 +23,7 @@ int main(int argc, char** argv) {
         {"brush_sut", runBrushSutTests},
         {"brush_procreate_csp", runBrushProcreateCspTests},
         {"brush_calibration", runBrushCalibrationTests},
+        {"brush_sink", runBrushSinkTests},
         {"persistence", runPersistenceTests},
         {"export", runExportTests}
     };
