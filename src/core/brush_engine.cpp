@@ -1,8 +1,17 @@
 #include "core/brush_engine.hpp"
+#include "core/parallel_for.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <vector>
 
 namespace canvas {
+
+namespace {
+// Paint order shared by all engines on the UI thread; the GPU uploader reads
+// it to prioritise fresh tiles when it cannot upload the whole backlog.
+std::atomic<uint64_t> gTilePaintSeq{0};
+} // namespace
 
 void BrushEngine::beginStroke(const StrokeSample& s)
 {
@@ -503,18 +512,59 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     if (ss == 4) { ssOff[0] = -0.375f; ssOff[1] = -0.125f; ssOff[2] = 0.125f; ssOff[3] = 0.375f; }
     const float ssInv = 1.0f / static_cast<float>(ss * ss);
 
+    // A large dab's bounding box is mostly empty corners. Tiles the dab disk
+    // cannot reach are skipped before allocation: each one otherwise costs a
+    // 512KB pixel allocation plus a GPU tile texture and a full-tile upload,
+    // which is what made huge brushes slow and stall the upload queue.
+    struct TileJob {
+        Tile* tile;
+        int32_t tileX0;
+        int32_t tileY0;
+        int32_t xStart;
+        int32_t xEnd;
+        int32_t yStart;
+        int32_t yEnd;
+    };
+    std::vector<TileJob> jobs;
+    jobs.reserve(static_cast<size_t>((maxTx - minTx + 1) * (maxTy - minTy + 1)));
+    const float reach = boundR + 1.0f;
     for (int32_t ty = minTy; ty <= maxTy; ++ty) {
         for (int32_t tx = minTx; tx <= maxTx; ++tx) {
+            const int32_t tileX0 = tx * kTileSize;
+            const int32_t tileY0 = ty * kTileSize;
+            const float nx = std::clamp(cx, static_cast<float>(tileX0),
+                                        static_cast<float>(tileX0 + kTileSize - 1));
+            const float ny = std::clamp(cy, static_cast<float>(tileY0),
+                                        static_cast<float>(tileY0 + kTileSize - 1));
+            const float ddx = cx - nx;
+            const float ddy = cy - ny;
+            if (ddx * ddx + ddy * ddy > reach * reach) continue;
+
             TileKey tk{tx, ty};
-            if (onTileTouch) onTileTouch(tk);
+            if (onTileTouch) onTileTouch(tk); // undo snapshot: serial, not thread-safe
             Tile& tile = grid.getOrCreateTile(tk);
 
-            int32_t tileX0 = tx * kTileSize;
-            int32_t tileY0 = ty * kTileSize;
-            int32_t xStart = std::max(minX, tileX0);
-            int32_t xEnd   = std::min(maxX, tileX0 + kTileSize - 1);
-            int32_t yStart = std::max(minY, tileY0);
-            int32_t yEnd   = std::min(maxY, tileY0 + kTileSize - 1);
+            const int32_t xStart = std::max(minX, tileX0);
+            const int32_t xEnd   = std::min(maxX, tileX0 + kTileSize - 1);
+            const int32_t yStart = std::max(minY, tileY0);
+            const int32_t yEnd   = std::min(maxY, tileY0 + kTileSize - 1);
+            if (xStart > xEnd || yStart > yEnd) continue;
+            jobs.push_back({&tile, tileX0, tileY0, xStart, xEnd, yStart, yEnd});
+        }
+    }
+
+    // Tiles are independent (own pixels, per-dab randomness already resolved,
+    // undo callbacks done above), so pixel loops run across hardware threads
+    // for large dabs and serially for small ones.
+    parallelForTiles(jobs.size(), [&](std::size_t jobIndex) {
+            const TileJob& job = jobs[jobIndex];
+            Tile& tile = *job.tile;
+            const int32_t tileX0 = job.tileX0;
+            const int32_t tileY0 = job.tileY0;
+            const int32_t xStart = job.xStart;
+            const int32_t xEnd = job.xEnd;
+            const int32_t yStart = job.yStart;
+            const int32_t yEnd = job.yEnd;
 
             bool modified = false;
             for (int32_t py = yStart; py <= yEnd; ++py) {
@@ -574,6 +624,16 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                     if (sa <= 0.0005f) continue;
 
                     int32_t lx = px - tileX0;
+                    // Empty destination fast path: SrcOver over fully
+                    // transparent pixels reduces to the source colour at
+                    // coverage sa (outA = sa). Skipping the half->float
+                    // unpack and the per-channel division is exact and is the
+                    // common case while a stroke covers fresh canvas.
+                    if (!b.eraser && !alphaLock && row[lx].a == 0) {
+                        row[lx] = RGBA16F::fromLinear(b.colorR, b.colorG, b.colorB, sa);
+                        modified = true;
+                        continue;
+                    }
                     float dr, dg, db, da;
                     row[lx].toLinear(dr, dg, db, da);
 
@@ -603,9 +663,9 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
             if (modified) {
                 tile.dirtyGPU = true;
                 tile.version++;
+                tile.touchedSeq = ++gTilePaintSeq;
             }
-        }
-    }
+    });
 
     stampDualTip(grid, b, cx, cy, pressure, tiltX, tiltY, alphaLock, clip, onTileTouch);
 }

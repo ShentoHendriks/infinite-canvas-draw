@@ -399,8 +399,18 @@ void GPURenderer::uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vect
     // Cap uploads per frame: a whole-project load can dirty thousands of tiles,
     // and staging all of them in one giant map invites driver chunk-cycling
     // corruption. The backlog drains over subsequent frames (versions stay
-    // dirty for deferred tiles); live strokes dirty far fewer than the cap.
-    if (dirty.size() > kUploadBatchTiles) dirty.resize(kUploadBatchTiles);
+    // dirty for deferred tiles). Over budget, upload the most recently painted
+    // tiles first: with a huge brush the backlog can outrun the cap, and
+    // prioritising by paint order keeps the stroke under the cursor current
+    // instead of dropping arbitrary squares (unordered_map order) that show
+    // stale content as blank patches.
+    if (dirty.size() > kUploadBatchTiles) {
+        std::partial_sort(dirty.begin(), dirty.begin() + kUploadBatchTiles, dirty.end(),
+                          [](const DirtyTile& a, const DirtyTile& b) {
+                              return a.tile->touchedSeq > b.tile->touchedSeq;
+                          });
+        dirty.resize(kUploadBatchTiles);
+    }
     if (!tileUploadTransfer_ || dirty.size() > tileUploadCapacityTiles_) return; // retry next frame
 
     const size_t tileBytes = static_cast<size_t>(kTilePixelCount) * sizeof(RGBA16F);

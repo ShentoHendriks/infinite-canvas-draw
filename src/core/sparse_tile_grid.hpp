@@ -14,6 +14,9 @@ namespace canvas {
 struct Tile {
     std::vector<RGBA16F> pixels;
     uint64_t version = 1;
+    // Monotonic paint order (brush_engine), so the GPU uploader can prioritise
+    // the tiles the user just touched when the per-frame budget is exceeded.
+    uint64_t touchedSeq = 0;
     bool dirtyGPU = true;
 
     Tile() : pixels(static_cast<size_t>(kTilePixelCount), RGBA16F{}) {}

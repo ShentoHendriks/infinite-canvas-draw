@@ -90,6 +90,12 @@ split). `StudioState` remains the single UI-state struct passed everywhere.
 - One CPU compositor is the source of truth for display, export and the
   eyedropper; the GPU fast path is limited to Normal/Multiply/Screen/Add
   without effects/clipping/solo (`blendModeIsGpuFast`).
+- Brush dabs stamp whole tiles independently, so large dabs run across
+  hardware threads (`core/parallel_for.hpp`); the undo `onTileTouch` callback
+  stays serial. Tiles outside the dab disk are never allocated, and the GPU
+  uploader caps at `kUploadBatchTiles` (128) per frame, newest `touchedSeq`
+  first, so a huge stroke cannot outrun the upload queue and leave blank
+  tile-sized holes.
 - The stb implementations live in exactly one TU each:
   `STB_IMAGE_IMPLEMENTATION` in `io/image_import.cpp`,
   `STB_IMAGE_WRITE_IMPLEMENTATION` in `io/image_export.cpp`.
