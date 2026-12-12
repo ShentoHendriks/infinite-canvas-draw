@@ -41,17 +41,6 @@ struct GPUTileKeyHash {
     }
 };
 
-// One dab of the live (uncommitted) stroke preview. Display-only: the CPU
-// brush engine still produces the pixels that are saved, exported and picked.
-struct StrokePreviewDab {
-    float x = 0.0f, y = 0.0f; // canvas-space centre
-    float radius = 1.0f;
-    float cosA = 1.0f, sinA = 0.0f; // brush angle (cos(-a), sin(-a))
-    float roundness = 1.0f;
-    float hardness = 0.0f;
-    float alpha = 1.0f;
-};
-
 class GPURenderer {
 public:
     GPURenderer() = default;
@@ -77,17 +66,6 @@ public:
     void releaseLayerTiles(uint64_t layerId);
     void clearAllTileTextures();
 
-    // Live stroke preview: dabs are drawn by the GPU immediately after the
-    // owning layer's tiles, so painting never waits for CPU stamping. Set once
-    // per frame while the pointer is down; clear when the stroke commits.
-    void setStrokePreview(std::vector<StrokePreviewDab> dabs, uint64_t layerId, bool eraser,
-                          float r, float g, float b);
-    void clearStrokePreview();
-    bool strokePreviewDrewLastFrame() const noexcept { return previewDrewLastFrame_; }
-    // False when the dab shaders/pipelines are unavailable; callers then fall
-    // back to immediate CPU stamping.
-    bool strokePreviewSupported() const noexcept { return dabPipeline_ != nullptr; }
-
     SDL_GPUTexture* uploadPreviewRGBA8(const uint8_t* rgba, int32_t w, int32_t h);
     void releasePreviewTexture();
 
@@ -103,9 +81,6 @@ private:
                               uint32_t numUniformBuffers);
 
     void uploadDirtyTiles(SDL_GPUCommandBuffer* cmdBuf, const std::vector<GPULayerView>& layers);
-    void uploadStrokePreview(SDL_GPUCommandBuffer* cmdBuf);
-    bool createDabPipelines(SDL_GPUShader* vs, SDL_GPUShader* fs);
-    void releaseStrokePreviewResources();
     bool saveTextureToBMP(SDL_GPUTexture* tex, uint32_t w, uint32_t h, const std::string& path);
 
     SDL_Window* window_ = nullptr;
@@ -117,23 +92,11 @@ private:
     std::string shaderDir_;
 
     SDL_GPUGraphicsPipeline* tilePipelines_[5] = {};
-    SDL_GPUGraphicsPipeline* dabPipeline_ = nullptr;       // premultiplied source-over
-    SDL_GPUGraphicsPipeline* dabErasePipeline_ = nullptr;  // destination-out
-    SDL_GPUBuffer* dabInstanceBuffer_ = nullptr;
-    SDL_GPUTransferBuffer* dabInstanceTransfer_ = nullptr;
-    uint32_t dabInstanceCapacity_ = 0; // instances the buffer can hold
-    std::vector<StrokePreviewDab> previewDabs_;
-    uint64_t previewLayerId_ = 0;
-    bool previewEraser_ = false;
-    float previewColor_[3] = {0.0f, 0.0f, 0.0f};
-    bool previewDrewLastFrame_ = false;
     SDL_GPUBuffer* quadVertexBuffer_ = nullptr;
     SDL_GPUSampler* tileSampler_ = nullptr;
     SDL_GPUTransferBuffer* tileUploadTransfer_ = nullptr;
-    // Per-frame upload budget in bytes. Dirty sub-rects are packed until this
-    // is reached; anything left stays dirty for the next frame. 32MB carries
-    // the changed rim + newly swept band of several maximum-size brush dabs.
-    static constexpr size_t kUploadBudgetBytes = 64u * 1024u * 1024u; // 128 whole tiles
+    size_t tileUploadCapacityTiles_ = 0; // tiles the staging buffer can hold
+    static constexpr size_t kUploadBatchTiles = 64; // max tiles uploaded per frame
     SDL_GPUTexture* previewTex_ = nullptr;
     int32_t previewTexW_ = 0;
     int32_t previewTexH_ = 0;

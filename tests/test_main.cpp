@@ -11,7 +11,6 @@ void runBrushProcreateCspTests();
 void runBrushCalibrationTests();
 void runPersistenceTests();
 void runExportTests();
-void runBrushLargeTests();
 
 int main(int argc, char** argv) {
     struct Suite { const char* name; void (*fn)(); };
@@ -24,8 +23,7 @@ int main(int argc, char** argv) {
         {"brush_procreate_csp", runBrushProcreateCspTests},
         {"brush_calibration", runBrushCalibrationTests},
         {"persistence", runPersistenceTests},
-        {"export", runExportTests},
-        {"brush_large", runBrushLargeTests}
+        {"export", runExportTests}
     };
     const char* filter = (argc > 1) ? argv[1] : nullptr;
     int ran = 0;

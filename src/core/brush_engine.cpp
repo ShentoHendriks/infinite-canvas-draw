@@ -1,17 +1,8 @@
 #include "core/brush_engine.hpp"
-#include "core/parallel_for.hpp"
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <vector>
 
 namespace canvas {
-
-namespace {
-// Paint order shared by all engines on the UI thread; the GPU uploader reads
-// it to prioritise fresh tiles when it cannot upload the whole backlog.
-std::atomic<uint64_t> gTilePaintSeq{0};
-} // namespace
 
 void BrushEngine::beginStroke(const StrokeSample& s)
 {
@@ -489,25 +480,6 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     int32_t minTy = floorDivTile(minY);
     int32_t maxTy = floorDivTile(maxY);
 
-    // Deferred (preview) mode: record this dab and its analytic geometry and
-    // stop before touching pixels. commitDeferredDabs replays it through this
-    // same function with deferral off.
-    if (deferDabs_) {
-        deferredDabs_.push_back({cx, cy, pressure, tiltX, tiltY, barrelRad, wheel,
-                                 sizeScale, curDist_, hasBarrel, hasWheel});
-        PreviewDab pd;
-        pd.x = cx;
-        pd.y = cy;
-        pd.radius = radius;
-        pd.cosA = cosA;
-        pd.sinA = sinA;
-        pd.roundness = roundness;
-        pd.hardness = std::clamp(b.hardness, 0.0f, 0.99f);
-        pd.alpha = effAlpha;
-        previewDabs_.push_back(pd);
-        return;
-    }
-
     float invR = 1.0f / radius;
     float hardness = std::clamp(b.hardness, 0.0f, 0.99f);
 
@@ -517,13 +489,10 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     // scale) rather than staircase aliasing. Small dabs need it most
     // (edge is a large fraction of the dab); huge smooth dabs gain
     // nothing. Custom tips already area-average on MINIFICATION via the
-    // summed-area table; on magnification they get S=2 coverage at small
-    // sizes only -- at 2000px the bilinear tip sample is already smooth
-    // across many canvas pixels, and 2x2 supersampling quadruples the
-    // cost of the largest dabs (32M tip samples for one HB Sketch dab).
+    // summed-area table; on magnification they get S=2 coverage too.
     int32_t ss = 1;
     if (hasCustomTip) {
-        ss = (tipIntegral || effSize > 64.0f) ? 1 : 2;
+        ss = tipIntegral ? 1 : 2;
     } else if (effSize <= 20.0f) {
         ss = 4;
     } else if (effSize <= 64.0f) {
@@ -534,59 +503,18 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     if (ss == 4) { ssOff[0] = -0.375f; ssOff[1] = -0.125f; ssOff[2] = 0.125f; ssOff[3] = 0.375f; }
     const float ssInv = 1.0f / static_cast<float>(ss * ss);
 
-    // A large dab's bounding box is mostly empty corners. Tiles the dab disk
-    // cannot reach are skipped before allocation: each one otherwise costs a
-    // 512KB pixel allocation plus a GPU tile texture and a full-tile upload,
-    // which is what made huge brushes slow and stall the upload queue.
-    struct TileJob {
-        Tile* tile;
-        int32_t tileX0;
-        int32_t tileY0;
-        int32_t xStart;
-        int32_t xEnd;
-        int32_t yStart;
-        int32_t yEnd;
-    };
-    std::vector<TileJob> jobs;
-    jobs.reserve(static_cast<size_t>((maxTx - minTx + 1) * (maxTy - minTy + 1)));
-    const float reach = boundR + 1.0f;
     for (int32_t ty = minTy; ty <= maxTy; ++ty) {
         for (int32_t tx = minTx; tx <= maxTx; ++tx) {
-            const int32_t tileX0 = tx * kTileSize;
-            const int32_t tileY0 = ty * kTileSize;
-            const float nx = std::clamp(cx, static_cast<float>(tileX0),
-                                        static_cast<float>(tileX0 + kTileSize - 1));
-            const float ny = std::clamp(cy, static_cast<float>(tileY0),
-                                        static_cast<float>(tileY0 + kTileSize - 1));
-            const float ddx = cx - nx;
-            const float ddy = cy - ny;
-            if (ddx * ddx + ddy * ddy > reach * reach) continue;
-
             TileKey tk{tx, ty};
-            if (onTileTouch) onTileTouch(tk); // undo snapshot: serial, not thread-safe
+            if (onTileTouch) onTileTouch(tk);
             Tile& tile = grid.getOrCreateTile(tk);
 
-            const int32_t xStart = std::max(minX, tileX0);
-            const int32_t xEnd   = std::min(maxX, tileX0 + kTileSize - 1);
-            const int32_t yStart = std::max(minY, tileY0);
-            const int32_t yEnd   = std::min(maxY, tileY0 + kTileSize - 1);
-            if (xStart > xEnd || yStart > yEnd) continue;
-            jobs.push_back({&tile, tileX0, tileY0, xStart, xEnd, yStart, yEnd});
-        }
-    }
-
-    // Tiles are independent (own pixels, per-dab randomness already resolved,
-    // undo callbacks done above), so pixel loops run across hardware threads
-    // for large dabs and serially for small ones.
-    parallelForTiles(jobs.size(), [&](std::size_t jobIndex) {
-            const TileJob& job = jobs[jobIndex];
-            Tile& tile = *job.tile;
-            const int32_t tileX0 = job.tileX0;
-            const int32_t tileY0 = job.tileY0;
-            const int32_t xStart = job.xStart;
-            const int32_t xEnd = job.xEnd;
-            const int32_t yStart = job.yStart;
-            const int32_t yEnd = job.yEnd;
+            int32_t tileX0 = tx * kTileSize;
+            int32_t tileY0 = ty * kTileSize;
+            int32_t xStart = std::max(minX, tileX0);
+            int32_t xEnd   = std::min(maxX, tileX0 + kTileSize - 1);
+            int32_t yStart = std::max(minY, tileY0);
+            int32_t yEnd   = std::min(maxY, tileY0 + kTileSize - 1);
 
             bool modified = false;
             for (int32_t py = yStart; py <= yEnd; ++py) {
@@ -600,6 +528,7 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                             const float dx = (static_cast<float>(px) + 0.5f + ssOff[si]) - cx;
                             const float rx = (dx * cosA - dy * sinA) * invR;
                             const float ry = ((dx * sinA + dy * cosA) / roundness) * invR;
+                            const float dist = std::sqrt(rx * rx + ry * ry);
                             float mask;
                             if (hasCustomTip) {
                                 // Aspect-preserved tip mapping: valid only inside the
@@ -618,10 +547,6 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                                     mask = sampleCustomTipAlpha(tip, rx * tipAspectX, ry * tipAspectY);
                                 }
                             } else {
-                                // Only analytic tips need the radial distance;
-                                // computing sqrt per sample on the custom-tip
-                                // path was pure waste at large sizes.
-                                const float dist = std::sqrt(rx * rx + ry * ry);
                                 if (dist >= maxDist) continue;
                                 mask = evalTipMask(b.tip, rx, ry, dist, hardness, pCurved, px, py,
                                                    ssOff[si], ssOff[sj]);
@@ -649,60 +574,38 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
                     if (sa <= 0.0005f) continue;
 
                     int32_t lx = px - tileX0;
-                    // Empty destination fast path: SrcOver over fully
-                    // transparent pixels reduces to the source colour at
-                    // coverage sa (outA = sa). Skipping the half->float
-                    // unpack and the per-channel division is exact and is the
-                    // common case while a stroke covers fresh canvas.
-                    RGBA16F out = row[lx];
-                    bool wrote = false;
-                    if (!b.eraser && !alphaLock && row[lx].a == 0) {
-                        out = RGBA16F::fromLinear(b.colorR, b.colorG, b.colorB, sa);
-                        wrote = true;
-                    } else {
-                        float dr, dg, db, da;
-                        row[lx].toLinear(dr, dg, db, da);
+                    float dr, dg, db, da;
+                    row[lx].toLinear(dr, dg, db, da);
 
-                        if (b.eraser) {
-                            if (alphaLock) continue; // Alpha lock prevents erasing alpha
-                            out = RGBA16F::fromLinear(dr, dg, db, da * (1.0f - sa));
-                            wrote = true;
-                        } else if (alphaLock) {
-                            if (da <= 0.0001f) continue;
-                            out = RGBA16F::fromLinear(b.colorR * sa + dr * (1.0f - sa),
-                                                      b.colorG * sa + dg * (1.0f - sa),
-                                                      b.colorB * sa + db * (1.0f - sa), da);
-                            wrote = true;
-                        } else {
-                            // Porter-Duff SrcOver in linear space
-                            float outA = sa + da * (1.0f - sa);
-                            if (outA > 0.0001f) {
-                                out = RGBA16F::fromLinear(
-                                    (b.colorR * sa + dr * da * (1.0f - sa)) / outA,
-                                    (b.colorG * sa + dg * da * (1.0f - sa)) / outA,
-                                    (b.colorB * sa + db * da * (1.0f - sa)) / outA, outA);
-                                wrote = true;
-                            }
+                    if (b.eraser) {
+                        if (alphaLock) continue; // Alpha lock prevents erasing alpha
+                        float newA = da * (1.0f - sa);
+                        row[lx] = RGBA16F::fromLinear(dr, dg, db, newA);
+                    } else if (alphaLock) {
+                        if (da <= 0.0001f) continue;
+                        float outR = b.colorR * sa + dr * (1.0f - sa);
+                        float outG = b.colorG * sa + dg * (1.0f - sa);
+                        float outB = b.colorB * sa + db * (1.0f - sa);
+                        row[lx] = RGBA16F::fromLinear(outR, outG, outB, da);
+                    } else {
+                        // Porter-Duff SrcOver in linear space
+                        float outA = sa + da * (1.0f - sa);
+                        if (outA > 0.0001f) {
+                            float outR = (b.colorR * sa + dr * da * (1.0f - sa)) / outA;
+                            float outG = (b.colorG * sa + dg * da * (1.0f - sa)) / outA;
+                            float outB = (b.colorB * sa + db * da * (1.0f - sa)) / outA;
+                            row[lx] = RGBA16F::fromLinear(outR, outG, outB, outA);
                         }
                     }
-                    // Only a real change dirties the tile. An opaque stroke
-                    // re-covers its whole disk on every dab, but the saturated
-                    // interior evaluates to the identical half-float bits, so
-                    // skipping the write keeps huge strokes from re-dirtying
-                    // ~120 tiles per dab (the upload backlog that showed up as
-                    // stale lighter rectangles on the canvas).
-                    if (wrote && !(out == row[lx])) {
-                        row[lx] = out;
-                        modified = true;
-                    }
+                    modified = true;
                 }
             }
             if (modified) {
                 tile.dirtyGPU = true;
                 tile.version++;
-                tile.touchedSeq = ++gTilePaintSeq;
             }
-    });
+        }
+    }
 
     stampDualTip(grid, b, cx, cy, pressure, tiltX, tiltY, alphaLock, clip, onTileTouch);
 }
@@ -786,37 +689,6 @@ void BrushEngine::strokeTo(SparseTileGrid& grid,
     lastSampleX_ = smoothX_;
     lastSampleY_ = smoothY_;
     lastPressure_ = clampedP;
-}
-
-void BrushEngine::beginDeferredStroke() {
-    deferDabs_ = true;
-    deferredDabs_.clear();
-    previewDabs_.clear();
-    commitCursor_ = 0;
-}
-
-size_t BrushEngine::commitDeferredDabs(SparseTileGrid& grid, const BrushSettings& b,
-                                       bool alphaLock, const ClipRect& clip,
-                                       const TileTouchCallback& onTileTouch, size_t maxDabs) {
-    const bool saved = deferDabs_;
-    deferDabs_ = false;
-    size_t committed = 0;
-    while (commitCursor_ < deferredDabs_.size() && committed < maxDabs) {
-        const DabRecord& r = deferredDabs_[commitCursor_++];
-        curDist_ = r.dist; // preserve stroke-start taper position
-        stampDab(grid, b, r.x, r.y, r.pressure, r.tiltX, r.tiltY, alphaLock, clip, onTileTouch,
-                 r.barrelRad, r.hasBarrel, r.wheel, r.hasWheel, r.sizeScale);
-        ++committed;
-    }
-    deferDabs_ = saved;
-    return committed;
-}
-
-void BrushEngine::endDeferredStroke() {
-    deferDabs_ = false;
-    deferredDabs_.clear();
-    previewDabs_.clear();
-    commitCursor_ = 0;
 }
 
 void BrushEngine::stampPendingDab(const PendingDab& pd, float sizeScale)

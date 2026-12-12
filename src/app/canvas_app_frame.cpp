@@ -45,7 +45,7 @@ Uint64 CanvasApp::updateBeforeFrame() {
     // nothing changed or while a pointer gesture is active, so it never stalls a stroke.
     if (captureDir.empty()) {
         autosaveAccum += dt;
-        if (autosaveAccum >= 60.0 && !pointerBusy && !wetCommitPending &&
+        if (autosaveAccum >= 60.0 && !pointerBusy &&
             doc.revision() != lastAutosaveRevision &&
             !hasLiftedSelection && !isMovingSelection && !isScalingSelection &&
             xformFrameId == 0) {
@@ -194,45 +194,6 @@ void CanvasApp::presentFrame() {
         }
         uploadPtr = &uploadLayers;
     }
-    // Live stroke preview: drawn by the GPU while the dabs are still only
-    // recorded. Also drains a pending commit a few dabs per frame after the
-    // pointer lifts, so release never freezes on a long huge-brush stroke.
-    if (wetCommitPending && doc.hasActiveLayer()) {
-        canvas::BrushSettings effBrush = state.brush;
-        if (penEraserTipActive) effBrush.eraser = true;
-        canvas::Layer& layer = doc.activeLayer();
-        canvas::ClipRect clip = doc.activeClipRect();
-        auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
-        brushEngine.commitDeferredDabs(layer.grid, effBrush, layer.alphaLock, clip, onTouch, 2);
-        if (brushEngine.pendingDeferredDabs() == 0) {
-            wetCommitPending = false;
-            brushEngine.endDeferredStroke();
-            renderer.clearStrokePreview();
-            doc.commitTransaction();
-            doc.markAllCompositeDirty();
-        }
-    }
-    if (brushEngine.deferringDabs() && doc.hasActiveLayer()) {
-        std::vector<canvas::StrokePreviewDab> dabs;
-        const auto& src = brushEngine.previewDabs();
-        dabs.reserve(src.size());
-        for (const auto& p : src) {
-            canvas::StrokePreviewDab d;
-            d.x = p.x;
-            d.y = p.y;
-            d.radius = p.radius;
-            d.cosA = p.cosA;
-            d.sinA = p.sinA;
-            d.roundness = p.roundness;
-            d.hardness = p.hardness;
-            d.alpha = p.alpha;
-            dabs.push_back(d);
-        }
-        const canvas::BrushSettings& b = state.brush;
-        renderer.setStrokePreview(std::move(dabs), doc.activeLayer().id,
-                                  b.eraser || penEraserTipActive, b.colorR, b.colorG, b.colorB);
-    }
-
     renderer.renderFrame(window, state.camera, layers, bgRGBA, capturePath, uploadPtr);
 }
 
