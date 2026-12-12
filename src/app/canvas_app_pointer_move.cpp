@@ -190,10 +190,19 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
         if (isPainting) {
             isPainting = false;
             brushEngine.endStroke();
+            // Deferred stroke: replay the recorded dabs into the real tiles.
+            // Spread over frames when the queue is long; the preview stays on
+            // screen until it is fully committed, so nothing pops.
+            if (brushEngine.deferringDabs() && brushEngine.pendingDeferredDabs() > 0) {
+                wetCommitPending = true;
+            } else {
+                brushEngine.endDeferredStroke();
+                renderer.clearStrokePreview();
+            }
             if (!state.brush.eraser && !penEraserTipActive) {
                 state.recordColorHistory(state.colorSRGB);
             }
-            doc.commitTransaction();
+            if (!wetCommitPending) doc.commitTransaction();
             // Live calibration: refine anchors from this stroke's raw
             // pressure distribution (rate-limited inside the algorithm).
             // Skipped entirely after an explicit reset (opt-out latch) so a
@@ -413,7 +422,7 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
     if (isMiddleButton || isPanning) {
         isPanning = false;
     }
-    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+    pointerBusy = isPainting || wetCommitPending || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
 }
 
 } // namespace canvas::app

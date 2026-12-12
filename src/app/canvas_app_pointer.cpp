@@ -35,6 +35,22 @@ void CanvasApp::stampWithSymmetry(const canvas::StrokeSample& s, bool isFirst)
     canvas::BrushSettings effBrush = state.brush;
     if (penEraserTipActive) effBrush.eraser = true;
     auto onTouch = [&](const canvas::TileKey& tk) { doc.snapshotTileBeforeEdit(tk); };
+    // A new stroke must not start while the previous one is still being
+    // committed: finish that commit now so its undo transaction closes first.
+    if (isFirst && wetCommitPending) {
+        while (brushEngine.commitDeferredDabs(layer.grid, effBrush, layer.alphaLock, clip,
+                                              onTouch, 8) > 0) {
+        }
+        wetCommitPending = false;
+        brushEngine.endDeferredStroke();
+        renderer.clearStrokePreview();
+        doc.commitTransaction();
+    }
+    // Preview-supported strokes record dabs instead of rasterising them; the
+    // GPU draws the stroke this frame and the dabs are committed on release.
+    if (isFirst && renderer.strokePreviewSupported()) {
+        brushEngine.beginDeferredStroke();
+    }
     if (state.symmetry.mode == canvas::SymmetryMode::None) {
         if (isFirst) {
             brushEngine.beginStroke(s);
@@ -119,7 +135,7 @@ void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool
             beginShapeDrag(cp);
         }
     }
-    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+    pointerBusy = isPainting || wetCommitPending || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
 }
 
 void CanvasApp::beginBrushStroke(const canvas::Vec2& cp)

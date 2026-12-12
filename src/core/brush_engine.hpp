@@ -104,6 +104,37 @@ public:
     const ClipRect& clip,
     const TileTouchCallback& onTileTouch = nullptr);
 
+    // --- Live-stroke deferral (GPU preview) ---
+    // While deferring, stampDab records the dab and its preview geometry
+    // instead of touching the grid, so painting never blocks on CPU
+    // rasterisation. commitDeferredDabs replays them through the normal
+    // stamping path, which keeps the document authoritative for display,
+    // export and the eyedropper.
+    struct DabRecord {
+        float x = 0.0f, y = 0.0f, pressure = 1.0f, tiltX = 0.0f, tiltY = 0.0f;
+        float barrelRad = 0.0f, wheel = 0.0f, sizeScale = 1.0f, dist = 0.0f;
+        bool hasBarrel = false, hasWheel = false;
+    };
+    // Analytic dab geometry for the renderer (radius in canvas px, cosA/sinA
+    // encode the brush angle like stampDab does).
+    struct PreviewDab {
+        float x = 0.0f, y = 0.0f, radius = 1.0f;
+        float cosA = 1.0f, sinA = 0.0f;
+        float roundness = 1.0f, hardness = 0.0f, alpha = 1.0f;
+    };
+
+    void beginDeferredStroke();
+    [[nodiscard]] bool deferringDabs() const noexcept { return deferDabs_; }
+    [[nodiscard]] const std::vector<PreviewDab>& previewDabs() const noexcept { return previewDabs_; }
+    [[nodiscard]] size_t pendingDeferredDabs() const noexcept {
+        return deferredDabs_.size() - commitCursor_;
+    }
+    // Replays up to maxDabs queued dabs; returns how many were committed.
+    size_t commitDeferredDabs(SparseTileGrid& grid, const BrushSettings& b, bool alphaLock,
+                              const ClipRect& clip, const TileTouchCallback& onTileTouch,
+                              size_t maxDabs);
+    void endDeferredStroke();
+
 private:
     // One queued dab for stroke-end taper: stamped once taperOutPx of travel has
     // passed it (full size guaranteed) or at endStroke with its true remaining
@@ -120,6 +151,11 @@ private:
     bool pendingAlphaLock_ = false;
     ClipRect pendingClip_{};
     TileTouchCallback pendingTouch_;
+
+    bool deferDabs_ = false;
+    std::vector<DabRecord> deferredDabs_;
+    std::vector<PreviewDab> previewDabs_;
+    size_t commitCursor_ = 0;
 
     void stampPendingDab(const PendingDab& pd, float sizeScale);
 

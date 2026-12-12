@@ -160,6 +160,9 @@ private:
     Uint64 lastPenEventNs = 0;
     canvas::Vec2 lastPointerScreen{0.0f, 0.0f};
     bool pointerBusy = false;
+    // Deferred (preview) stroke commit state: dabs are replayed into the tiles
+    // over a few frames after the pointer lifts, keeping the release smooth.
+    bool wetCommitPending = false;
     int captureFrame = 0;
     double autosaveAccum = 0.0;
     Uint64 lastTick = SDL_GetTicksNS();

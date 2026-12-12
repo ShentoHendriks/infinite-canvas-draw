@@ -81,4 +81,59 @@ void runBrushLargeTests() {
         CHECK(std::fabs(r - 0.25f) < 0.002f && a > 0.99f,
               "Repainting over opaque colour stays stable");
     }
+
+    // Deferred (preview) strokes must commit to exactly the same pixels as
+    // immediate stamping, so the preview can never change the document.
+    {
+        auto checksum = [](const Document& d) {
+            uint64_t h = 1469598103934665603ULL;
+            for (const auto& [tk, t] : d.activeLayer().grid.tiles()) {
+                (void)tk;
+                for (const auto& px : t->pixels) {
+                    h ^= px.r; h *= 1099511628211ULL;
+                    h ^= px.g; h *= 1099511628211ULL;
+                    h ^= px.b; h *= 1099511628211ULL;
+                    h ^= px.a; h *= 1099511628211ULL;
+                }
+            }
+            return h;
+        };
+        auto runStroke = [&](bool deferred) {
+            Document d;
+            BrushEngine e;
+            BrushSettings bs;
+            bs.tip = BrushTipKind::SoftRound;
+            bs.size = 180.0f;
+            bs.spacing = 0.25f;
+            bs.opacity = 0.9f;
+            bs.flow = 0.6f;
+            bs.sizeJitter = 0.0f;
+            bs.scatter = 0.0f;
+            bs.randomRotation = 0.0f;
+            bs.stabilizer = 0.0f;
+            if (deferred) e.beginDeferredStroke();
+            for (int i = 0; i <= 40; ++i) {
+                const float t = static_cast<float>(i) / 40.0f;
+                StrokeSample s{-300.0f + t * 600.0f, 40.0f * std::sin(t * 6.28f), 1.0f, 0.0f, 0.0f};
+                if (i == 0) e.beginStroke(s);
+                e.strokeTo(d.activeLayer().grid, bs, s, false, ClipRect{});
+            }
+            e.endStroke();
+            if (deferred) {
+                const size_t pending = e.pendingDeferredDabs();
+                CHECK(pending > 0, "Deferred stroke recorded dabs");
+                CHECK(e.previewDabs().size() == pending,
+                      "One preview dab per recorded dab");
+                while (e.commitDeferredDabs(d.activeLayer().grid, bs, false, ClipRect{}, nullptr,
+                                            7) > 0) {
+                }
+                CHECK(e.pendingDeferredDabs() == 0, "Deferred stroke fully commits");
+                e.endDeferredStroke();
+            }
+            return checksum(d);
+        };
+        const uint64_t immediate = runStroke(false);
+        const uint64_t deferred = runStroke(true);
+        CHECK(deferred == immediate, "Deferred commit matches immediate stamping bit-for-bit");
+    }
 }

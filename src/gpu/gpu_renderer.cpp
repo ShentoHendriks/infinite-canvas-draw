@@ -39,6 +39,36 @@ struct alignas(16) TileFragUniforms {
     float pad[2];
 };
 
+// Matches shaders/dab_quad.vert.hlsl `DabUniforms` (camera only; dab data is
+// per-instance). 32 bytes, 16-byte multiple as cbuffers require.
+struct DabVertUniforms {
+    float viewportSize[2];
+    float camPos[2];
+    float zoom;
+    float cosRot;
+    float sinRot;
+    float flipX;
+    float flipY;
+};
+
+// Matches shaders/dab_quad.frag.hlsl `DabFragUniforms`.
+struct alignas(16) DabFragUniforms {
+    float color[3];
+    float pad;
+};
+
+// Per-instance dab data; layout must match the pipeline's instance attributes.
+struct alignas(4) DabInstance {
+    float center[2];
+    float radius;
+    float cosA;
+    float sinA;
+    float roundness;
+    float hardness;
+    float alpha;
+};
+static_assert(sizeof(DabInstance) == 32, "dab instance layout must stay 32 bytes");
+
 std::vector<uint8_t> readBinaryFile(const std::string& path) {
     std::ifstream f(path, std::ios::binary | std::ios::ate);
     if (!f) return {};
@@ -239,6 +269,21 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
         return false;
     }
 
+    // Live stroke preview pipelines (paint + eraser).
+    {
+        SDL_GPUShader* dabVs = loadShader("dab_quad.vert", SDL_GPU_SHADERSTAGE_VERTEX, 0, 1);
+        SDL_GPUShader* dabFs = loadShader("dab_quad.frag", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 1);
+        if (dabVs && dabFs) {
+            if (!createDabPipelines(dabVs, dabFs)) {
+                std::fprintf(stderr, "dab pipeline creation failed: %s\n", SDL_GetError());
+            }
+        } else {
+            std::fprintf(stderr, "dab shaders unavailable; stroke preview disabled\n");
+        }
+        if (dabVs) SDL_ReleaseGPUShader(device_, dabVs);
+        if (dabFs) SDL_ReleaseGPUShader(device_, dabFs);
+    }
+
     // Initialize Dear ImGui SDL3 + SDL_GPU3 backends
     ImGui_ImplSDL3_InitForSDLGPU(window_);
     // Prevent Win32 SetCapture during pen strokes (breaks WM_POINTERCAPTURECHANGED & causes flicker/jumps)
@@ -256,6 +301,166 @@ bool GPURenderer::init(SDL_Window* window, const std::string& shaderDir) {
     return true;
 }
 
+bool GPURenderer::createDabPipelines(SDL_GPUShader* vs, SDL_GPUShader* fs) {
+    SDL_GPUVertexBufferDescription vbDesc[2]{};
+    vbDesc[0].slot = 0;
+    vbDesc[0].pitch = sizeof(QuadVertex);
+    vbDesc[0].input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+    vbDesc[1].slot = 1;
+    vbDesc[1].pitch = sizeof(DabInstance);
+    vbDesc[1].input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
+
+    SDL_GPUVertexAttribute attrs[9]{};
+    attrs[0].location = 0; // quad corner
+    attrs[0].buffer_slot = 0;
+    attrs[0].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attrs[0].offset = 0;
+    attrs[1].location = 1; // quad uv (unused by the dab shader)
+    attrs[1].buffer_slot = 0;
+    attrs[1].format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
+    attrs[1].offset = sizeof(float) * 2;
+    const SDL_GPUVertexElementFormat instFormat[7] = {
+        SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
+        SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
+        SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,
+        SDL_GPU_VERTEXELEMENTFORMAT_FLOAT};
+    // Offsets follow DabInstance: center(2), radius, cosA, sinA, roundness,
+    // hardness, alpha.
+    static const Uint32 instOffset[7] = {0u, 8u, 12u, 16u, 20u, 24u, 28u};
+    for (int i = 0; i < 7; ++i) {
+        attrs[2 + i].location = static_cast<Uint32>(2 + i);
+        attrs[2 + i].buffer_slot = 1;
+        attrs[2 + i].format = instFormat[i];
+        attrs[2 + i].offset = instOffset[i];
+    }
+
+    SDL_GPUColorTargetDescription colorTarget{};
+    colorTarget.format = swapchainFormat_;
+    colorTarget.blend_state.enable_blend = true;
+    colorTarget.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+    colorTarget.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+
+    SDL_GPUGraphicsPipelineCreateInfo pipeInfo{};
+    pipeInfo.vertex_shader = vs;
+    pipeInfo.fragment_shader = fs;
+    pipeInfo.vertex_input_state.vertex_buffer_descriptions = vbDesc;
+    pipeInfo.vertex_input_state.num_vertex_buffers = 2;
+    pipeInfo.vertex_input_state.vertex_attributes = attrs;
+    pipeInfo.vertex_input_state.num_vertex_attributes = 9;
+    pipeInfo.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pipeInfo.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+    pipeInfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+    pipeInfo.target_info.color_target_descriptions = &colorTarget;
+    pipeInfo.target_info.num_color_targets = 1;
+
+    // Paint: premultiplied source-over, matching the tile pipeline.
+    colorTarget.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    colorTarget.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    colorTarget.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+    colorTarget.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    dabPipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pipeInfo);
+
+    // Eraser: destination-out, so the preview subtracts exactly like the CPU
+    // eraser (dst = dst * (1 - srcA)).
+    colorTarget.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    colorTarget.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    colorTarget.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO;
+    colorTarget.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+    dabErasePipeline_ = SDL_CreateGPUGraphicsPipeline(device_, &pipeInfo);
+
+    return dabPipeline_ != nullptr && dabErasePipeline_ != nullptr;
+}
+
+void GPURenderer::setStrokePreview(std::vector<StrokePreviewDab> dabs, uint64_t layerId,
+                                   bool eraser, float r, float g, float b) {
+    previewDabs_ = std::move(dabs);
+    previewLayerId_ = layerId;
+    previewEraser_ = eraser;
+    previewColor_[0] = r;
+    previewColor_[1] = g;
+    previewColor_[2] = b;
+}
+
+void GPURenderer::clearStrokePreview() {
+    previewDabs_.clear();
+    previewDrewLastFrame_ = false;
+}
+
+void GPURenderer::releaseStrokePreviewResources() {
+    if (dabInstanceBuffer_) {
+        SDL_ReleaseGPUBuffer(device_, dabInstanceBuffer_);
+        dabInstanceBuffer_ = nullptr;
+    }
+    if (dabInstanceTransfer_) {
+        SDL_ReleaseGPUTransferBuffer(device_, dabInstanceTransfer_);
+        dabInstanceTransfer_ = nullptr;
+    }
+    dabInstanceCapacity_ = 0;
+    if (dabPipeline_) {
+        SDL_ReleaseGPUGraphicsPipeline(device_, dabPipeline_);
+        dabPipeline_ = nullptr;
+    }
+    if (dabErasePipeline_) {
+        SDL_ReleaseGPUGraphicsPipeline(device_, dabErasePipeline_);
+        dabErasePipeline_ = nullptr;
+    }
+}
+
+void GPURenderer::uploadStrokePreview(SDL_GPUCommandBuffer* cmdBuf) {
+    previewDrewLastFrame_ = false;
+    if (previewDabs_.empty() || !dabPipeline_ || !cmdBuf) return;
+
+    const uint32_t needed = static_cast<uint32_t>(previewDabs_.size());
+    if (needed > dabInstanceCapacity_) {
+        // Grow only the buffers; the pipelines are weight-independent.
+        if (dabInstanceBuffer_) SDL_ReleaseGPUBuffer(device_, dabInstanceBuffer_);
+        if (dabInstanceTransfer_) SDL_ReleaseGPUTransferBuffer(device_, dabInstanceTransfer_);
+        dabInstanceBuffer_ = nullptr;
+        dabInstanceTransfer_ = nullptr;
+        uint32_t cap = 256;
+        while (cap < needed) cap *= 2;
+        SDL_GPUBufferCreateInfo bi{};
+        bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        bi.size = cap * sizeof(DabInstance);
+        dabInstanceBuffer_ = SDL_CreateGPUBuffer(device_, &bi);
+        SDL_GPUTransferBufferCreateInfo ti{};
+        ti.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        ti.size = bi.size;
+        dabInstanceTransfer_ = SDL_CreateGPUTransferBuffer(device_, &ti);
+        dabInstanceCapacity_ = cap;
+    }
+    if (!dabInstanceBuffer_ || !dabInstanceTransfer_) return;
+
+    auto* mapped = static_cast<DabInstance*>(
+        SDL_MapGPUTransferBuffer(device_, dabInstanceTransfer_, true));
+    if (!mapped) return;
+    for (uint32_t i = 0; i < needed; ++i) {
+        const StrokePreviewDab& d = previewDabs_[i];
+        DabInstance& out = mapped[i];
+        out.center[0] = d.x;
+        out.center[1] = d.y;
+        out.radius = d.radius;
+        out.cosA = d.cosA;
+        out.sinA = d.sinA;
+        out.roundness = d.roundness;
+        out.hardness = d.hardness;
+        out.alpha = d.alpha;
+    }
+    SDL_UnmapGPUTransferBuffer(device_, dabInstanceTransfer_);
+
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmdBuf);
+    SDL_GPUTransferBufferLocation src{};
+    src.transfer_buffer = dabInstanceTransfer_;
+    src.offset = 0;
+    SDL_GPUBufferRegion dst{};
+    dst.buffer = dabInstanceBuffer_;
+    dst.offset = 0;
+    dst.size = needed * sizeof(DabInstance);
+    SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+    SDL_EndGPUCopyPass(copy);
+    previewDrewLastFrame_ = true;
+}
+
 void GPURenderer::shutdown() {
     if (!device_) return;
     SDL_WaitForGPUIdle(device_);
@@ -266,6 +471,7 @@ void GPURenderer::shutdown() {
     }
     clearAllTileTextures();
     releasePreviewTexture();
+    releaseStrokePreviewResources();
     for (auto*& pipeline : tilePipelines_) {
         if (pipeline) { SDL_ReleaseGPUGraphicsPipeline(device_, pipeline); pipeline = nullptr; }
     }
@@ -555,6 +761,7 @@ bool GPURenderer::renderFrame(SDL_Window* window,
     } else {
         uploadDirtyTiles(cmdBuf, layers);
     }
+    uploadStrokePreview(cmdBuf);
 
     // Prepare ImGui draw data before render pass
     if (drawData) {
@@ -642,6 +849,42 @@ bool GPURenderer::renderFrame(SDL_Window* window,
             SDL_BindGPUFragmentSamplers(pass, 0, &tsBind, 1);
 
             SDL_DrawGPUPrimitives(pass, 6, 1, 0, 0);
+        }
+
+        // Live stroke preview for this layer: drawn right after its tiles so
+        // layers above still cover it. Never written back to the document.
+        if (!previewDabs_.empty() && previewLayerId_ == lv.layerId && previewDrewLastFrame_ &&
+            dabInstanceBuffer_) {
+            SDL_GPUGraphicsPipeline* previewPipe =
+                previewEraser_ && dabErasePipeline_ ? dabErasePipeline_ : dabPipeline_;
+            if (previewPipe) {
+                DabVertUniforms dvu{};
+                dvu.viewportSize[0] = vpW;
+                dvu.viewportSize[1] = vpH;
+                dvu.camPos[0] = cam.x;
+                dvu.camPos[1] = cam.y;
+                dvu.zoom = cam.physicalScale();
+                dvu.cosRot = cosR;
+                dvu.sinRot = sinR;
+                dvu.flipX = cam.flipX ? -1.0f : 1.0f;
+                dvu.flipY = cam.flipY ? -1.0f : 1.0f;
+                SDL_PushGPUVertexUniformData(cmdBuf, 0, &dvu, sizeof(dvu));
+
+                DabFragUniforms dfu{};
+                dfu.color[0] = previewColor_[0];
+                dfu.color[1] = previewColor_[1];
+                dfu.color[2] = previewColor_[2];
+                SDL_PushGPUFragmentUniformData(cmdBuf, 0, &dfu, sizeof(dfu));
+
+                SDL_BindGPUGraphicsPipeline(pass, previewPipe);
+                SDL_GPUBufferBinding binds[2]{};
+                binds[0].buffer = quadVertexBuffer_;
+                binds[0].offset = 0;
+                binds[1].buffer = dabInstanceBuffer_;
+                binds[1].offset = 0;
+                SDL_BindGPUVertexBuffers(pass, 0, binds, 2);
+                SDL_DrawGPUPrimitives(pass, 6, static_cast<Uint32>(previewDabs_.size()), 0, 0);
+            }
         }
     }
 

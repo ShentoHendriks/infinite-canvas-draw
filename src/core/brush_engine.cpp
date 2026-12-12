@@ -489,6 +489,25 @@ void BrushEngine::stampDab(SparseTileGrid& grid,
     int32_t minTy = floorDivTile(minY);
     int32_t maxTy = floorDivTile(maxY);
 
+    // Deferred (preview) mode: record this dab and its analytic geometry and
+    // stop before touching pixels. commitDeferredDabs replays it through this
+    // same function with deferral off.
+    if (deferDabs_) {
+        deferredDabs_.push_back({cx, cy, pressure, tiltX, tiltY, barrelRad, wheel,
+                                 sizeScale, curDist_, hasBarrel, hasWheel});
+        PreviewDab pd;
+        pd.x = cx;
+        pd.y = cy;
+        pd.radius = radius;
+        pd.cosA = cosA;
+        pd.sinA = sinA;
+        pd.roundness = roundness;
+        pd.hardness = std::clamp(b.hardness, 0.0f, 0.99f);
+        pd.alpha = effAlpha;
+        previewDabs_.push_back(pd);
+        return;
+    }
+
     float invR = 1.0f / radius;
     float hardness = std::clamp(b.hardness, 0.0f, 0.99f);
 
@@ -761,6 +780,37 @@ void BrushEngine::strokeTo(SparseTileGrid& grid,
     lastSampleX_ = smoothX_;
     lastSampleY_ = smoothY_;
     lastPressure_ = clampedP;
+}
+
+void BrushEngine::beginDeferredStroke() {
+    deferDabs_ = true;
+    deferredDabs_.clear();
+    previewDabs_.clear();
+    commitCursor_ = 0;
+}
+
+size_t BrushEngine::commitDeferredDabs(SparseTileGrid& grid, const BrushSettings& b,
+                                       bool alphaLock, const ClipRect& clip,
+                                       const TileTouchCallback& onTileTouch, size_t maxDabs) {
+    const bool saved = deferDabs_;
+    deferDabs_ = false;
+    size_t committed = 0;
+    while (commitCursor_ < deferredDabs_.size() && committed < maxDabs) {
+        const DabRecord& r = deferredDabs_[commitCursor_++];
+        curDist_ = r.dist; // preserve stroke-start taper position
+        stampDab(grid, b, r.x, r.y, r.pressure, r.tiltX, r.tiltY, alphaLock, clip, onTileTouch,
+                 r.barrelRad, r.hasBarrel, r.wheel, r.hasWheel, r.sizeScale);
+        ++committed;
+    }
+    deferDabs_ = saved;
+    return committed;
+}
+
+void BrushEngine::endDeferredStroke() {
+    deferDabs_ = false;
+    deferredDabs_.clear();
+    previewDabs_.clear();
+    commitCursor_ = 0;
 }
 
 void BrushEngine::stampPendingDab(const PendingDab& pd, float sizeScale)
