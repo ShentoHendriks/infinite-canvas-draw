@@ -179,6 +179,7 @@ if (state.showLeftToolBar) {
             switchToPreset(state.lastEraserPresetIdx);
         }
         toolBtn("T_Fill",       ui::StudioIcon::Bucket,     ToolKind::Fill,        "Fill (G)");
+        toolBtn("T_MagicFill",  ui::StudioIcon::MagicFill,  ToolKind::MagicFill,   "Magic Fill (Shift+G)");
         toolBtn("T_Line",       ui::StudioIcon::Line,       ToolKind::Line,        "Line (L)");
         toolBtn("T_Rect",       ui::StudioIcon::Rect,       ToolKind::Rect,        "Rectangle (U)");
         toolBtn("T_Ellipse",    ui::StudioIcon::Ellipse,    ToolKind::Ellipse,     "Ellipse (O)");

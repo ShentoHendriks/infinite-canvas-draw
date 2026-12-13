@@ -13,7 +13,127 @@
 
 namespace canvas {
 
-namespace fs = std::filesystem;
+static bool isExportSizeValid(int64_t w, int64_t h) noexcept
+{
+    if (w <= 0 || h <= 0) return false;
+    if (w > kMaxExportDim || h > kMaxExportDim) return false;
+    return static_cast<uint64_t>(w) * static_cast<uint64_t>(h) <= kMaxExportPixels;
+}
+
+// Pixel-exact integer enlargement (matches GPU mag_filter = NEAREST when zoomed > 100%).
+static std::vector<float> upscaleNearestLinear(const std::vector<float>& src,
+                                               int32_t w, int32_t h, int s)
+{
+    if (s <= 1) return src;
+    const int32_t outW = w * s;
+    const int32_t outH = h * s;
+    std::vector<float> dst(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
+    const size_t outRowBytes = static_cast<size_t>(outW) * 4u * sizeof(float);
+    for (int32_t y = 0; y < h; ++y) {
+        const float* srcRow = &src[static_cast<size_t>(y) * static_cast<size_t>(w) * 4u];
+        float* firstDstRow = &dst[static_cast<size_t>(y * s) * static_cast<size_t>(outW) * 4u];
+        for (int32_t x = 0; x < w; ++x) {
+            const float* px = srcRow + static_cast<size_t>(x) * 4u;
+            for (int dx = 0; dx < s; ++dx) {
+                float* dstPx = firstDstRow + static_cast<size_t>(x * s + dx) * 4u;
+                dstPx[0] = px[0];
+                dstPx[1] = px[1];
+                dstPx[2] = px[2];
+                dstPx[3] = px[3];
+            }
+        }
+        for (int dy = 1; dy < s; ++dy) {
+            float* copyRow = &dst[static_cast<size_t>(y * s + dy) * static_cast<size_t>(outW) * 4u];
+            std::memcpy(copyRow, firstDstRow, outRowBytes);
+        }
+    }
+    return dst;
+}
+
+// Renders a native-resolution canvas region at integer scale s (1..4) with zero sharpening.
+// At 1x, always uses Document::compositeRegionLinear directly (exact 1:1 source of truth).
+// At >1x, text and high-res image layers render from their native sources when no CPU-only
+// effects/clipping are active; painted layers replicate native pixels via nearest-neighbor.
+static std::vector<float> renderNativeRegionLinear(const Document& doc,
+                                                   int32_t x, int32_t y, int32_t w, int32_t h,
+                                                   int s, uint64_t onlyFrameId = 0)
+{
+    if (s > 1 && !doc.needsCpuComposite()) {
+        ScaledExportSources scaled;
+        if (prepareScaledExportSources(doc, static_cast<float>(s), scaled, onlyFrameId)) {
+            const int32_t outW = w * s;
+            const int32_t outH = h * s;
+            const float invS = 1.0f / static_cast<float>(s);
+            std::vector<float> linear(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
+            for (int32_t oy = 0; oy < outH; ++oy) {
+                const float fy = static_cast<float>(y) + (static_cast<float>(oy) + 0.5f) * invS;
+                for (int32_t ox = 0; ox < outW; ++ox) {
+                    const float fx = static_cast<float>(x) + (static_cast<float>(ox) + 0.5f) * invS;
+                    float r, g, b, a;
+                    compositeExportPixel(doc, scaled, fx, fy, invS, invS, r, g, b, a, onlyFrameId);
+                    const size_t idx = (static_cast<size_t>(oy) * static_cast<size_t>(outW) +
+                                        static_cast<size_t>(ox)) * 4u;
+                    linear[idx + 0] = r;
+                    linear[idx + 1] = g;
+                    linear[idx + 2] = b;
+                    linear[idx + 3] = a;
+                }
+            }
+            return linear;
+        }
+    }
+    auto native = doc.compositeRegionLinear(x, y, w, h, onlyFrameId);
+    if (s > 1) return upscaleNearestLinear(native, w, h, s);
+    return native;
+}
+
+// Renders a native-resolution canvas region in straight sRGB (0..1) at integer scale s (1..4),
+// matching the live GPU viewport: GPU-fast documents blend layers in sRGB (matching tile_quad.frag
+// on the UNORM swapchain), while CPU-composited documents blend in linear and convert once to sRGB.
+static std::vector<float> renderNativeRegionSrgb(const Document& doc,
+                                                 int32_t x, int32_t y, int32_t w, int32_t h,
+                                                 int s, uint64_t onlyFrameId = 0)
+{
+    if (!doc.needsCpuComposite()) {
+        if (s > 1) {
+            ScaledExportSources scaled;
+            if (prepareScaledExportSources(doc, static_cast<float>(s), scaled, onlyFrameId)) {
+                const int32_t outW = w * s;
+                const int32_t outH = h * s;
+                const float invS = 1.0f / static_cast<float>(s);
+                std::vector<float> srgb(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
+                for (int32_t oy = 0; oy < outH; ++oy) {
+                    const float fy = static_cast<float>(y) + (static_cast<float>(oy) + 0.5f) * invS;
+                    for (int32_t ox = 0; ox < outW; ++ox) {
+                        const float fx = static_cast<float>(x) + (static_cast<float>(ox) + 0.5f) * invS;
+                        float r, g, b, a;
+                        compositeExportPixelSrgb(doc, scaled, fx, fy, invS, invS, r, g, b, a, onlyFrameId);
+                        const size_t idx = (static_cast<size_t>(oy) * static_cast<size_t>(outW) +
+                                            static_cast<size_t>(ox)) * 4u;
+                        srgb[idx + 0] = r;
+                        srgb[idx + 1] = g;
+                        srgb[idx + 2] = b;
+                        srgb[idx + 3] = a;
+                    }
+                }
+                return srgb;
+            }
+        }
+        auto native = compositeRegionSrgb(doc, x, y, w, h, onlyFrameId);
+        if (s > 1) return upscaleNearestLinear(native, w, h, s);
+        return native;
+    }
+
+    auto linear = doc.compositeRegionLinear(x, y, w, h, onlyFrameId);
+    for (size_t i = 0; i + 3 < linear.size(); i += 4) {
+        linear[i + 0] = linearToSrgb(linear[i + 0]);
+        linear[i + 1] = linearToSrgb(linear[i + 1]);
+        linear[i + 2] = linearToSrgb(linear[i + 2]);
+        linear[i + 3] = std::clamp(linear[i + 3], 0.0f, 1.0f);
+    }
+    if (s > 1) return upscaleNearestLinear(linear, w, h, s);
+    return linear;
+}
 
 static bool writePDFFromRGB8(const std::string& path, int32_t w, int32_t h, const std::vector<uint8_t>& rgb8)
 {
@@ -113,6 +233,41 @@ static bool writeRGBA8ToFile(const std::string& path,
     return false;
 }
 
+static bool exportRegionImageFiltered(const Document& doc,
+                                      int32_t x, int32_t y, int32_t w, int32_t h,
+                                      const std::string& path,
+                                      ExportImageFormat fmt,
+                                      int quality,
+                                      const float bgSRGB[3],
+                                      int scale,
+                                      uint64_t onlyFrameId)
+{
+    if (w <= 0 || h <= 0) return false;
+    const int s = std::clamp(scale, 1, 4);
+    const int64_t outW64 = static_cast<int64_t>(w) * s;
+    const int64_t outH64 = static_cast<int64_t>(h) * s;
+    if (!isExportSizeValid(outW64, outH64)) return false;
+    const int32_t outW = static_cast<int32_t>(outW64);
+    const int32_t outH = static_cast<int32_t>(outH64);
+
+    if (fmt == ExportImageFormat::PNG16) {
+        std::vector<float> linear = renderNativeRegionLinear(doc, x, y, w, h, s, onlyFrameId);
+        return writePNG16(path, outW, outH, linear);
+    }
+
+    std::vector<float> srgb = renderNativeRegionSrgb(doc, x, y, w, h, s, onlyFrameId);
+    std::vector<uint8_t> rgba8(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
+    for (size_t i = 0; i < static_cast<size_t>(outW) * static_cast<size_t>(outH); ++i) {
+        rgba8[i * 4 + 0] = static_cast<uint8_t>(std::round(std::clamp(srgb[i * 4 + 0], 0.0f, 1.0f) * 255.0f));
+        rgba8[i * 4 + 1] = static_cast<uint8_t>(std::round(std::clamp(srgb[i * 4 + 1], 0.0f, 1.0f) * 255.0f));
+        rgba8[i * 4 + 2] = static_cast<uint8_t>(std::round(std::clamp(srgb[i * 4 + 2], 0.0f, 1.0f) * 255.0f));
+        rgba8[i * 4 + 3] = static_cast<uint8_t>(std::round(std::clamp(srgb[i * 4 + 3], 0.0f, 1.0f) * 255.0f));
+    }
+
+    const float whiteBg[3] = {1.0f, 1.0f, 1.0f};
+    return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB ? bgSRGB : whiteBg, fmt, quality);
+}
+
 bool exportRegionImage(const Document& doc,
                        int32_t x, int32_t y, int32_t w, int32_t h,
                        const std::string& path,
@@ -121,65 +276,7 @@ bool exportRegionImage(const Document& doc,
                        const float bgSRGB[3],
                        int scale)
 {
-    if (w <= 0 || h <= 0) return false;
-    const int s = std::clamp(scale, 1, 4);
-    const int32_t outW = w * s;
-    const int32_t outH = h * s;
-    std::vector<float> linear;
-    {
-        // Image/text layers re-render at output resolution from their sources;
-        // painted layers Lanczos-sample at identity when s==1, so 1x stays exact.
-        ScaledExportSources scaled;
-        if (prepareScaledExportSources(doc, static_cast<float>(s), scaled)) {
-            const float invS = 1.0f / static_cast<float>(s);
-            std::vector<float> premult(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
-            for (int32_t oy = 0; oy < outH; ++oy) {
-                const float fy = static_cast<float>(y) + (static_cast<float>(oy) + 0.5f) * invS;
-                for (int32_t ox = 0; ox < outW; ++ox) {
-                    const float fx = static_cast<float>(x) + (static_cast<float>(ox) + 0.5f) * invS;
-                    float r, g, b, a;
-                    compositeExportPixel(doc, scaled, fx, fy, invS, invS, r, g, b, a);
-                    const size_t idx = (static_cast<size_t>(oy) * static_cast<size_t>(outW) + static_cast<size_t>(ox)) * 4u;
-                    premult[idx + 0] = r * a;
-                    premult[idx + 1] = g * a;
-                    premult[idx + 2] = b * a;
-                    premult[idx + 3] = a;
-                }
-            }
-            if (s > 1) sharpenPremultiplied(premult, outW, outH, static_cast<float>(s));
-            unpremultiplyInPlace(premult);
-            linear = std::move(premult);
-        }
-    }
-    if (linear.empty()) linear = doc.compositeRegionLinear(x, y, w, h);
-    if (s > 1 && linear.size() == static_cast<size_t>(w) * static_cast<size_t>(h) * 4u) {
-        // 1x stays an exact copy; >1x goes through the Lanczos resampler plus
-        // magnification-scaled output sharpening so enlarged edges stay crisp.
-        std::vector<float> centreX(static_cast<size_t>(outW)), centreY(static_cast<size_t>(outH));
-        const float invS = 1.0f / static_cast<float>(s);
-        for (int32_t i = 0; i < outW; ++i) centreX[static_cast<size_t>(i)] = (static_cast<float>(i) + 0.5f) * invS;
-        for (int32_t i = 0; i < outH; ++i) centreY[static_cast<size_t>(i)] = (static_cast<float>(i) + 0.5f) * invS;
-        auto premult = resamplePremultiplied(linear, w, h, outW, outH, centreX, centreY, invS, invS);
-        sharpenPremultiplied(premult, outW, outH, static_cast<float>(s));
-        unpremultiplyInPlace(premult);
-        linear = std::move(premult);
-    }
-
-    if (fmt == ExportImageFormat::PNG16) {
-        return writePNG16(path, outW, outH, linear);
-    }
-
-    // Convert linear RGBA -> 8-bit sRGB RGBA
-    std::vector<uint8_t> rgba8(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
-    for (size_t i = 0; i < static_cast<size_t>(outW) * static_cast<size_t>(outH); ++i) {
-        rgba8[i * 4 + 0] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 0]) * 255.0f));
-        rgba8[i * 4 + 1] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 1]) * 255.0f));
-        rgba8[i * 4 + 2] = static_cast<uint8_t>(std::round(linearToSrgb(linear[i * 4 + 2]) * 255.0f));
-        rgba8[i * 4 + 3] = static_cast<uint8_t>(std::round(std::clamp(linear[i * 4 + 3], 0.0f, 1.0f) * 255.0f));
-    }
-
-    const float whiteBg[3] = {1.0f, 1.0f, 1.0f};
-    return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB ? bgSRGB : whiteBg, fmt, quality);
+    return exportRegionImageFiltered(doc, x, y, w, h, path, fmt, quality, bgSRGB, scale, 0);
 }
 
 bool exportArtboardImage(const Document& doc, size_t artboardIdx, const std::string& path,
@@ -188,7 +285,7 @@ bool exportArtboardImage(const Document& doc, size_t artboardIdx, const std::str
 {
     if (artboardIdx >= doc.artboards().size()) return false;
     const auto& ab = doc.artboards()[artboardIdx];
-    return exportRegionImage(doc, ab.x, ab.y, ab.width, ab.height, path, fmt, quality, bgSRGB, scale);
+    return exportRegionImageFiltered(doc, ab.x, ab.y, ab.width, ab.height, path, fmt, quality, bgSRGB, scale, ab.id);
 }
 
 bool exportFullCanvasImage(const Document& doc, const std::string& path,
@@ -207,150 +304,130 @@ bool exportViewportImage(const Document& doc, const Camera& cam,
 {
     if (vpW <= 0 || vpH <= 0) return false;
     const int s = std::clamp(scale, 1, 4);
-    const int32_t outW = vpW * s;
-    const int32_t outH = vpH * s;
+    const double camScale = static_cast<double>(cam.physicalScale());
+    if (camScale <= 1e-6) return false;
+
+    // Always export at full native canvas resolution of the visible viewport
+    // (1x = 1:1 canvas pixels regardless of zoom; 2x/4x = pixel-exact enlargement).
+    const int64_t nativeW64 = std::max<int64_t>(1, static_cast<int64_t>(std::llround(static_cast<double>(vpW) / camScale)));
+    const int64_t nativeH64 = std::max<int64_t>(1, static_cast<int64_t>(std::llround(static_cast<double>(vpH) / camScale)));
+    const int64_t outW64 = nativeW64 * s;
+    const int64_t outH64 = nativeH64 * s;
+    if (!isExportSizeValid(outW64, outH64)) return false;
+
+    const int32_t nativeW = static_cast<int32_t>(nativeW64);
+    const int32_t nativeH = static_cast<int32_t>(nativeH64);
+    const int32_t outW = static_cast<int32_t>(outW64);
+    const int32_t outH = static_cast<int32_t>(outH64);
     const Vec2 vp{static_cast<float>(vpW), static_cast<float>(vpH)};
-    const float invS = 1.0f / static_cast<float>(s);
 
-    // Canvas-space step per output pixel along each screen axis. Its extent
-    // along each canvas axis is the resampling footprint: zoomed out, a 1x
-    // viewport export covers several canvas px per output px, so the kernel
-    // must widen by that much or it aliases; a 4x export magnifies instead
-    // and needs output sharpening. The old fixed bicubic point sample did neither.
-    Vec2 origin = cam.screenToCanvas({0.0f, 0.0f}, vp);
-    Vec2 stepXv = cam.screenToCanvas({invS, 0.0f}, vp);
-    Vec2 stepYv = cam.screenToCanvas({0.0f, invS}, vp);
-    stepXv.x -= origin.x; stepXv.y -= origin.y;
-    stepYv.x -= origin.x; stepYv.y -= origin.y;
-    const float footX = std::abs(stepXv.x) + std::abs(stepYv.x);
-    const float footY = std::abs(stepXv.y) + std::abs(stepYv.y);
-    const float det = stepXv.x * stepYv.y - stepXv.y * stepYv.x;
-    const float magnification = (std::abs(det) > 1e-12f) ? 1.0f / std::sqrt(std::abs(det)) : 1.0f;
+    std::vector<float> buf;
+    const bool wantLinear = (fmt == ExportImageFormat::PNG16);
+    const bool axisAlignedUnflipped =
+        (std::abs(cam.rotation) < 1e-4f) && !cam.flipX && !cam.flipY;
 
-    // Canvas bounding box of the viewport corners, margined by the kernel
-    // footprint so edge output pixels average the pixels just outside the
-    // visible area too (correct anti-aliasing at the border).
-    const int32_t margin = static_cast<int32_t>(std::ceil(2.0f * std::max({1.0f, footX, footY}))) + 2;
-    Vec2 c0 = cam.screenToCanvas({0.0f, 0.0f}, vp);
-    Vec2 c1 = cam.screenToCanvas({vp.x, 0.0f}, vp);
-    Vec2 c2 = cam.screenToCanvas({vp.x, vp.y}, vp);
-    Vec2 c3 = cam.screenToCanvas({0.0f, vp.y}, vp);
-    const int32_t minX = static_cast<int32_t>(std::floor(std::min({c0.x, c1.x, c2.x, c3.x}))) - margin;
-    const int32_t minY = static_cast<int32_t>(std::floor(std::min({c0.y, c1.y, c2.y, c3.y}))) - margin;
-    const int32_t maxX = static_cast<int32_t>(std::ceil(std::max({c0.x, c1.x, c2.x, c3.x}))) + margin;
-    const int32_t maxY = static_cast<int32_t>(std::ceil(std::max({c0.y, c1.y, c2.y, c3.y}))) + margin;
-    const int32_t srcW = std::max(1, maxX - minX);
-    const int32_t srcH = std::max(1, maxY - minY);
-
-    auto linearSrc = doc.compositeRegionLinear(minX, minY, srcW, srcH);
-
-    std::vector<float> premult;
-    ScaledExportSources scaled;
-    const bool useScaled = prepareScaledExportSources(doc, std::clamp(magnification, 1.0f, 8.0f), scaled);
-    if (useScaled) {
-        // Image/text layers re-rendered at output resolution (see region export).
-        premult.assign(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
-        for (int32_t py = 0; py < outH; ++py) {
-            const float screenY = (static_cast<float>(py) + 0.5f) * invS;
-            for (int32_t px = 0; px < outW; ++px) {
-                const float screenX = (static_cast<float>(px) + 0.5f) * invS;
-                Vec2 cp = cam.screenToCanvas({screenX, screenY}, vp);
-                float r, g, b, a;
-                compositeExportPixel(doc, scaled, cp.x, cp.y, footX, footY, r, g, b, a);
-                const size_t idx = (static_cast<size_t>(py) * static_cast<size_t>(outW) + static_cast<size_t>(px)) * 4u;
-                premult[idx + 0] = r * a;
-                premult[idx + 1] = g * a;
-                premult[idx + 2] = b * a;
-                premult[idx + 3] = a;
-            }
-        }
-    } else if (std::abs(std::sin(cam.rotation)) < 1e-4f) {
-        // Axis-aligned view (flips included): separable resample. Canvas x
-        // depends only on the output column and canvas y only on the row.
-        std::vector<float> centreX(static_cast<size_t>(outW)), centreY(static_cast<size_t>(outH));
-        for (int32_t px = 0; px < outW; ++px) {
-            Vec2 cp = cam.screenToCanvas({(static_cast<float>(px) + 0.5f) * invS, 0.0f}, vp);
-            centreX[static_cast<size_t>(px)] = cp.x - static_cast<float>(minX);
-        }
-        for (int32_t py = 0; py < outH; ++py) {
-            Vec2 cp = cam.screenToCanvas({0.0f, (static_cast<float>(py) + 0.5f) * invS}, vp);
-            centreY[static_cast<size_t>(py)] = cp.y - static_cast<float>(minY);
-        }
-        premult = resamplePremultiplied(linearSrc, srcW, srcH, outW, outH, centreX, centreY, footX, footY);
+    if (axisAlignedUnflipped) {
+        const Vec2 topLeft = cam.screenToCanvas({0.0f, 0.0f}, vp);
+        const int32_t minX = static_cast<int32_t>(std::floor(topLeft.x));
+        const int32_t minY = static_cast<int32_t>(std::floor(topLeft.y));
+        buf = wantLinear
+            ? renderNativeRegionLinear(doc, minX, minY, nativeW, nativeH, s)
+            : renderNativeRegionSrgb(doc, minX, minY, nativeW, nativeH, s);
     } else {
-        // Rotated view: 2D Lanczos-2 with the kernel widened to cover the
-        // rotated footprint (separable-in-canvas-axes approximation).
-        premult.assign(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
-        const float scX = std::max(1.0f, footX), scY = std::max(1.0f, footY);
-        const float radX = 2.0f * scX, radY = 2.0f * scY;
-        for (int32_t py = 0; py < outH; ++py) {
-            const float screenY = (static_cast<float>(py) + 0.5f) * invS;
-            for (int32_t px = 0; px < outW; ++px) {
-                const float screenX = (static_cast<float>(px) + 0.5f) * invS;
-                Vec2 cp = cam.screenToCanvas({screenX, screenY}, vp);
-                const float fx = cp.x - static_cast<float>(minX);
-                const float fy = cp.y - static_cast<float>(minY);
-                const int32_t x0 = std::max(0, static_cast<int32_t>(std::floor(fx - 0.5f - radX)));
-                const int32_t x1 = std::min(srcW - 1, static_cast<int32_t>(std::ceil(fx - 0.5f + radX)));
-                const int32_t y0 = std::max(0, static_cast<int32_t>(std::floor(fy - 0.5f - radY)));
-                const int32_t y1 = std::min(srcH - 1, static_cast<int32_t>(std::ceil(fy - 0.5f + radY)));
-                float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f, wSum = 0.0f;
-                for (int32_t sy = y0; sy <= y1; ++sy) {
-                    const float wy = lanczos2(((static_cast<float>(sy) + 0.5f) - fy) / scY);
-                    const float* srcRow = &linearSrc[static_cast<size_t>(sy) * static_cast<size_t>(srcW) * 4u];
-                    for (int32_t sx = x0; sx <= x1; ++sx) {
-                        const float w = wy * lanczos2(((static_cast<float>(sx) + 0.5f) - fx) / scX);
-                        const size_t idx = static_cast<size_t>(sx) * 4u;
-                        const float a = std::clamp(srcRow[idx + 3], 0.0f, 1.0f);
-                        pr += srcRow[idx + 0] * a * w;
-                        pg += srcRow[idx + 1] * a * w;
-                        pb += srcRow[idx + 2] * a * w;
-                        pa += a * w;
-                        wSum += w;
+        const float invS = 1.0f / static_cast<float>(s);
+        const float stepScreenX = vp.x / static_cast<float>(outW);
+        const float stepScreenY = vp.y / static_cast<float>(outH);
+
+        ScaledExportSources scaled;
+        const bool useScaled = (s > 1) && !doc.needsCpuComposite() &&
+                               prepareScaledExportSources(doc, static_cast<float>(s), scaled);
+
+        buf.assign(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u, 0.0f);
+        if (useScaled) {
+            for (int32_t py = 0; py < outH; ++py) {
+                const float screenY = (static_cast<float>(py) + 0.5f) * stepScreenY;
+                for (int32_t px = 0; px < outW; ++px) {
+                    const float screenX = (static_cast<float>(px) + 0.5f) * stepScreenX;
+                    const Vec2 cp = cam.screenToCanvas({screenX, screenY}, vp);
+                    float r, g, b, a;
+                    if (wantLinear) {
+                        compositeExportPixel(doc, scaled, cp.x, cp.y, invS, invS, r, g, b, a);
+                    } else {
+                        compositeExportPixelSrgb(doc, scaled, cp.x, cp.y, invS, invS, r, g, b, a);
                     }
+                    const size_t outIdx = (static_cast<size_t>(py) * static_cast<size_t>(outW) +
+                                           static_cast<size_t>(px)) * 4u;
+                    buf[outIdx + 0] = r;
+                    buf[outIdx + 1] = g;
+                    buf[outIdx + 2] = b;
+                    buf[outIdx + 3] = a;
                 }
-                const size_t outIdx = (static_cast<size_t>(py) * static_cast<size_t>(outW) + static_cast<size_t>(px)) * 4u;
-                if (wSum != 0.0f) {
-                    const float inv = 1.0f / wSum;
-                    premult[outIdx + 0] = pr * inv;
-                    premult[outIdx + 1] = pg * inv;
-                    premult[outIdx + 2] = pb * inv;
-                    premult[outIdx + 3] = pa * inv;
+            }
+        } else {
+            const Vec2 c0 = cam.screenToCanvas({0.0f, 0.0f}, vp);
+            const Vec2 c1 = cam.screenToCanvas({vp.x, 0.0f}, vp);
+            const Vec2 c2 = cam.screenToCanvas({vp.x, vp.y}, vp);
+            const Vec2 c3 = cam.screenToCanvas({0.0f, vp.y}, vp);
+            const int32_t minX = static_cast<int32_t>(std::floor(std::min({c0.x, c1.x, c2.x, c3.x}))) - 1;
+            const int32_t minY = static_cast<int32_t>(std::floor(std::min({c0.y, c1.y, c2.y, c3.y}))) - 1;
+            const int32_t maxX = static_cast<int32_t>(std::ceil(std::max({c0.x, c1.x, c2.x, c3.x}))) + 1;
+            const int32_t maxY = static_cast<int32_t>(std::ceil(std::max({c0.y, c1.y, c2.y, c3.y}))) + 1;
+            const int32_t srcW = std::max(1, maxX - minX);
+            const int32_t srcH = std::max(1, maxY - minY);
+            if (!isExportSizeValid(srcW, srcH)) return false;
+
+            const auto srcBuf = wantLinear
+                ? doc.compositeRegionLinear(minX, minY, srcW, srcH)
+                : renderNativeRegionSrgb(doc, minX, minY, srcW, srcH, 1);
+            for (int32_t py = 0; py < outH; ++py) {
+                const float screenY = (static_cast<float>(py) + 0.5f) * stepScreenY;
+                for (int32_t px = 0; px < outW; ++px) {
+                    const float screenX = (static_cast<float>(px) + 0.5f) * stepScreenX;
+                    const Vec2 cp = cam.screenToCanvas({screenX, screenY}, vp);
+                    const int32_t sx = std::clamp(static_cast<int32_t>(std::floor(cp.x)) - minX, 0, srcW - 1);
+                    const int32_t sy = std::clamp(static_cast<int32_t>(std::floor(cp.y)) - minY, 0, srcH - 1);
+                    const size_t srcIdx = (static_cast<size_t>(sy) * static_cast<size_t>(srcW) +
+                                           static_cast<size_t>(sx)) * 4u;
+                    const size_t outIdx = (static_cast<size_t>(py) * static_cast<size_t>(outW) +
+                                           static_cast<size_t>(px)) * 4u;
+                    buf[outIdx + 0] = srcBuf[srcIdx + 0];
+                    buf[outIdx + 1] = srcBuf[srcIdx + 1];
+                    buf[outIdx + 2] = srcBuf[srcIdx + 2];
+                    buf[outIdx + 3] = srcBuf[srcIdx + 3];
                 }
             }
         }
     }
-
-    sharpenPremultiplied(premult, outW, outH, magnification);
-    unpremultiplyInPlace(premult); // now straight linear RGBA
 
     const float bgR = bgSRGB ? std::clamp(bgSRGB[0], 0.0f, 1.0f) : 1.0f;
     const float bgG = bgSRGB ? std::clamp(bgSRGB[1], 0.0f, 1.0f) : 1.0f;
     const float bgB = bgSRGB ? std::clamp(bgSRGB[2], 0.0f, 1.0f) : 1.0f;
-    const float bgLinR = srgbToLinear(bgR);
-    const float bgLinG = srgbToLinear(bgG);
-    const float bgLinB = srgbToLinear(bgB);
 
-    if (fmt == ExportImageFormat::PNG16) { // viewport has always flattened onto the background
-        for (size_t i = 0; i + 3 < premult.size(); i += 4) {
-            const float a = premult[i + 3];
-            premult[i + 0] = premult[i + 0] * a + bgLinR * (1.0f - a);
-            premult[i + 1] = premult[i + 1] * a + bgLinG * (1.0f - a);
-            premult[i + 2] = premult[i + 2] * a + bgLinB * (1.0f - a);
-            premult[i + 3] = 1.0f;
+    if (wantLinear) { // viewport has always flattened onto the background
+        const float bgLinR = srgbToLinear(bgR);
+        const float bgLinG = srgbToLinear(bgG);
+        const float bgLinB = srgbToLinear(bgB);
+        for (size_t i = 0; i + 3 < buf.size(); i += 4) {
+            const float a = std::clamp(buf[i + 3], 0.0f, 1.0f);
+            buf[i + 0] = buf[i + 0] * a + bgLinR * (1.0f - a);
+            buf[i + 1] = buf[i + 1] * a + bgLinG * (1.0f - a);
+            buf[i + 2] = buf[i + 2] * a + bgLinB * (1.0f - a);
+            buf[i + 3] = 1.0f;
         }
-        return writePNG16(path, outW, outH, premult);
+        return writePNG16(path, outW, outH, buf);
     }
 
+    // Flatten onto the canvas background in sRGB space to match the live GPU
+    // swapchain (tile_quad.frag.glsl blends sRGB onto the UNORM target).
     std::vector<uint8_t> rgba8(static_cast<size_t>(outW) * static_cast<size_t>(outH) * 4u);
-    for (size_t i = 0; i + 3 < premult.size(); i += 4) {
-        const float a = premult[i + 3];
-        const float outR = premult[i + 0] * a + bgLinR * (1.0f - a);
-        const float outG = premult[i + 1] * a + bgLinG * (1.0f - a);
-        const float outB = premult[i + 2] * a + bgLinB * (1.0f - a);
-        rgba8[i + 0] = static_cast<uint8_t>(std::round(linearToSrgb(outR) * 255.0f));
-        rgba8[i + 1] = static_cast<uint8_t>(std::round(linearToSrgb(outG) * 255.0f));
-        rgba8[i + 2] = static_cast<uint8_t>(std::round(linearToSrgb(outB) * 255.0f));
+    for (size_t i = 0; i + 3 < buf.size(); i += 4) {
+        const float a = std::clamp(buf[i + 3], 0.0f, 1.0f);
+        const float outR = buf[i + 0] * a + bgR * (1.0f - a);
+        const float outG = buf[i + 1] * a + bgG * (1.0f - a);
+        const float outB = buf[i + 2] * a + bgB * (1.0f - a);
+        rgba8[i + 0] = static_cast<uint8_t>(std::round(std::clamp(outR, 0.0f, 1.0f) * 255.0f));
+        rgba8[i + 1] = static_cast<uint8_t>(std::round(std::clamp(outG, 0.0f, 1.0f) * 255.0f));
+        rgba8[i + 2] = static_cast<uint8_t>(std::round(std::clamp(outB, 0.0f, 1.0f) * 255.0f));
         rgba8[i + 3] = 255;
     }
     return writeRGBA8ToFile(path, outW, outH, rgba8, bgSRGB, fmt, quality);

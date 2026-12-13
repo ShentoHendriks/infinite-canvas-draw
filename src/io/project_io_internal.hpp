@@ -38,17 +38,11 @@ struct LegacyVectorStroke {
     std::vector<StrokeSample> samples;
 };
 
-struct AxisKernel {
-    int32_t first = 0;
-    std::vector<float> weights; // normalized over in-bounds taps (sum = 1)
-};
-
 struct ScaledExportSources {
     std::vector<std::unique_ptr<Layer>> textLayers; // parallel to doc.layers(), null if not re-rendered
     float textScale = 1.0f;
 };
 
-float lanczos2(float t);
 void writeU32(std::ofstream& out, uint32_t v);
 void writeI32(std::ofstream& out, int32_t v);
 void writeU64(std::ofstream& out, uint64_t v);
@@ -73,15 +67,17 @@ bool deserializeVectorStrokesV5(const uint8_t* data, size_t size, std::vector<Le
 bool deserializeVectorStrokes(const uint8_t* data, size_t size, std::vector<LegacyVectorStroke>& out);
 void replayLegacyVectorStrokes(Layer& layer, const std::vector<LegacyVectorStroke>& strokes, const ClipRect& clip);
 bool writePNG16(const std::string& path, int32_t w, int32_t h, const std::vector<float>& linearRGBA);
-std::vector<float> resamplePremultiplied(const std::vector<float>& src, int32_t srcW, int32_t srcH,
-                                         int32_t dstW, int32_t dstH,
-                                         const std::vector<float>& centreX, const std::vector<float>& centreY,
-                                         float scaleX, float scaleY);
-void sharpenPremultiplied(std::vector<float>& img, int32_t w, int32_t h, float magnification);
-void unpremultiplyInPlace(std::vector<float>& img);
-bool prepareScaledExportSources(const Document& doc, float textScale, ScaledExportSources& out);
+bool prepareScaledExportSources(const Document& doc, float textScale, ScaledExportSources& out,
+                                uint64_t onlyFrameId = 0);
 void compositeExportPixel(const Document& doc, const ScaledExportSources& scaled,
                           float fx, float fy, float fsx, float fsy,
-                          float& r, float& g, float& b, float& a);
+                          float& r, float& g, float& b, float& a,
+                          uint64_t onlyFrameId = 0);
+void compositeExportPixelSrgb(const Document& doc, const ScaledExportSources& scaled,
+                              float fx, float fy, float fsx, float fsy,
+                              float& r, float& g, float& b, float& a,
+                              uint64_t onlyFrameId = 0);
+std::vector<float> compositeRegionSrgb(const Document& doc, int32_t x, int32_t y, int32_t w, int32_t h,
+                                       uint64_t onlyFrameId = 0);
 
 } // namespace canvas

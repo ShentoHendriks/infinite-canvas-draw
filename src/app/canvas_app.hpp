@@ -75,17 +75,28 @@ public:
     void usableViewportInset(float& leftInset, float& rightInset, float& topInset);
     void fitRectToViewport(float cx, float cy, float w, float h);
     void fitFrameToViewport(const canvas::Artboard& ab);
+    int selectedFrameIndex() const;
+    void selectFrame(int abIdx);
+    void enterFrame(int abIdx);
+    void exitFrame();
     size_t createFrameWithBackground(const std::string& name, int32_t x, int32_t y,
                                          int32_t w, int32_t h);
-    void beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/);
+    void beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/,
+                            int clickCount = 1);
     void beginBrushStroke(const canvas::Vec2& cp);
     void beginEyedropper(const canvas::Vec2& cp);
     void beginFill(const canvas::Vec2& cp);
     void beginTextLayer(const canvas::Vec2& cp);
-    void beginSelectTool(const canvas::Vec2& cp, float sx, float sy, float fb);
+    void beginSelectTool(const canvas::Vec2& cp, float sx, float sy, float fb, int clickCount = 1);
     void beginTransformTool(const canvas::Vec2& cp, float sx, float sy, float fb);
-    void beginFrameTool(const canvas::Vec2& cp, float fb);
+    void beginFrameTool(const canvas::Vec2& cp, float fb, int clickCount = 1);
     void beginShapeDrag(const canvas::Vec2& cp);
+    void beginMagicFill(const canvas::Vec2& cp, float sx, float sy);
+    void rebuildMagicFillPreview(float tol);
+    void updateMagicFillDrag(float sx, float sy);
+    void commitMagicFill();
+    void cancelMagicFill();
+    static uint64_t magicFillPreviewLayerId() noexcept;
     bool getSelectedBox(float& bx, float& by, float& bw, float& bh, bool& isFrame);
 
     void moveCanvasPointer(float sx, float sy, bool /*fromPen*/);
@@ -164,6 +175,8 @@ private:
     bool ctrlHeld = false;
     bool penInContact = false;
     Uint64 lastPenEventNs = 0;
+    Uint64 lastPenDownNs = 0;
+    canvas::Vec2 lastPenDownScreen{0.0f, 0.0f};
     canvas::Vec2 lastPointerScreen{0.0f, 0.0f};
     bool pointerBusy = false;
     int captureFrame = 0;
@@ -191,6 +204,16 @@ private:
     uint64_t lastAutosaveRevision = ~0ull;
     std::vector<SelectionSnapshot> selectionUndoSnapshots;
     std::vector<SelectionSnapshot> selectionRedoSnapshots;
+
+    // Interactive Magic Fill (ColorDrop Tap & Tune + live preview)
+    bool magicFillTuningActive = false;
+    canvas::MagicFillMode magicFillEffectiveMode = canvas::MagicFillMode::Tap;
+    float magicFillStartScreenX = 0.0f;
+    float magicFillStartTol = 0.15f;
+    float magicFillLastPreviewTol = -1.0f;
+    canvas::SparseTileGrid magicFillPreviewGrid{4096};
+    canvas::MagicFillCachePtr magicFillCache;
+    canvas::MagicFillMask magicFillMask;
 };
 
 } // namespace canvas::app

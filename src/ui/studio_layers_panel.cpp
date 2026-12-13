@@ -72,6 +72,16 @@ if (!state.showRightDock) {
         const int activeAbIdx = doc.activeArtboardIndex();
         const bool hasActiveFrame = (activeAbIdx >= 0 && activeAbIdx < static_cast<int>(doc.artboards().size()));
         const uint64_t activeFrameId = hasActiveFrame ? doc.artboards()[static_cast<size_t>(activeAbIdx)].id : 0;
+        int targetAbIdx = hasActiveFrame ? activeAbIdx : -1;
+        if (targetAbIdx < 0 && state.selectedFrameId != 0) {
+            for (size_t i = 0; i < doc.artboards().size(); ++i) {
+                if (doc.artboards()[i].id == state.selectedFrameId) {
+                    targetAbIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        const bool hasTargetFrame = (targetAbIdx >= 0 && targetAbIdx < static_cast<int>(doc.artboards().size()));
         // With the Frame tool active the panel is a frame-size picker only:
         // no layer inspector, layer list, or layer actions (switch back to a
         // drawing/select tool to see Layers again).
@@ -84,7 +94,7 @@ if (!state.showRightDock) {
         } else if (hasActiveFrame) {
             if (ui::studioIconButton("BackToAllLayers", ui::StudioIcon::ArrowLeft, ImVec2(22.0f, 22.0f),
                                      false, "Show All Canvas Layers", false, 13.0f)) {
-                doc.setActiveArtboardIndex(-1);
+                actions.wantExitFrame = true;
                 state.renamingFrameIdx = -1;
             }
             ImGui::SameLine(0, 4);
@@ -271,20 +281,20 @@ if (!state.showRightDock) {
 
 
         // Transform Inspector when Select tool has a Frame or Image Layer active
-        const bool hasSelImage = (!hasActiveFrame && state.selectedImageLayerId != 0 &&
+        const bool hasSelImage = (!hasTargetFrame && state.selectedImageLayerId != 0 &&
             [&]() {
                 for (const auto& l : doc.layers()) {
                     if (l && l->id == state.selectedImageLayerId && l->imageData.isImageLayer) return true;
                 }
                 return false;
             }());
-        if (state.activeTool == ToolKind::Select && (hasActiveFrame || hasSelImage)) {
+        if (state.activeTool == ToolKind::Select && (hasTargetFrame || hasSelImage)) {
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 4.0f));
-            ImGui::TextDisabled(hasActiveFrame ? "FRAME TRANSFORM" : "IMAGE TRANSFORM");
+            ImGui::TextDisabled(hasTargetFrame ? "FRAME TRANSFORM" : "IMAGE TRANSFORM");
             const float halfW = std::max(46.0f, (ImGui::GetContentRegionAvail().x - 8.0f) * 0.5f);
-            if (hasActiveFrame) {
-                auto& ab = doc.artboards()[static_cast<size_t>(activeAbIdx)];
+            if (hasTargetFrame) {
+                auto& ab = doc.artboards()[static_cast<size_t>(targetAbIdx)];
                 const Artboard beforeAb = ab;
                 int fx = ab.x, fy = ab.y, fw = ab.width, fh = ab.height;
                 bool ch = false;
@@ -431,10 +441,9 @@ if (!state.showRightDock) {
             ImGui::PopStyleVar(2);
         }
 
-        // Frame section at the bottom when a Frame is selected
-        // (background color; deleting lives in the red titlebar button)
-        if (hasActiveFrame && !frameToolActive) {
-            const auto& ab = doc.artboards()[static_cast<size_t>(activeAbIdx)];
+        // Frame section at the bottom when a Frame is selected or entered
+        if (hasTargetFrame && !frameToolActive) {
+            const auto& ab = doc.artboards()[static_cast<size_t>(targetAbIdx)];
             ImGui::Separator();
             ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f));
 
@@ -521,6 +530,15 @@ if (!state.showRightDock) {
                         }
                     }
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a background layer for this frame");
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Export Frame...", ImVec2(-1.0f, 0.0f))) {
+                    state.exportSource = 2;
+                    state.exportFrameIdx = targetAbIdx;
+                    state.showExportModal = true;
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Export %s (%dx%d)", ab.name.c_str(), ab.width, ab.height);
                 }
             }
 

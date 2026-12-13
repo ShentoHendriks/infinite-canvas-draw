@@ -48,7 +48,7 @@ struct Artboard {
     int32_t y = -320;
     int32_t width = 1024;
     int32_t height = 640;
-    bool clipToArtboard = false;
+    bool clipToArtboard = true;
 };
 
 // Hit classification for grabbing a frame with the pointer. The border band
@@ -184,7 +184,7 @@ public:
     // composited. Runtime-only UI state; not persisted.
     uint64_t soloLayerId = 0;
 
-    bool layerShownInComposite(size_t idx) const;
+    bool layerShownInComposite(size_t idx, uint64_t onlyFrameId = 0) const;
 
     // True when the document cannot use the GPU fast path (fixed-function
     // blend pipelines) and must go through the CPU compositor.
@@ -201,12 +201,19 @@ public:
 
     void adoptOverlappingLayersToFrame(const Artboard& ab);
 
+    const Artboard* findArtboardById(uint64_t id) const;
+
     ClipRect activeClipRect() const noexcept;
 
     std::vector<Artboard>& artboards() noexcept { return artboards_; }
     const std::vector<Artboard>& artboards() const noexcept { return artboards_; }
     int activeArtboardIndex() const noexcept { return activeArtboardIndex_; }
-    void setActiveArtboardIndex(int idx) noexcept { activeArtboardIndex_ = idx; }
+    void setActiveArtboardIndex(int idx) noexcept {
+        if (activeArtboardIndex_ != idx) {
+            activeArtboardIndex_ = idx;
+            allCompositeDirty_ = true;
+        }
+    }
 
     // --- Undoable user operations (layers, frames, selection transforms) ---
     Layer& addLayerRecorded(const std::string& name);
@@ -291,7 +298,9 @@ public:
 
     // Composite arbitrary rectangular region into linear float RGBA buffer,
     // tile by tile through the shared stack evaluator (export path).
-    std::vector<float> compositeRegionLinear(int32_t x, int32_t y, int32_t w, int32_t h) const;
+    // When onlyFrameId != 0, only layers belonging to that frame are composited.
+    std::vector<float> compositeRegionLinear(int32_t x, int32_t y, int32_t w, int32_t h,
+                                             uint64_t onlyFrameId = 0) const;
 
     bool computeDocumentBounds(int32_t& minX, int32_t& minY, int32_t& maxX, int32_t& maxY) const;
 
@@ -322,7 +331,8 @@ private:
     // base opacity, where the base is the nearest layer below that is not
     // itself clipped. Consecutive clipped layers share the same base. A
     // clipped layer with no layer below renders unclipped.
-    void compositeTileStack(const TileKey& tk, std::vector<float>& out) const;
+    void compositeTileStack(const TileKey& tk, std::vector<float>& out,
+                            uint64_t onlyFrameId = 0) const;
 
     void pushUndo(UndoTransaction&& tx);
 

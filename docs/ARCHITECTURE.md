@@ -68,7 +68,7 @@ Rules:
 | Brush engine | `core/brush_engine.cpp`, `core/brush_tips.cpp`, `core/brush_settings.hpp` | Stamp engine, tip mask/texture evaluation, pressure curves |
 | Tools | `core/tools_selection.cpp`, `core/tools_fill_shapes.cpp` | Selection/transform, flood fill, shapes, frame backgrounds |
 | Persistence | `io/project_*.cpp`, `io/binary_io.cpp`, `io/legacy_strokes.cpp` | `.icdraw` v11 sparse-tile save/load (+ v1-v10 & legacy vector migration), atomic autosave, session state |
-| Image I/O | `io/image_export.cpp`, `io/image_import.cpp`, `io/image_resample.cpp`, `io/export_composite.cpp`, `io/png16_writer.cpp` | PNG/JPEG/WebP/PDF export, scaled export compositing |
+| Image I/O | `io/image_export.cpp`, `io/image_import.cpp`, `io/export_composite.cpp`, `io/png16_writer.cpp` | PNG/JPEG/WebP/PDF export, native-resolution export compositing |
 | Brush import | `features/brush_import_*.cpp` | `.abr`, CSP `.sut` (SQLite via winsqlite3 on Windows), Procreate `.brush( set)`, image tips |
 | GPU | `gpu/gpu_renderer.*`, `gpu/gpu_tile_upload.cpp`, `gpu/gpu_dab_stamp.cpp`, `gpu/dab_stamper.*` | SDL_GPU instanced tile renderer, double-buffered parallel tile uploader, compute dab stamper |
 | UI | `ui/studio_*.cpp` | One function per panel; `renderStudioUI` in `studio_ui.cpp` is a ~15-line orchestrator |

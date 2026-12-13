@@ -26,6 +26,7 @@ enum class StudioIcon {
     Eraser,
     Eyedropper,
     Bucket,
+    MagicFill,
     Line,
     Rect,
     Ellipse,
@@ -74,6 +75,7 @@ inline const char* lucideGlyphUtf8(StudioIcon icon) noexcept {
         case StudioIcon::Eraser:      return "\xEE\x8A\x8F"; // U+E28F eraser
         case StudioIcon::Eyedropper:  return "\xEE\x84\xBB"; // U+E13B pipette
         case StudioIcon::Bucket:      return "\xEE\x8B\xA6"; // U+E2E6 paint-bucket
+        case StudioIcon::MagicFill:   return "\xEE\x8D\x9D"; // U+E35D wand-sparkles
         case StudioIcon::Line:        return "\xEE\x94\x9D"; // U+E51D slash
         case StudioIcon::Rect:        return "\xEE\x85\xA7"; // U+E167 square
         case StudioIcon::Ellipse:     return "\xEE\x81\xB6"; // U+E076 circle

@@ -85,9 +85,16 @@ const Layer* Document::activeLayerPtr() const noexcept
     return hasActiveLayer() ? layers_[activeLayerIndex_].get() : nullptr;
 }
 
-bool Document::layerShownInComposite(size_t idx) const
+bool Document::layerShownInComposite(size_t idx, uint64_t onlyFrameId) const
 {
     if (idx >= layers_.size() || !layers_[idx] || !layers_[idx]->visible) return false;
+    uint64_t filterFrame = onlyFrameId;
+    if (filterFrame == 0 && activeArtboardIndex_ >= 0 &&
+        activeArtboardIndex_ < static_cast<int>(artboards_.size())) {
+        filterFrame = artboards_[static_cast<size_t>(activeArtboardIndex_)].id;
+    }
+    if (filterFrame != 0 && layers_[idx]->frameId != filterFrame) return false;
+    if (onlyFrameId != 0) return true;
     if (soloLayerId == 0) return true;
     size_t solo = layers_.size();
     for (size_t i = 0; i < layers_.size(); ++i) {
@@ -208,12 +215,26 @@ void Document::adoptOverlappingLayersToFrame(const Artboard& ab)
     }
 }
 
+const Artboard* Document::findArtboardById(uint64_t id) const
+{
+    for (const auto& ab : artboards_) {
+        if (ab.id == id) return &ab;
+    }
+    return nullptr;
+}
+
 ClipRect Document::activeClipRect() const noexcept
 {
     if (activeArtboardIndex_ >= 0 && activeArtboardIndex_ < static_cast<int>(artboards_.size())) {
         const auto& ab = artboards_[static_cast<size_t>(activeArtboardIndex_)];
-        if (ab.clipToArtboard) {
-            return {true, ab.x, ab.y, ab.width, ab.height};
+        return {true, ab.x, ab.y, ab.width, ab.height};
+    }
+    if (hasActiveLayer()) {
+        const Layer& layer = activeLayer();
+        if (layer.frameId != 0) {
+            if (const Artboard* ab = findArtboardById(layer.frameId)) {
+                return {true, ab->x, ab->y, ab->width, ab->height};
+            }
         }
     }
     return ClipRect{};

@@ -13,17 +13,17 @@ size_t floodFill(Document& doc,
 {
     if (!doc.hasActiveLayer()) return 0;
     Layer& layer = doc.activeLayer();
-    ClipRect cap{true, startX - maxRadius, startY - maxRadius, maxRadius * 2, maxRadius * 2};
     ClipRect bounds = doc.activeClipRect();
     if (!bounds.enabled) {
-        bounds = cap;
+        bounds = ClipRect{true, startX - maxRadius, startY - maxRadius, maxRadius * 2, maxRadius * 2};
     } else {
-        int32_t x0 = std::max(bounds.x, cap.x);
-        int32_t y0 = std::max(bounds.y, cap.y);
-        int32_t x1 = std::min(bounds.x + bounds.w, cap.x + cap.w);
-        int32_t y1 = std::min(bounds.y + bounds.h, cap.y + cap.h);
-        if (x1 <= x0 || y1 <= y0) return 0;
-        bounds = {true, x0, y0, x1 - x0, y1 - y0};
+        // Inside a frame, the frame walls are the exact fill boundary (never cut
+        // off early at maxRadius). Guard only against extreme allocations.
+        constexpr int64_t kMaxFrameFillPixels = 16384LL * 16384LL;
+        if (bounds.w <= 0 || bounds.h <= 0 ||
+            static_cast<int64_t>(bounds.w) * static_cast<int64_t>(bounds.h) > kMaxFrameFillPixels) {
+            return 0;
+        }
     }
     if (!bounds.contains(startX, startY)) return 0;
 

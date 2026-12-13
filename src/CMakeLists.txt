@@ -19,6 +19,8 @@ add_library(canvas_core STATIC
     core/document_compositor.cpp
     core/tools_selection.cpp
     core/tools_fill_shapes.cpp
+    core/tools_magic_fill.cpp
+    core/tools_magic_fill_ops.cpp
 )
 target_compile_features(canvas_core PUBLIC cxx_std_20)
 set_target_properties(canvas_core PROPERTIES CXX_EXTENSIONS OFF)
@@ -37,7 +39,6 @@ add_library(canvas_io STATIC
     io/project_load.cpp
     io/project_load_tiles.cpp
     io/session_state.cpp
-    io/image_resample.cpp
     io/export_composite.cpp
     io/image_export.cpp
     io/image_import.cpp

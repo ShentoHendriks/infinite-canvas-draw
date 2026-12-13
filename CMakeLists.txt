@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(infinite_canvas_draw
-    VERSION 0.3.0
+    VERSION 0.4.0
     DESCRIPTION "Infinite sparse-tiled RGBA16F drawing canvas (SDL3 + Dear ImGui)"
     LANGUAGES C CXX)
 

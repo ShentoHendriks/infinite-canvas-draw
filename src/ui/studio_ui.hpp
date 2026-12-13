@@ -29,7 +29,8 @@ enum class ToolKind : int {
     Text = 10,
     Pan = 11,
     Frame = 12,
-    Select = 13
+    Select = 13,
+    MagicFill = 14
 };
 
 enum class ColorWheelMode : int {
@@ -54,12 +55,15 @@ struct StudioActions {
     bool wantCloseDoc = false;
     std::string wantOpenRecentPath;
     bool wantExportArtboard = false;
+    int exportArtboardIdx = -1;
     bool wantExportAllArtboards = false;
     bool wantExportFullCanvas = false;
     bool wantExportViewport = false;
     int exportQuality = 92;
     int exportScale = 1;
     bool wantCreateFrame = false;
+    bool wantEnterFrame = false;
+    int enterFrameIdx = -1;
     bool wantExitFrame = false;
     bool wantFitFrame = false;
     int fitFrameIdx = -1;
@@ -125,7 +129,8 @@ struct StudioState {
     char renameFrameBuf[128] = {};
     bool focusFrameRename = false;
     bool showExportModal = false;
-    int exportSource = 0; // 0 = Full Canvas, 1 = Current Viewport, 2 = Active Frame
+    int exportSource = 0; // 0 = Full Canvas, 1 = Current Viewport, 2 = Frame
+    int exportFrameIdx = -1; // target frame index in doc.artboards() when exportSource == 2
     int exportFormatIdx = 0; // 0 = PNG, 1 = JPG, 2 = PDF
     int exportQuality = 92;
     int exportScale = 1;
@@ -176,6 +181,20 @@ struct StudioState {
     float colorSRGB[3] = {0.08f, 0.085f, 0.10f};
     OKLCH oklch{0.18f, 0.01f, 250.0f};
     float fillTolerance = 0.08f;
+    MagicFillMode magicFillMode = MagicFillMode::Tap;
+    MagicFillReferMode magicFillReferMode = MagicFillReferMode::OtherLayers;
+    float magicFillTolerance = 0.15f;
+    int magicFillCloseGap = 4;
+    int magicFillExpand = 1;
+    bool magicFillStopAtLineCenter = true;
+
+    // Live Magic Fill ColorDrop HUD state
+    bool magicFillTuning = false;
+    bool magicFillScrubMoved = false;
+    bool magicFillHitLimit = false;
+    float magicFillLiveTolerance = 0.15f;
+    Vec2 magicFillAnchorCanvas{0.0f, 0.0f};
+    size_t magicFillPreviewPixels = 0;
 
     // Transform tool parameters
     float transformDX = 0.0f;
@@ -198,6 +217,9 @@ struct StudioState {
     float liveImgH = 0.0f;
     // Image layer explicitly picked with the Select tool (0 = nothing selected)
     uint64_t selectedImageLayerId = 0;
+    // Frame selected on canvas/Layers without being entered (0 = none).
+    // Double-clicking a frame enters it (doc.activeArtboardIndex() >= 0).
+    uint64_t selectedFrameId = 0;
     // Transform handle hover/press feedback (pixel selection and Select-tool boxes)
     int selectionHoverHandle = -1;
     int selectionActiveHandle = -1;

@@ -17,16 +17,20 @@ namespace canvas {
 void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, ImDrawList* pdl, bool frameToolActive, bool hasActiveFrame, uint64_t activeFrameId) {
     ImGuiIO& io = ImGui::GetIO();
 
-        const float framePanelReserve = (hasActiveFrame ? 64.0f : 0.0f) + 36.0f;
+        const bool hasFrameSection = hasActiveFrame || (state.selectedFrameId != 0 && !doc.artboards().empty());
+        const float framePanelReserve = (hasFrameSection ? 64.0f : 0.0f) + 36.0f;
         if (!frameToolActive) {
         ImGui::BeginChild("##LayersScroll", ImVec2(0, -framePanelReserve), false);
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
         if (doc.layers().empty()) ImGui::TextDisabled("No layers");
 
-        // Show Frames in the Layers list (root view)
+        // Show Frames in the Layers list (root view): single-click selects,
+        // double-click enters/opens, right-click offers Open/Export/Delete.
         if (!hasActiveFrame && !doc.artboards().empty()) {
+            int pendingDeleteFrameIdx = -1;
             for (size_t fi = 0; fi < doc.artboards().size(); ++fi) {
                 const auto& ab = doc.artboards()[fi];
+                const bool isSelectedFrame = (state.selectedFrameId != 0 && state.selectedFrameId == ab.id);
                 ImGui::PushID(static_cast<int>(ab.id) + 100000);
                 const float rowH = 30.0f;
                 const float availW = ImGui::GetContentRegionAvail().x;
@@ -35,39 +39,43 @@ void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, Im
 
                 ImGui::InvisibleButton("##FrameLayerRow", ImVec2(availW, rowH));
                 const bool hov = ImGui::IsItemHovered();
-                if (hov) {
+                if (isSelectedFrame) {
+                    pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH),
+                                       IM_COL32(55, 82, 128, 195), 4.0f);
+                } else if (hov) {
                     pdl->AddRectFilled(rowStart, ImVec2(rowStart.x + availW, rowStart.y + rowH),
                                        IM_COL32(48, 52, 66, 175), 4.0f);
                 }
-                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
-                    const bool hadSelectedImage = (state.selectedImageLayerId != 0);
-                    uint64_t restoreLayerId = 0;
-                    if (hadSelectedImage) {
-                        restoreLayerId = state.lastLayerBeforeSelection;
-                        state.lastLayerBeforeSelection = 0;
-                    } else if (state.lastLayerBeforeSelection == 0 || doc.activeArtboardIndex() < 0) {
-                        const Layer* cur = doc.activeLayerPtr();
-                        if (cur && !cur->imageData.isImageLayer) {
-                            state.lastLayerBeforeSelection = cur->id;
-                        }
-                    }
-                    doc.setActiveArtboardIndex(static_cast<int>(fi));
-                    // Entering a frame from the panel fits it like Ctrl+0
-                    // (the app handles the fit; UI cannot reach the camera fit).
-                    actions.wantFitFrame = true;
-                    actions.fitFrameIdx = static_cast<int>(fi);
+                if (hov) {
+                    ImGui::SetTooltip("Click to select · Double-click to open frame");
+                }
+                if (hov && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    actions.wantEnterFrame = true;
+                    actions.enterFrameIdx = static_cast<int>(fi);
+                    state.renamingLayerIdx = -1;
+                } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left) ||
+                           ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+                    state.selectedFrameId = ab.id;
                     state.canvasBgSelected = false;
                     state.selectedImageLayerId = 0;
                     state.selection.clear();
-                    if (hadSelectedImage && restoreLayerId != 0) {
-                        for (size_t li = 0; li < doc.layers().size(); ++li) {
-                            if (doc.layers()[li] && doc.layers()[li]->id == restoreLayerId) {
-                                doc.setActiveLayerIndex(li);
-                                break;
-                            }
-                        }
-                    }
                     state.renamingLayerIdx = -1;
+                }
+                if (ImGui::BeginPopupContextItem("##FrameRowCtx")) {
+                    if (ImGui::MenuItem("Open Frame")) {
+                        actions.wantEnterFrame = true;
+                        actions.enterFrameIdx = static_cast<int>(fi);
+                    }
+                    if (ImGui::MenuItem("Export Frame...")) {
+                        state.exportSource = 2;
+                        state.exportFrameIdx = static_cast<int>(fi);
+                        state.showExportModal = true;
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Delete Frame")) {
+                        pendingDeleteFrameIdx = static_cast<int>(fi);
+                    }
+                    ImGui::EndPopup();
                 }
                 ui::drawStudioIcon(pdl, ImVec2(rowStart.x + 14.0f, rowStart.y + rowH * 0.5f),
                                    14.0f, ui::StudioIcon::Frame, IM_COL32(96, 165, 250, 235));
@@ -79,6 +87,17 @@ void drawLayerList(StudioState& state, Document& doc, StudioActions& actions, Im
                 pdl->AddText(ImVec2(rowStart.x + availW - dimW - 6.0f, textY),
                              IM_COL32(148, 163, 184, 170), dimTxt);
                 ImGui::PopID();
+            }
+            if (pendingDeleteFrameIdx >= 0 &&
+                pendingDeleteFrameIdx < static_cast<int>(doc.artboards().size())) {
+                if (doc.deleteFrameRecorded(static_cast<size_t>(pendingDeleteFrameIdx))) {
+                    doc.markModified();
+                    state.selectedFrameId = 0;
+                    state.selectedImageLayerId = 0;
+                    state.lastLayerBeforeSelection = 0;
+                    state.renamingFrameIdx = -1;
+                    state.showToast("Deleted frame and contents");
+                }
             }
             ImGui::Separator();
         }

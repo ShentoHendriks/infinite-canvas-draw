@@ -95,7 +95,17 @@ void CanvasApp::moveCanvasPointer(float sx, float sy, bool /*fromPen*/)
             }
         }
         if (selectTargetIsFrame) {
-            const int abIdx = doc.activeArtboardIndex();
+            int abIdx = -1;
+            if (xformFrameId != 0) {
+                for (size_t i = 0; i < doc.artboards().size(); ++i) {
+                    if (doc.artboards()[i].id == xformFrameId) {
+                        abIdx = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (abIdx < 0) abIdx = doc.activeArtboardIndex();
+            if (abIdx < 0) abIdx = selectedFrameIndex();
             if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
                 auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
                 int32_t newX = static_cast<int32_t>(std::round(nx));
@@ -172,10 +182,18 @@ void CanvasApp::moveCanvasPointer(float sx, float sy, bool /*fromPen*/)
         state.transformScale = newScale;
         state.transformDX = newCx - baseCx;
         state.transformDY = newCy - baseCy;
+    } else if (magicFillTuningActive) {
+        updateMagicFillDrag(sx, sy);
     } else if (state.isDraggingPreview) {
         state.dragEndCanvas = state.cursorCanvasPos;
         if (state.activeTool == canvas::ToolKind::SelectLasso) {
             state.pendingLasso.push_back(state.cursorCanvasPos);
+        } else if (state.activeTool == canvas::ToolKind::MagicFill) {
+            if (state.pendingLasso.empty() ||
+                std::hypot(state.cursorCanvasPos.x - state.pendingLasso.back().x,
+                           state.cursorCanvasPos.y - state.pendingLasso.back().y) >= 1.5f) {
+                state.pendingLasso.push_back(state.cursorCanvasPos);
+            }
         }
     }
 }
@@ -186,6 +204,9 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
         if (isZooming) {
             isZooming = false;
             state.isScrubZooming = false;
+        }
+        if (magicFillTuningActive) {
+            commitMagicFill();
         }
         if (isPainting) {
             isPainting = false;
@@ -394,6 +415,8 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
                 state.selection.setLasso(state.pendingLasso);
                 state.transformDX = state.transformDY = state.transformRotDeg = 0.0f;
                 state.transformScale = 1.0f;
+            } else if (state.activeTool == canvas::ToolKind::MagicFill) {
+                commitMagicFill();
             } else if (state.activeTool == canvas::ToolKind::Frame) {
                 const float minX = std::min(state.dragStartCanvas.x, state.dragEndCanvas.x);
                 const float minY = std::min(state.dragStartCanvas.y, state.dragEndCanvas.y);
@@ -426,10 +449,9 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
                         }
                     }
                     if (hitIdx >= 0) {
-                        doc.setActiveArtboardIndex(hitIdx);
-                        state.showRightDock = true;
+                        selectFrame(hitIdx);
                     }
-                    // A miss keeps the current frame selected (Exit/Esc leaves it).
+                    // A miss keeps the current entered frame (Exit/Esc leaves it).
                 }
             }
         }
@@ -437,7 +459,8 @@ void CanvasApp::endCanvasPointer(bool isLeftOrPen, bool isMiddleButton)
     if (isMiddleButton || isPanning) {
         isPanning = false;
     }
-    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection ||
+                  state.isDraggingPreview || magicFillTuningActive || (selectDragMode != SelectDragMode::None);
 }
 
 } // namespace canvas::app

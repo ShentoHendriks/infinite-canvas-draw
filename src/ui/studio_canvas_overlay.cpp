@@ -126,27 +126,27 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
     }
 
     // 2. Named Artboard Frames (outlines + name labels hidden while a frame
-    // is selected: the artist is inside the page, not looking at frames)
+    // is entered: the artist is inside the page, not looking at frames)
     if (!frameActive) {
     for (size_t i = 0; i < doc.artboards().size(); ++i) {
         const auto& ab = doc.artboards()[i];
-        bool isActive = (static_cast<int>(i) == doc.activeArtboardIndex());
+        bool isSelected = (state.selectedFrameId != 0 && ab.id == state.selectedFrameId);
 
         ImVec2 p0 = c2s({static_cast<float>(ab.x), static_cast<float>(ab.y)});
         ImVec2 p1 = c2s({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y)});
         ImVec2 p2 = c2s({static_cast<float>(ab.x + ab.width), static_cast<float>(ab.y + ab.height)});
         ImVec2 p3 = c2s({static_cast<float>(ab.x), static_cast<float>(ab.y + ab.height)});
 
-        ImU32 borderCol = isActive
-            ? IM_COL32(55, 142, 240, 225)
+        ImU32 borderCol = isSelected
+            ? IM_COL32(55, 142, 240, 235)
             : (lightBg ? IM_COL32(71, 85, 105, 110) : IM_COL32(148, 163, 184, 105));
-        float thickness = isActive ? 1.5f : 1.0f;
+        float thickness = isSelected ? 1.8f : 1.0f;
 
         bg->AddQuad(p0, p1, p2, p3, borderCol, thickness);
 
         // Top-left low-opacity Figma-style frame label
-        ImU32 labelCol = isActive
-            ? (lightBg ? IM_COL32(55, 142, 240, 200) : IM_COL32(96, 165, 250, 210))
+        ImU32 labelCol = isSelected
+            ? (lightBg ? IM_COL32(55, 142, 240, 225) : IM_COL32(96, 165, 250, 235))
             : (lightBg ? IM_COL32(30, 41, 59, 130) : IM_COL32(226, 232, 240, 125));
         ImVec2 labelPos(p0.x, p0.y - ImGui::GetFontSize() - 4.0f);
         bg->AddText(labelPos, labelCol, ab.name.c_str());
@@ -271,25 +271,88 @@ void drawCanvasOverlays(StudioState& state, const Document& doc, ImVec2 vpSize) 
             ImVec2 center((s0.x + s1.x) * 0.5f, (s0.y + s1.y) * 0.5f);
             ImVec2 rad(std::abs(s1.x - s0.x) * 0.5f, std::abs(s1.y - s0.y) * 0.5f);
             fg->AddEllipse(center, rad, prevCol, 0.0f, 48, 1.8f);
-        } else if (state.activeTool == ToolKind::SelectLasso && state.pendingLasso.size() >= 2) {
+        } else if ((state.activeTool == ToolKind::SelectLasso || state.activeTool == ToolKind::MagicFill) &&
+                   state.pendingLasso.size() >= 2) {
             std::vector<ImVec2> pts;
+            pts.reserve(state.pendingLasso.size());
             for (const auto& p : state.pendingLasso) {
                 pts.push_back(c2s(p));
             }
-            fg->AddPolyline(pts.data(), static_cast<int>(pts.size()), prevCol, 0, 1.6f);
+            const bool isEnclose = (state.activeTool == ToolKind::MagicFill &&
+                                    state.magicFillMode == MagicFillMode::Enclose);
+            const ImU32 strokeCol = (state.activeTool == ToolKind::MagicFill)
+                ? IM_COL32(72, 187, 255, 235)
+                : prevCol;
+            fg->AddPolyline(pts.data(), static_cast<int>(pts.size()), strokeCol, 0, isEnclose ? 1.8f : 2.2f);
+            if (isEnclose && pts.size() >= 3) {
+                fg->AddLine(pts.back(), pts.front(), IM_COL32(72, 187, 255, 130), 1.3f);
+            }
         }
     }
 
-    // 6. Transform Tool only: resize handles for the active Frame (handles
-    // only, no outline/label) or Image Layer. Under every other tool a
-    // selected frame shows no transform chrome at all.
-    if (state.activeTool == ToolKind::Transform) {
+    // 5b. Magic Fill Tap & Tune (ColorDrop) live threshold HUD
+    if (state.magicFillTuning) {
+        const ImVec2 anchorScr = c2s(state.magicFillAnchorCanvas);
+        fg->AddCircle(anchorScr, 7.0f, IM_COL32(255, 255, 255, 220), 20, 2.2f);
+        fg->AddCircle(anchorScr, 7.0f, IM_COL32(55, 142, 240, 240), 20, 1.2f);
+
+        if (state.magicFillScrubMoved) {
+            const float barW = 240.0f;
+            const float barH = 38.0f;
+            const float bx = (vpSize.x - barW) * 0.5f;
+            const float by = 52.0f;
+            const ImVec2 p0(bx, by);
+            const ImVec2 p1(bx + barW, by + barH);
+            fg->AddRectFilled(p0, p1, IM_COL32(22, 24, 30, 225), 8.0f);
+            fg->AddRect(p0, p1, IM_COL32(255, 255, 255, 36), 8.0f, 0, 1.0f);
+
+            const float tolFrac = std::clamp(state.magicFillLiveTolerance, 0.0f, 1.0f);
+            char label[64];
+            std::snprintf(label, sizeof(label), "Magic Fill Threshold  %.0f%%", tolFrac * 100.0f);
+            fg->AddText(ImVec2(bx + 12.0f, by + 6.0f), IM_COL32(236, 240, 246, 245), label);
+
+            if (state.magicFillHitLimit) {
+                const char* warn = "Open";
+                const ImVec2 ws = ImGui::CalcTextSize(warn);
+                fg->AddText(ImVec2(bx + barW - ws.x - 12.0f, by + 6.0f),
+                            IM_COL32(251, 191, 36, 240), warn);
+            }
+
+            const float trackX0 = bx + 12.0f;
+            const float trackX1 = bx + barW - 12.0f;
+            const float trackY0 = by + 26.0f;
+            const float trackY1 = by + 31.0f;
+            fg->AddRectFilled(ImVec2(trackX0, trackY0), ImVec2(trackX1, trackY1),
+                              IM_COL32(255, 255, 255, 34), 2.5f);
+            const float fillX = trackX0 + (trackX1 - trackX0) * tolFrac;
+            if (fillX > trackX0 + 1.0f) {
+                fg->AddRectFilled(ImVec2(trackX0, trackY0), ImVec2(fillX, trackY1),
+                                  IM_COL32(55, 142, 240, 245), 2.5f);
+            }
+        }
+    }
+
+    // 6. Resize handles: shown under Transform for entered/selected Frame or
+    // Image Layer, and also under Select/Frame when a Frame is selected on
+    // the root canvas (not yet entered) so selection is clearly indicated.
+    const bool showSelectedFrameHandles =
+        !frameActive && state.selectedFrameId != 0 &&
+        (state.activeTool == ToolKind::Select || state.activeTool == ToolKind::Frame);
+    if (state.activeTool == ToolKind::Transform || showSelectedFrameHandles) {
         bool hasSelBox = false;
-        bool isFrameBox = false; // frame boxes draw handles only (no outline/label)
+        bool isFrameBox = false; // frame boxes draw handles only (outline is drawn in section 2)
         float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
-        const int abIdx = doc.activeArtboardIndex();
+        int abIdx = doc.activeArtboardIndex();
+        if (abIdx < 0 && state.selectedFrameId != 0) {
+            for (size_t i = 0; i < doc.artboards().size(); ++i) {
+                if (doc.artboards()[i].id == state.selectedFrameId) {
+                    abIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
         const Layer* selImage = nullptr;
-        if (state.selectedImageLayerId != 0) {
+        if (state.activeTool == ToolKind::Transform && state.selectedImageLayerId != 0) {
             for (const auto& l : doc.layers()) {
                 if (l && l->id == state.selectedImageLayerId && l->imageData.isImageLayer) {
                     selImage = l.get();
@@ -494,12 +557,16 @@ void drawCanvasCursor(const StudioState& state, ImVec2 mp) {
         drawCrispLine(ImVec2(cx, cy), ImVec2(cx + 8.0f, cy - 8.0f), hair * 1.15f);
         drawCrispLine(ImVec2(cx + 5.0f, cy - 9.0f), ImVec2(cx + 9.0f, cy - 5.0f), hair * 1.25f);
         drawCrispLine(ImVec2(cx + 8.0f, cy - 8.0f), ImVec2(cx + 11.5f, cy - 11.5f), hair * 1.8f);
-    } else if (state.activeTool == ToolKind::Fill) {
+    } else if (state.activeTool == ToolKind::Fill || state.activeTool == ToolKind::MagicFill) {
         drawCrispLine(ImVec2(cx - 1.0f, cy), ImVec2(cx + 5.5f, cy - 5.5f), hair * 1.15f);
         drawCrispLine(ImVec2(cx + 5.5f, cy - 5.5f), ImVec2(cx + 10.0f, cy - 1.0f), hair * 1.15f);
         drawCrispLine(ImVec2(cx + 10.0f, cy - 1.0f), ImVec2(cx + 3.8f, cy + 4.5f), hair * 1.15f);
         drawCrispLine(ImVec2(cx + 3.8f, cy + 4.5f), ImVec2(cx - 1.0f, cy), hair * 1.15f);
         fg->AddCircleFilled(ImVec2(cx - 2.0f, cy + 3.0f), 1.6f, primaryCol);
+        if (state.activeTool == ToolKind::MagicFill) {
+            drawCrispLine(ImVec2(cx - 6.0f, cy - 6.0f), ImVec2(cx - 6.0f, cy - 2.0f), hair);
+            drawCrispLine(ImVec2(cx - 8.0f, cy - 4.0f), ImVec2(cx - 4.0f, cy - 4.0f), hair);
+        }
     } else if (state.activeTool == ToolKind::Text) {
         drawCrispLine(ImVec2(cx, cy - 7.5f), ImVec2(cx, cy + 7.5f), hair);
         drawCrispLine(ImVec2(cx - 3.0f, cy - 7.5f), ImVec2(cx + 3.0f, cy - 7.5f), hair);

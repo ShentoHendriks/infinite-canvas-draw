@@ -91,7 +91,8 @@ void CanvasApp::stampWithSymmetry(const canvas::StrokeSample& s, bool isFirst)
     }
 }
 
-void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/)
+void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool isLeftOrPen, bool /*fromPen*/,
+                                   int clickCount)
 {
     lastPointerScreen = {sx, sy};
     const float fb = getFbScale();
@@ -108,6 +109,7 @@ void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool
         const bool isPaintTool = state.activeTool == canvas::ToolKind::Brush ||
                                  state.activeTool == canvas::ToolKind::Eraser ||
                                  state.activeTool == canvas::ToolKind::Fill ||
+                                 state.activeTool == canvas::ToolKind::MagicFill ||
                                  state.activeTool == canvas::ToolKind::Line ||
                                  state.activeTool == canvas::ToolKind::Rect ||
                                  state.activeTool == canvas::ToolKind::Ellipse;
@@ -127,12 +129,14 @@ void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool
         } else if (state.activeTool == canvas::ToolKind::Text) {
             beginTextLayer(cp);
         } else if (state.activeTool == canvas::ToolKind::Select) {
-            beginSelectTool(cp, sx, sy, fb);
+            beginSelectTool(cp, sx, sy, fb, clickCount);
         } else if (state.activeTool == canvas::ToolKind::SelectRect ||
                    state.activeTool == canvas::ToolKind::Transform) {
             beginTransformTool(cp, sx, sy, fb);
         } else if (state.activeTool == canvas::ToolKind::Frame) {
-            beginFrameTool(cp, fb);
+            beginFrameTool(cp, fb, clickCount);
+        } else if (state.activeTool == canvas::ToolKind::MagicFill) {
+            beginMagicFill(cp, sx, sy);
         } else if (state.activeTool == canvas::ToolKind::Line ||
                    state.activeTool == canvas::ToolKind::Rect ||
                    state.activeTool == canvas::ToolKind::Ellipse ||
@@ -140,7 +144,8 @@ void CanvasApp::beginCanvasPointer(float sx, float sy, bool isMiddleButton, bool
             beginShapeDrag(cp);
         }
     }
-    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection || state.isDraggingPreview || (selectDragMode != SelectDragMode::None);
+    pointerBusy = isPainting || isPanning || isZooming || isMovingSelection || isScalingSelection ||
+                  state.isDraggingPreview || magicFillTuningActive || (selectDragMode != SelectDragMode::None);
 }
 
 void CanvasApp::beginBrushStroke(const canvas::Vec2& cp)
@@ -185,6 +190,10 @@ void CanvasApp::beginFill(const canvas::Vec2& cp)
 void CanvasApp::beginTextLayer(const canvas::Vec2& cp)
 {
     auto& tl = doc.addLayer("Text Layer");
+    const int abIdx = doc.activeArtboardIndex();
+    if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
+        tl.frameId = doc.artboards()[static_cast<size_t>(abIdx)].id;
+    }
     tl.textData.isTextLayer = true;
     tl.textData.text = "Studio Note";
     tl.textData.x = cp.x;
@@ -199,7 +208,7 @@ void CanvasApp::beginTextLayer(const canvas::Vec2& cp)
     state.showToast("Created editable text layer");
 }
 
-void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, float fb)
+void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, float fb, int clickCount)
 {
     selectDragMode = SelectDragMode::None;
     selectHandleIdx = -1;
@@ -207,6 +216,11 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
     float bx = 0.0f, by = 0.0f, bw = 0.0f, bh = 0.0f;
     bool isFrame = false;
     const bool hasBox = getSelectedBox(bx, by, bw, bh, isFrame);
+    auto currentFrameIdx = [&]() -> int {
+        const int activeIdx = doc.activeArtboardIndex();
+        if (activeIdx >= 0 && activeIdx < static_cast<int>(doc.artboards().size())) return activeIdx;
+        return selectedFrameIndex();
+    };
 
     // 1. Handles of the current selection always win, so resizing never accidentally selects something else.
     if (hasBox) {
@@ -233,7 +247,7 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
                 selectDragOriginCanvas = cp;
                 selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
                 if (isFrame) {
-                    const int abIdx = doc.activeArtboardIndex();
+                    const int abIdx = currentFrameIdx();
                     if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
                         xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
                         xformFrameId = xformFrameBefore.id;
@@ -252,7 +266,7 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
     }
 
     // 2. Images are hit-tested regardless of the active layer or frame, so they are always selectable.
-    if (selectDragMode == SelectDragMode::None) {
+    if (selectDragMode == SelectDragMode::None && doc.activeArtboardIndex() < 0) {
         for (size_t i = doc.layers().size(); i > 0; --i) {
             const auto& l = doc.layers()[i - 1];
             if (!l->visible || !l->imageData.isImageLayer) continue;
@@ -262,6 +276,7 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
                 rememberLayerBeforeSelection();
                 state.selection.clear();
                 doc.setActiveArtboardIndex(-1);
+                state.selectedFrameId = 0;
                 doc.setActiveLayerIndex(i - 1);
                 state.selectedImageLayerId = l->id;
                 selectDragMode = SelectDragMode::Move;
@@ -279,15 +294,21 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
         }
     }
 
-    // 3. Move the current frame/image when clicking inside its own box.
+    // 3. Click inside the current frame/image box: double-click enters a selected frame;
+    // single-click moves the box.
     if (selectDragMode == SelectDragMode::None && hasBox &&
         cp.x >= bx && cp.x <= bx + bw && cp.y >= by && cp.y <= by + bh) {
+        if (isFrame && clickCount >= 2 && doc.activeArtboardIndex() < 0) {
+            const int abIdx = currentFrameIdx();
+            if (abIdx >= 0) enterFrame(abIdx);
+            return;
+        }
         selectDragMode = SelectDragMode::Move;
         selectTargetIsFrame = isFrame;
         selectDragOriginCanvas = cp;
         selectOrigX = bx; selectOrigY = by; selectOrigW = bw; selectOrigH = bh;
         if (isFrame) {
-            const int abIdx = doc.activeArtboardIndex();
+            const int abIdx = currentFrameIdx();
             if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
                 xformFrameBefore = doc.artboards()[static_cast<size_t>(abIdx)];
                 xformFrameId = xformFrameBefore.id;
@@ -302,46 +323,35 @@ void CanvasApp::beginSelectTool(const canvas::Vec2& cp, float sx, float sy, floa
         }
     }
 
-    // 4. Frames are also hit-tested regardless of the active layer.
-    if (selectDragMode == SelectDragMode::None) {
+    // 4. Frames are hit-tested on the root canvas: single-click selects (and can drag),
+    // double-click enters/opens the frame.
+    if (selectDragMode == SelectDragMode::None && doc.activeArtboardIndex() < 0) {
         bool hit = false;
         for (size_t i = doc.artboards().size(); i > 0; --i) {
             const auto& ab = doc.artboards()[i - 1];
             if (cp.x >= ab.x && cp.x <= ab.x + ab.width &&
                 cp.y >= ab.y && cp.y <= ab.y + ab.height) {
-                const int prevAbIdx = doc.activeArtboardIndex();
-                rememberLayerBeforeSelection();
-                deselectImageAndRestoreLayer();
-                state.selection.clear();
-                doc.setActiveArtboardIndex(static_cast<int>(i - 1));
-                selectDragMode = SelectDragMode::Move;
-                selectTargetIsFrame = true;
-                selectDragOriginCanvas = cp;
-                selectOrigX = static_cast<float>(ab.x);
-                selectOrigY = static_cast<float>(ab.y);
-                selectOrigW = static_cast<float>(ab.width);
-                selectOrigH = static_cast<float>(ab.height);
-                xformFrameBefore = ab;
-                xformFrameId = ab.id;
-                state.selectedImageLayerId = 0;
-                state.showRightDock = true;
-                if (static_cast<int>(i - 1) != prevAbIdx) {
-                    // Entering a different frame with Select centers/fits it
-                    // like Ctrl+0. Recompute the drag origin under the new
-                    // camera so a move-drag starting with this click does
-                    // not jump by the fit delta on the first mouse move.
-                    fitFrameToViewport(ab);
-                    selectDragOriginCanvas = state.camera.screenToCanvas({sx * fb, sy * fb}, vpPhys());
-                    state.cursorCanvasPos = selectDragOriginCanvas;
+                const int hitIdx = static_cast<int>(i - 1);
+                if (clickCount >= 2) {
+                    enterFrame(hitIdx);
+                } else {
+                    selectFrame(hitIdx);
+                    selectDragMode = SelectDragMode::Move;
+                    selectTargetIsFrame = true;
+                    selectDragOriginCanvas = cp;
+                    selectOrigX = static_cast<float>(ab.x);
+                    selectOrigY = static_cast<float>(ab.y);
+                    selectOrigW = static_cast<float>(ab.width);
+                    selectOrigH = static_cast<float>(ab.height);
+                    xformFrameBefore = ab;
+                    xformFrameId = ab.id;
                 }
                 hit = true;
                 break;
             }
         }
-        if (!hit && doc.activeArtboardIndex() < 0) {
-            // No frame is active: clicking empty canvas clears the
-            // image selection as before. With a frame active it
-            // stays selected until Exit Frame (button/Esc).
+        if (!hit) {
+            state.selectedFrameId = 0;
             state.selectedImageLayerId = 0;
             restoreLayerBeforeSelection();
         }
@@ -433,21 +443,21 @@ void CanvasApp::beginTransformTool(const canvas::Vec2& cp, float sx, float sy, f
     }
 }
 
-void CanvasApp::beginFrameTool(const canvas::Vec2& cp, float fb)
+void CanvasApp::beginFrameTool(const canvas::Vec2& cp, float fb, int clickCount)
 {
-    // Grabbing an existing frame moves/resizes it instead of
-    // creating another one: inside the frame moves it, on its
-    // border resizes it (the same drag state machine, live layer
-    // offset, and undo commit the Select tool uses). Only a drag
+    // Grabbing an existing frame selects and moves/resizes it instead of
+    // creating another one: inside the frame moves it, on its border resizes
+    // it. Double-clicking inside an existing frame enters it. Only a drag
     // that starts off every frame creates a new frame.
     const float borderCanvas = 8.0f * fb / std::max(state.camera.physicalScale(), 1e-4f);
     canvas::FrameHit frameHit;
     const int hitIdx = canvas::hitTestFrame(doc.artboards(), cp.x, cp.y, borderCanvas, frameHit);
     if (hitIdx >= 0) {
-        rememberLayerBeforeSelection();
-        deselectImageAndRestoreLayer();
-        state.selection.clear();
-        doc.setActiveArtboardIndex(hitIdx);
+        if (clickCount >= 2 && frameHit.kind == canvas::FrameHitKind::Inside && doc.activeArtboardIndex() < 0) {
+            enterFrame(hitIdx);
+            return;
+        }
+        selectFrame(hitIdx);
         const canvas::Artboard& ab = doc.artboards()[static_cast<size_t>(hitIdx)];
         xformFrameBefore = ab;
         xformFrameId = ab.id;
@@ -465,7 +475,6 @@ void CanvasApp::beginFrameTool(const canvas::Vec2& cp, float fb)
             selectHandleIdx = -1;
         }
         state.selectedImageLayerId = 0;
-        state.showRightDock = true;
     } else {
         state.isDraggingPreview = true;
         state.dragStartCanvas = cp;
@@ -486,7 +495,10 @@ void CanvasApp::beginShapeDrag(const canvas::Vec2& cp)
 
 bool CanvasApp::getSelectedBox(float& bx, float& by, float& bw, float& bh, bool& isFrame)
 {
-    const int abIdx = doc.activeArtboardIndex();
+    int abIdx = doc.activeArtboardIndex();
+    if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) {
+        abIdx = selectedFrameIndex();
+    }
     if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
         const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
         bx = static_cast<float>(ab.x);

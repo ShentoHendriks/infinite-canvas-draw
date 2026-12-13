@@ -12,6 +12,7 @@ add_executable(infinite_canvas WIN32
     canvas_app.cpp
     canvas_app_actions.cpp
     canvas_app_selection.cpp
+    canvas_app_magic_fill.cpp
     canvas_app_pointer.cpp
     canvas_app_pointer_move.cpp
     canvas_app_events.cpp

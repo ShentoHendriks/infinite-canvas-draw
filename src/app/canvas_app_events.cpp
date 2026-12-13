@@ -119,6 +119,11 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
             state.showToast(std::string("Saved ") + state.projectPath);
         }
     } else if (ctrlHeld && shiftHeld && ev.key.key == SDLK_E) {
+        const int targetAb = (doc.activeArtboardIndex() >= 0) ? doc.activeArtboardIndex() : selectedFrameIndex();
+        if (targetAb >= 0) {
+            state.exportSource = 2;
+            state.exportFrameIdx = targetAb;
+        }
         state.showExportModal = true;
     } else if (ctrlHeld && ev.key.key == SDLK_V) {
         const canvas::Vec2 center = state.camera.screenToCanvas({vpPhys().x * 0.5f, vpPhys().y * 0.5f}, vpPhys());
@@ -128,6 +133,7 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
                                     static_cast<int32_t>(std::round(center.y)))) {
             doc.recordLayerAdded(doc.layers().size() - 1);
             doc.setActiveArtboardIndex(-1);
+            state.selectedFrameId = 0;
             state.selectedImageLayerId = doc.activeLayer().id;
             state.activeTool = canvas::ToolKind::Select;
             state.showRightDock = true;
@@ -136,11 +142,12 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
             state.showToast("No image found in clipboard");
         }
     } else if (ev.key.key == SDLK_DELETE || ev.key.key == SDLK_BACKSPACE) {
-        const int abIdx = doc.activeArtboardIndex();
+        const int abIdx = (doc.activeArtboardIndex() >= 0) ? doc.activeArtboardIndex() : selectedFrameIndex();
         if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
             doc.deleteFrameRecorded(static_cast<size_t>(abIdx));
             doc.markModified();
             state.selectedImageLayerId = 0;
+            state.selectedFrameId = 0;
             state.lastLayerBeforeSelection = 0;
             state.renamingFrameIdx = -1;
             state.showToast("Deleted frame and contents");
@@ -167,6 +174,7 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
     else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_P) canvas::activateStudioPreset(state, state.lastPenPresetIdx);
     else if (!ctrlHeld && !altHeld && ev.key.key == SDLK_E) canvas::activateStudioPreset(state, state.lastEraserPresetIdx);
     else if (ev.key.key == SDLK_I) state.activeTool = canvas::ToolKind::Eyedropper;
+    else if (shiftHeld && ev.key.key == SDLK_G) state.activeTool = canvas::ToolKind::MagicFill;
     else if (ev.key.key == SDLK_G) state.activeTool = canvas::ToolKind::Fill;
     else if (ev.key.key == SDLK_L) state.activeTool = canvas::ToolKind::Line;
     else if (ev.key.key == SDLK_U) state.activeTool = canvas::ToolKind::Rect;
@@ -175,6 +183,10 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
     else if (ev.key.key == SDLK_W) state.activeTool = canvas::ToolKind::SelectLasso;
     else if (ev.key.key == SDLK_T) state.activeTool = canvas::ToolKind::Transform;
     else if (ev.key.key == SDLK_X) state.activeTool = canvas::ToolKind::Text;
+    else if (ev.key.key == SDLK_ESCAPE && magicFillTuningActive) {
+        cancelMagicFill();
+        pointerBusy = false;
+    }
     else if (ev.key.key == SDLK_ESCAPE && (isMovingSelection || isScalingSelection || hasLiftedSelection)) {
         isMovingSelection = false;
         isScalingSelection = false;
@@ -189,16 +201,17 @@ void CanvasApp::onKeyDown(const SDL_Event& ev) {
         selectHandleIdx = -1;
     }
     else if (ev.key.key == SDLK_ESCAPE && doc.activeArtboardIndex() >= 0) {
-        doc.setActiveArtboardIndex(-1);
+        exitFrame();
+    }
+    else if (ev.key.key == SDLK_ESCAPE && state.selectedFrameId != 0) {
+        state.selectedFrameId = 0;
         restoreLayerBeforeSelection();
-        state.selectedImageLayerId = 0;
-        state.showRightDock = true;
     }
     else if (shiftHeld && ev.key.key == SDLK_0) state.camera.reset();
     else if (ctrlHeld && ev.key.key == SDLK_0) {
-        // Fit the active frame to the viewport (every frame when
+        // Fit the entered/selected frame to the viewport (every frame when
         // none is selected; reset the view when there are none).
-        const int abIdx = doc.activeArtboardIndex();
+        const int abIdx = (doc.activeArtboardIndex() >= 0) ? doc.activeArtboardIndex() : selectedFrameIndex();
         if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
             fitFrameToViewport(doc.artboards()[static_cast<size_t>(abIdx)]);
         } else if (!doc.artboards().empty()) {
@@ -281,14 +294,25 @@ void CanvasApp::onPenAxis(const SDL_Event& ev) {
 }
 
 void CanvasApp::onPenDown(const SDL_Event& ev) {
-    lastPenEventNs = SDL_GetTicksNS();
+    const Uint64 nowNs = SDL_GetTicksNS();
+    lastPenEventNs = nowNs;
     penInContact = true;
     penEraserTipActive = (ev.ptouch.pen_state & SDL_PEN_INPUT_ERASER_TIP) != 0;
     state.cursorScreenPos = {ev.ptouch.x, ev.ptouch.y};
     state.hasCursorPos = true;
+    int clicks = 1;
+    if (lastPenDownNs != 0 && nowNs >= lastPenDownNs &&
+        (nowNs - lastPenDownNs) <= 400'000'000ULL &&
+        std::hypot(ev.ptouch.x - lastPenDownScreen.x, ev.ptouch.y - lastPenDownScreen.y) <= 8.0f) {
+        clicks = 2;
+        lastPenDownNs = 0;
+    } else {
+        lastPenDownNs = nowNs;
+        lastPenDownScreen = {ev.ptouch.x, ev.ptouch.y};
+    }
     if (!io.WantCaptureMouse &&
         !canvas::isPointOverStudioChrome(ev.ptouch.x, ev.ptouch.y, state, io.DisplaySize.x, io.DisplaySize.y)) {
-        beginCanvasPointer(ev.ptouch.x, ev.ptouch.y, false, true, true);
+        beginCanvasPointer(ev.ptouch.x, ev.ptouch.y, false, true, true, clicks);
     }
 }
 
@@ -310,13 +334,19 @@ void CanvasApp::onMouseButtonDown(const SDL_Event& ev) {
         state.hasCursorPos = true;
         if (!io.WantCaptureMouse &&
             !canvas::isPointOverStudioChrome(ev.button.x, ev.button.y, state, io.DisplaySize.x, io.DisplaySize.y)) {
+            if (ev.button.button == SDL_BUTTON_RIGHT && magicFillTuningActive) {
+                cancelMagicFill();
+                pointerBusy = false;
+                return;
+            }
             state.lastPressure = 1.0f;
             state.lastTiltX = 0.0f;
             state.lastTiltY = 0.0f;
             penEraserTipActive = false;
             beginCanvasPointer(ev.button.x, ev.button.y,
                                ev.button.button == SDL_BUTTON_MIDDLE,
-                               ev.button.button == SDL_BUTTON_LEFT, false);
+                               ev.button.button == SDL_BUTTON_LEFT, false,
+                               static_cast<int>(ev.button.clicks));
         }
     }
 }

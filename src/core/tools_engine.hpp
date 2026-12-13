@@ -187,6 +187,74 @@ size_t floodFill(Document& doc,
                         float tolerance = 0.08f,
                         int32_t maxRadius = 1024);
 
+// --- Magic Fill (ColorDrop Tap & Tune, Lineart-Protected Scribble, Enclose & Fill) ---
+enum class MagicFillMode : int {
+    Tap = 0,
+    Scribble = 1,
+    Enclose = 2
+};
+
+enum class MagicFillReferMode : int {
+    EditingLayer = 0,
+    OtherLayers = 1
+};
+
+struct MagicFillOptions {
+    MagicFillMode mode = MagicFillMode::Tap;
+    MagicFillReferMode referMode = MagicFillReferMode::OtherLayers;
+    float tolerance = 0.15f;
+    int closeGapPx = 4;
+    int expandPx = 1;
+    bool stopAtLineCenter = true;
+    int32_t maxRadius = 1024;
+};
+
+struct MagicFillMask {
+    int32_t x0 = 0;
+    int32_t y0 = 0;
+    int32_t w = 0;
+    int32_t h = 0;
+    int32_t fMinX = 0;
+    int32_t fMinY = 0;
+    int32_t fMaxX = -1;
+    int32_t fMaxY = -1;
+    std::vector<uint8_t> mask;
+    bool hitSearchLimit = false;
+    size_t pixelCount = 0;
+
+    bool empty() const noexcept { return pixelCount == 0 || fMaxX < fMinX || fMaxY < fMinY; }
+};
+
+// Opaque lazy tile cache so interactive threshold scrubbing reuses composited
+// reference tiles across drag frames without re-compositing.
+struct MagicFillCache;
+struct MagicFillCacheDeleter {
+    void operator()(MagicFillCache* p) const noexcept;
+};
+using MagicFillCachePtr = std::unique_ptr<MagicFillCache, MagicFillCacheDeleter>;
+
+MagicFillCachePtr createMagicFillCache();
+
+bool computeMagicFillMask(const Document& doc,
+                          const std::vector<Vec2>& strokePoints,
+                          const MagicFillOptions& opts,
+                          MagicFillMask& out,
+                          MagicFillCache* cache = nullptr);
+
+void writeMagicFillPreview(const MagicFillMask& mask,
+                           const Layer& activeLayer,
+                           float fillR, float fillG, float fillB, float fillA,
+                           SparseTileGrid& previewGrid);
+
+size_t commitMagicFillMask(Document& doc,
+                           const MagicFillMask& mask,
+                           float fillR, float fillG, float fillB, float fillA);
+
+size_t magicFill(Document& doc,
+                 const std::vector<Vec2>& strokePoints,
+                 float fillR, float fillG, float fillB, float fillA,
+                 const MagicFillOptions& opts = {});
+
 // --- Frame Background Layers ---
 // Solid-fill an axis-aligned rect on a layer, tile-wise: tiles fully inside
 // the rect are replaced wholesale, boundary tiles are written per pixel.

@@ -72,6 +72,10 @@ struct AtelierSessionState {
 bool saveAtelierSession(const AtelierSessionState& session, const std::string& path);
 bool loadAtelierSession(AtelierSessionState& session, const std::string& path);
 
+// Safety caps for native-resolution image exports (prevents OOM at extreme zoom-out).
+inline constexpr int32_t kMaxExportDim = 32768;
+inline constexpr uint64_t kMaxExportPixels = 268435456ULL; // 256 megapixels
+
 // Export a region (artboard or full canvas bounds) to PNG (8/16-bit), JPEG, WebP, or PDF
 bool exportRegionImage(const Document& doc,
                        int32_t x, int32_t y, int32_t w, int32_t h,

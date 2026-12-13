@@ -179,6 +179,7 @@ bool CanvasApp::loadDocFrom(const std::string& path)
     if (!canvas::loadProjectICDraw(doc, state.camera, path, &ts)) return false;
     importToolState(ts);
     state.selectedImageLayerId = 0;
+    state.selectedFrameId = 0;
     state.lastLayerBeforeSelection = 0;
     lastAutosaveRevision = doc.revision();
     return true;
@@ -265,10 +266,72 @@ void CanvasApp::fitFrameToViewport(const canvas::Artboard& ab)
                       static_cast<float>(ab.width), static_cast<float>(ab.height));
 }
 
+int CanvasApp::selectedFrameIndex() const
+{
+    if (state.selectedFrameId == 0) return -1;
+    for (size_t i = 0; i < doc.artboards().size(); ++i) {
+        if (doc.artboards()[i].id == state.selectedFrameId) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void CanvasApp::selectFrame(int abIdx)
+{
+    if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) {
+        state.selectedFrameId = 0;
+        return;
+    }
+    rememberLayerBeforeSelection();
+    deselectImageAndRestoreLayer();
+    state.selection.clear();
+    state.canvasBgSelected = false;
+    state.selectedImageLayerId = 0;
+    state.selectedFrameId = doc.artboards()[static_cast<size_t>(abIdx)].id;
+}
+
+void CanvasApp::enterFrame(int abIdx)
+{
+    if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) return;
+    const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
+    rememberLayerBeforeSelection();
+    deselectImageAndRestoreLayer();
+    state.selection.clear();
+    state.canvasBgSelected = false;
+    state.selectedImageLayerId = 0;
+    state.selectedFrameId = ab.id;
+    doc.setActiveArtboardIndex(abIdx);
+    const canvas::Layer* cur = doc.activeLayerPtr();
+    if (!cur || cur->frameId != ab.id) {
+        size_t topContent = doc.layers().size();
+        size_t bgIdx = doc.layers().size();
+        for (size_t i = doc.layers().size(); i > 0; --i) {
+            const auto& l = doc.layers()[i - 1];
+            if (!l || l->frameId != ab.id) continue;
+            if (!l->isFrameBackground && topContent == doc.layers().size()) topContent = i - 1;
+            if (l->isFrameBackground && bgIdx == doc.layers().size()) bgIdx = i - 1;
+        }
+        if (topContent < doc.layers().size()) doc.setActiveLayerIndex(topContent);
+        else if (bgIdx < doc.layers().size()) doc.setActiveLayerIndex(bgIdx);
+    }
+    fitFrameToViewport(ab);
+}
+
+void CanvasApp::exitFrame()
+{
+    doc.setActiveArtboardIndex(-1);
+    restoreLayerBeforeSelection();
+    state.selectedImageLayerId = 0;
+    state.selectedFrameId = 0;
+    state.showRightDock = true;
+}
+
 size_t CanvasApp::createFrameWithBackground(const std::string& name, int32_t x, int32_t y,
                                          int32_t w, int32_t h)
 {
     auto& ab = doc.addArtboard(name, x, y, w, h);
+    state.selectedFrameId = ab.id;
     const float sr = state.showCanvasBg ? state.canvasBgSRGB[0] : 1.0f;
     const float sg = state.showCanvasBg ? state.canvasBgSRGB[1] : 1.0f;
     const float sb = state.showCanvasBg ? state.canvasBgSRGB[2] : 1.0f;
@@ -327,6 +390,7 @@ void CanvasApp::handleStudioActions(StudioActions& actions) {
         renderer.clearAllTileTextures();
         state.selection.clear();
         state.selectedImageLayerId = 0;
+        state.selectedFrameId = 0;
         state.lastLayerBeforeSelection = 0;
         std::snprintf(state.projectPath, sizeof(state.projectPath), "Untitled.icdraw");
         state.hasNamedProject = false;
@@ -394,11 +458,12 @@ void CanvasApp::handleStudioActions(StudioActions& actions) {
             state.showToast(std::string("Error loading ") + state.projectPath);
         }
     }
+    if (actions.wantEnterFrame && actions.enterFrameIdx >= 0 &&
+        actions.enterFrameIdx < static_cast<int>(doc.artboards().size())) {
+        enterFrame(actions.enterFrameIdx);
+    }
     if (actions.wantExitFrame) {
-        doc.setActiveArtboardIndex(-1);
-        restoreLayerBeforeSelection();
-        state.selectedImageLayerId = 0;
-        state.showRightDock = true;
+        exitFrame();
         state.showToast("Exited frame");
     }
     if (actions.wantFitFrame && actions.fitFrameIdx >= 0 &&
@@ -425,7 +490,13 @@ void CanvasApp::handleStudioActions(StudioActions& actions) {
     // JPEG/PDF flatten onto the exporters' white fallback).
     const float* exportBg = state.showCanvasBg ? state.canvasBgSRGB : nullptr;
     if (actions.wantExportArtboard) {
-        const int abIdx = doc.activeArtboardIndex();
+        int abIdx = actions.exportArtboardIdx;
+        if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) {
+            abIdx = doc.activeArtboardIndex();
+        }
+        if (abIdx < 0 || abIdx >= static_cast<int>(doc.artboards().size())) {
+            abIdx = selectedFrameIndex();
+        }
         if (abIdx >= 0 && abIdx < static_cast<int>(doc.artboards().size())) {
             const auto& ab = doc.artboards()[static_cast<size_t>(abIdx)];
             std::string outPath = showExportFileDialog(ab.name.c_str(), actions.exportFormat);
@@ -554,6 +625,7 @@ void CanvasApp::handleStudioActions(StudioActions& actions) {
         if (canvas::importImageAsLayer(doc, state.importPath, 0, 0)) {
             doc.recordLayerAdded(doc.layers().size() - 1);
             doc.setActiveArtboardIndex(-1);
+            state.selectedFrameId = 0;
             state.selectedImageLayerId = doc.activeLayer().id;
             state.showToast("Imported image layer");
         } else {

@@ -244,7 +244,8 @@ void Document::sampleCompositedLinear(int32_t wx, int32_t wy, float& r, float& g
     r = tileBuf[i]; g = tileBuf[i + 1]; b = tileBuf[i + 2]; a = tileBuf[i + 3];
 }
 
-std::vector<float> Document::compositeRegionLinear(int32_t x, int32_t y, int32_t w, int32_t h) const
+std::vector<float> Document::compositeRegionLinear(int32_t x, int32_t y, int32_t w, int32_t h,
+                                                   uint64_t onlyFrameId) const
 {
     std::vector<float> out(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0.0f);
     if (w <= 0 || h <= 0) return out;
@@ -257,7 +258,7 @@ std::vector<float> Document::compositeRegionLinear(int32_t x, int32_t y, int32_t
     std::vector<float> tileBuf;
     for (int32_t ty = minTy; ty <= maxTy; ++ty) {
         for (int32_t tx = minTx; tx <= maxTx; ++tx) {
-            compositeTileStack(TileKey{tx, ty}, tileBuf);
+            compositeTileStack(TileKey{tx, ty}, tileBuf, onlyFrameId);
             const int32_t tileX0 = tx * kTileSize;
             const int32_t tileY0 = ty * kTileSize;
             const int32_t xStart = std::max(x, tileX0);
@@ -331,7 +332,8 @@ void Document::dirtyExpanded(const TileKey& tk, int reachPx)
     }
 }
 
-void Document::compositeTileStack(const TileKey& tk, std::vector<float>& out) const
+void Document::compositeTileStack(const TileKey& tk, std::vector<float>& out,
+                                  uint64_t onlyFrameId) const
 {
     const size_t nPix = static_cast<size_t>(kTilePixelCount);
     out.assign(nPix * 4u, 0.0f);
@@ -344,7 +346,7 @@ void Document::compositeTileStack(const TileKey& tk, std::vector<float>& out) co
 
     for (size_t idx = 0; idx < layers_.size(); ++idx) {
         const Layer& layer = *layers_[idx];
-        if (!layerShownInComposite(idx)) {
+        if (!layerShownInComposite(idx, onlyFrameId)) {
             // A hidden clipped layer does not break the clipping group:
             // layers above it stay clipped to the same base. A hidden
             // non-clipped layer becomes the (empty) base for any clipped

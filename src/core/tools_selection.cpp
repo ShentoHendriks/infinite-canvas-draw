@@ -178,6 +178,7 @@ void dropTransformedSelection(Document& doc,
                                      const std::function<void(const TileKey&)>& beforeTileWrite )
 {
     if (lifted.size() != static_cast<size_t>(sel.w) * static_cast<size_t>(sel.h)) return;
+    const ClipRect clip = doc.activeClipRect();
 
     // Fast path: pure integer translation needs no bilinear resampling.
     if (std::abs(scale - 1.0f) < 0.0001f && std::abs(angleRad) < 0.0001f) {
@@ -190,6 +191,7 @@ void dropTransformedSelection(Document& doc,
                 if (sel.mask[idx] == 0 || lifted[idx].a == 0) continue;
                 const int32_t wx = sel.x + col + shiftX;
                 const int32_t wy = sel.y + row + shiftY;
+                if (!clip.contains(wx, wy)) continue;
                 TileKey tk; int32_t lx, ly;
                 worldToTileLocal(wx, wy, tk, lx, ly);
                 if (beforeTileWrite && (tk.tx != lastTx || tk.ty != lastTy)) {
@@ -215,10 +217,17 @@ void dropTransformedSelection(Document& doc,
     const float cosA = std::cos(-angleRad);
     const float sinA = std::sin(-angleRad);
     const float halfDiag = std::sqrt(static_cast<float>(sel.w * sel.w + sel.h * sel.h)) * 0.5f * effScale + 2.0f;
-    const int32_t minX = static_cast<int32_t>(std::floor(cx + translateX - halfDiag));
-    const int32_t maxX = static_cast<int32_t>(std::ceil(cx + translateX + halfDiag));
-    const int32_t minY = static_cast<int32_t>(std::floor(cy + translateY - halfDiag));
-    const int32_t maxY = static_cast<int32_t>(std::ceil(cy + translateY + halfDiag));
+    int32_t minX = static_cast<int32_t>(std::floor(cx + translateX - halfDiag));
+    int32_t maxX = static_cast<int32_t>(std::ceil(cx + translateX + halfDiag));
+    int32_t minY = static_cast<int32_t>(std::floor(cy + translateY - halfDiag));
+    int32_t maxY = static_cast<int32_t>(std::ceil(cy + translateY + halfDiag));
+    if (clip.enabled) {
+        minX = std::max(minX, clip.x);
+        minY = std::max(minY, clip.y);
+        maxX = std::min(maxX, clip.x + clip.w - 1);
+        maxY = std::min(maxY, clip.y + clip.h - 1);
+        if (minX > maxX || minY > maxY) return;
+    }
     int32_t lastWrittenTx = INT32_MIN;
     int32_t lastWrittenTy = INT32_MIN;
 

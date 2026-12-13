@@ -28,6 +28,112 @@ void drawStudioToolProperty(StudioState& state) {
         ImGui::Separator();
 
         // --- 2. TOOL PROPERTY ---
+        if (state.activeTool == ToolKind::MagicFill) {
+            {
+                ImVec2 hdrStart = ImGui::GetCursorScreenPos();
+                const float hdrH = 22.0f;
+                ImGui::SetCursorScreenPos(ImVec2(hdrStart.x, hdrStart.y + (hdrH - ImGui::GetTextLineHeight()) * 0.5f));
+                ImGui::TextDisabled("Tool property");
+                const bool modified =
+                    state.magicFillMode != MagicFillMode::Tap ||
+                    state.magicFillReferMode != MagicFillReferMode::OtherLayers ||
+                    std::abs(state.magicFillTolerance - 0.15f) > 0.005f ||
+                    state.magicFillCloseGap != 4 ||
+                    state.magicFillExpand != 1 ||
+                    !state.magicFillStopAtLineCenter;
+                if (modified) {
+                    ImGui::SetCursorScreenPos(ImVec2(hdrStart.x + innerW - 20.0f, hdrStart.y + 1.0f));
+                    if (ui::studioIconButton("##ResetMagicFillProp", ui::StudioIcon::Reset, ImVec2(20.0f, 20.0f),
+                                             false, "Reset to default", false, 13.0f)) {
+                        state.magicFillMode = MagicFillMode::Tap;
+                        state.magicFillReferMode = MagicFillReferMode::OtherLayers;
+                        state.magicFillTolerance = 0.15f;
+                        state.magicFillCloseGap = 4;
+                        state.magicFillExpand = 1;
+                        state.magicFillStopAtLineCenter = true;
+                    }
+                }
+                ImGui::SetCursorScreenPos(ImVec2(hdrStart.x, hdrStart.y + hdrH + 2.0f));
+                ImGui::Dummy(ImVec2(0.0f, 0.0f));
+            }
+
+            ImGui::TextDisabled("Mode");
+            {
+                const float gap = 3.0f;
+                const float segW = (innerW - gap * 2.0f) / 3.0f;
+                auto modeBtn = [&](const char* label, MagicFillMode m, const char* tip, bool sameLine) {
+                    if (sameLine) ImGui::SameLine(0.0f, gap);
+                    const bool active = (state.magicFillMode == m);
+                    if (active) {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 0.85f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.322f, 0.639f, 0.976f, 0.95f));
+                    } else {
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.227f, 0.227f, 0.227f, 1.00f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.290f, 0.290f, 0.290f, 1.00f));
+                    }
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+                    if (ImGui::Button(label, ImVec2(segW, 24.0f))) {
+                        state.magicFillMode = m;
+                    }
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                        ImGui::SetTooltip("%s", tip);
+                    }
+                    ImGui::PopStyleVar();
+                    ImGui::PopStyleColor(2);
+                };
+                modeBtn("Tap", MagicFillMode::Tap,
+                        "Click to fill; press & drag left/right to live-tune tolerance.\nHold Shift + drag to scribble across regions.", false);
+                modeBtn("Scribble", MagicFillMode::Scribble,
+                        "Drag through multiple regions to fill them while protecting lineart.", true);
+                modeBtn("Enclose", MagicFillMode::Enclose,
+                        "Lasso around enclosed pockets to fill inside lineart.", true);
+            }
+            ImGui::Spacing();
+
+            ImGui::TextDisabled("Reference");
+            auto referOption = [&](const char* label, MagicFillReferMode mode) {
+                const bool active = (state.magicFillReferMode == mode);
+                if (active) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.216f, 0.557f, 0.941f, 0.85f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.322f, 0.639f, 0.976f, 0.95f));
+                } else {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.227f, 0.227f, 0.227f, 1.00f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.290f, 0.290f, 0.290f, 1.00f));
+                }
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+                if (ImGui::Button(label, ImVec2(innerW, 24.0f))) {
+                    state.magicFillReferMode = mode;
+                }
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(2);
+            };
+            referOption("All visible layers", MagicFillReferMode::OtherLayers);
+            referOption("Editing layer only", MagicFillReferMode::EditingLayer);
+            ImGui::Spacing();
+
+            float tolPct = state.magicFillTolerance * 100.0f;
+            if (minimalFilledSlider("Tolerance", &tolPct, 0.0f, 100.0f, innerW, "%.0f%%")) {
+                state.magicFillTolerance = tolPct / 100.0f;
+            }
+            float gapF = static_cast<float>(state.magicFillCloseGap);
+            if (minimalFilledSlider("Close Gap", &gapF, 0.0f, 20.0f, innerW, "%.0f px")) {
+                state.magicFillCloseGap = static_cast<int>(std::round(gapF));
+            }
+            float expF = static_cast<float>(state.magicFillExpand);
+            if (minimalFilledSlider("Expand", &expF, -4.0f, 6.0f, innerW, "%.0f px")) {
+                state.magicFillExpand = static_cast<int>(std::round(expF));
+            }
+            float opPct = state.brush.opacity * 100.0f;
+            if (minimalFilledSlider("Opacity", &opPct, 1.0f, 100.0f, innerW, "%.0f%%")) {
+                state.brush.opacity = opPct / 100.0f;
+            }
+            ImGui::Spacing();
+            ImGui::Checkbox("Stop at line center", &state.magicFillStopAtLineCenter);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+                ImGui::SetTooltip("Prevents Expand from bleeding through thin 1-2px lineart.");
+            }
+        } else {
         {
             ImVec2 hdrStart = ImGui::GetCursorScreenPos();
             const float hdrH = 22.0f;
@@ -110,6 +216,7 @@ void drawStudioToolProperty(StudioState& state) {
         ImGui::Spacing();
         ImGui::Separator();
 
+        if (state.activeTool != ToolKind::MagicFill) {
         // --- 3. BRUSH SIZE PRESET GRID ---
         ImGui::TextDisabled("Brush size");
         {
@@ -149,6 +256,8 @@ void drawStudioToolProperty(StudioState& state) {
                     state.brush.size = szVal;
                 }
             }
+        }
+        }
         }
 
         ImGui::Spacing();

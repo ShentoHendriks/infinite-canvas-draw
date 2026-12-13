@@ -33,7 +33,10 @@ Uint64 CanvasApp::updateBeforeFrame() {
     if (state.canvasBgSelected && doc.hasActiveLayer()) {
         state.canvasBgSelected = false;
     }
-    if (state.selectedImageLayerId == 0 && doc.activeArtboardIndex() < 0) {
+    if (state.selectedFrameId != 0 && selectedFrameIndex() < 0) {
+        state.selectedFrameId = 0;
+    }
+    if (state.selectedImageLayerId == 0 && doc.activeArtboardIndex() < 0 && state.selectedFrameId == 0) {
         rememberLayerBeforeSelection();
     }
     if (state.selectedImageLayerId != 0 && !selectedImageLayer()) {
@@ -129,11 +132,17 @@ void CanvasApp::presentFrame() {
     const bool needsCpu = doc.needsCpuComposite();
     const bool useGpuLayers = imageGpuPreview || selectionGpuPreview || xformFrameId != 0 || !needsCpu;
 
+    const int enteredAbIdx = doc.activeArtboardIndex();
+    const uint64_t enteredFrameId = (enteredAbIdx >= 0 && enteredAbIdx < static_cast<int>(doc.artboards().size()))
+        ? doc.artboards()[static_cast<size_t>(enteredAbIdx)].id
+        : 0;
+
     std::vector<canvas::GPULayerView> layers;
     const canvas::SparseTileGrid* composited = nullptr;
     if (useGpuLayers) {
         for (const auto& l : doc.layers()) {
             if (!l || !l->visible || l->opacity <= 0.001f) continue;
+            if (enteredFrameId != 0 && l->frameId != enteredFrameId) continue;
             const bool selectionHost = selectionGpuPreview && l->id == liftedSelectionLayerId;
             if (l->grid.tileCount() == 0 && !selectionHost) continue;
             canvas::GPULayerView view;
@@ -155,6 +164,16 @@ void CanvasApp::presentFrame() {
                 view.offsetY += static_cast<float>(pendingFrameDy);
             }
             layers.push_back(view);
+            if (magicFillTuningActive && doc.hasActiveLayer() &&
+                doc.activeLayer().id == l->id && magicFillPreviewGrid.tileCount() > 0) {
+                canvas::GPULayerView mfPreview;
+                mfPreview.layerId = magicFillPreviewLayerId();
+                mfPreview.grid = &magicFillPreviewGrid;
+                mfPreview.opacity = l->opacity;
+                mfPreview.visible = true;
+                mfPreview.blendMode = static_cast<int>(l->blendMode);
+                layers.push_back(mfPreview);
+            }
             if (selectionHost) {
                 canvas::GPULayerView preview;
                 preview.layerId = selectionGpuLayerId;
@@ -179,6 +198,10 @@ void CanvasApp::presentFrame() {
         syncAllGpuStaleTiles();
         composited = &doc.compositeGrid();
         layers.push_back({999999ULL, composited, 1.0f, true});
+        if (magicFillTuningActive && magicFillPreviewGrid.tileCount() > 0) {
+            const float op = doc.hasActiveLayer() ? doc.activeLayer().opacity : 1.0f;
+            layers.push_back({magicFillPreviewLayerId(), &magicFillPreviewGrid, op, true});
+        }
     }
 
     // Keep per-layer GPU tiles warm while the CPU fallback is active, so the first GPU
